@@ -150,9 +150,9 @@ Natflow 分为控制面、策略面、数据面和观测面。
 数据面：
 
 - 慢路径仍然依赖 Linux 原生 Netfilter、conntrack、NAT、路由、桥。
-- `natflow_path_post_ct_out_hook()` 在 POST_ROUTING 学习正反向出口路由、L2 头、MTU、TTL/hop-limit、VLAN、PPPoE 等信息。
-- `natflow_path_pre_ct_in_hook()` 在 ingress/PRE_ROUTING 尝试 fastnat 命中；命中时直接更新 L3/L4 校验、MAC/VLAN/PPPoE/TTL 并 `dev_queue_xmit()`。
-- 未命中、条件不满足或需采样/保活时回退慢路径。
+- `natflow_session_learn()` 从当前包的入口学习反方向出口。POST_ROUTING 比较入口和出口的 TTL/hop-limit 来判断桥接或路由，并更新当前方向的 MTU 和逻辑 PPP 出口。
+- `natflow_path_pre_ct_in_hook()` 在 NETDEV ingress 查软件 fastnat 表。命中时直接更新 L3/L4 校验、MAC/VLAN/PPPoE/TTL 并经 `dev_queue_xmit()` 发送。
+- 未命中或需采样时，可进入依赖 conntrack 的转发路径。该路径或 IPv4/IPv6 PRE_ROUTING 根据会话和策略决定直接转发、丢弃或交回原生协议栈。
 
 观测面：
 
@@ -672,6 +672,7 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 - `qos_id`：匹配到的 QoS 组 id，从 1 开始。
 - `status`：`NF_FF_*` 状态位。
 - `rroute[2]`：两个方向的 `natflow_route_t`。
+- `ppp[2]`：逻辑 PPP 接口的 ifindex，索引与 `rroute[]` 一致，用于接口补账。
 - `app_id`：DPI 的常驻应用分类结果；`0` 表示 unknown、未分类或没有结果。当前 L7 shared hook 在解析前会先确保 natflow session；静态域名应用和固定原生协议/App machine 只有在结构化证据终态时写入非 0 `app_id`，其他 DPI 细节只进入事件。
 - `dpi_byte_count[2]`、`dpi_packet_count[2]`、`dpi_automaton`：仅在 `NF_FF_DPI_USE` 有效，保存 8 字节有效瞬态方向状态；16 位 automaton 编码存放在自然对齐的 32 位 `dpi_automaton` 中，高 16 位保留为零。`bit15=0` 时低 8 位保存 discovery machine-class mask，`bit15=1` 时 `bits14..8` 保存 claimed machine、`bits7..0` 保存 state。RDP、SOCKS 和 WhatsApp 使用 claimed machine，整个 32 位存储 word 通过 `cmpxchg()` 更新；这些字段不属于分类结果或事件 ABI。
 
@@ -721,11 +722,11 @@ fastnat 哈希表节点，cacheline 对齐，保存：
 - `jiffies`、`magic`、`status`：老化、版本、并发状态。
 - `vlan_present/proto/tci`。
 - `flags`：`FASTNAT_EXT_HWNAT_FLAG`、`FASTNAT_PPPOE_FLAG`、`FASTNAT_NO_ARP`、`FASTNAT_BRIDGE_FWD`、`FASTNAT_PROTO_TCP`、`FASTNAT_PROTO_UDP`、`FASTNAT_L3NUM_IPV6`。
-- `l2_head`、`l2_head_len`、`l2_fast_fwd`、`l3_fast_fwd`。
+- `l2_fast_fwd` 跳过 L2 头改写，`l3_fast_fwd` 跳过 IP 地址和端口改写。完整 L2 头和长度保存在会话的 `rroute[]` 中。
 - 原始 tuple、NAT 后 tuple、IPv6 地址。
-- `mac_source`、`mac_dest`、PPPoE SID、MSS。
+- `h_source`、`h_dest`、PPPoE SID、MSS。
 - `flow_bytes/packets`、`speed_bytes/packets`、硬件 offload keepalive 信息。
-- `user` 指针，用于用户统计和 token 关联。
+- `ptr` 为未使用字段。keepalive 通过 conntrack 关联的 fakeuser 回写用户统计。
 
 表大小：
 
@@ -813,7 +814,7 @@ fakeuser 不是普通用户态对象，而是特殊 conntrack：
 - `ct->ext->len` 超过 `NATCAP_MAX_OFF = 512` 不支持。
 - `natflow_session_get()` 会校验 status bit、ext、magic、ext_magic 和 offset；任何不匹配均视为无 natflow 会话。
 - `static_fixed_ext_off` 会在 `natflow_probe_ct_ext()` 中通过构造临时 conntrack 并添加所有扩展来探测；探测失败时使用默认 `256 / NATCAP_FACTOR`。
-- 编译期通过 `BUILD_BUG_ON()` 验证 L7/DPI busy/done bit、`NF_FF_BUSY_USE`，并确认 `app_id` 后的 DPI 尾部布局为 4 字节 byte counters、2 字节 packet counters、2 字节显式对齐 padding 和 4 字节自然对齐的 `dpi_automaton`。automaton 使用低 16 位编码、高 16 位保留为零；尾部共 12 字节，`sizeof(natflow_t)` 仍为 96，conntrack ext 分配长度不变；`natflow_ct_ext_layout_validate()` 运行期只校验探测得到的 `nat_key_t` 偏移和 `natflow_off`。
+- 编译期通过 `BUILD_BUG_ON()` 验证 L7/DPI busy/done bit、`NF_FF_BUSY_USE`，并确认 `app_id` 后的 DPI 尾部布局为 4 字节 byte counters、2 字节 packet counters、2 字节显式对齐 padding 和 4 字节自然对齐的 `dpi_automaton`。automaton 使用低 16 位编码，高 16 位保留为零。DPI 尾部共 12 字节。conntrack ext 分配长度按目标 ABI 的 `sizeof(natflow_t)` 和对齐计算，包含 `ppp[2]`。`natflow_ct_ext_layout_validate()` 在运行期校验探测得到的 `nat_key_t` 偏移和 `natflow_off`。
 
 AI 重建实现时必须显式处理 conntrack ext 内存布局，不能把 `natflow_t` 放进独立哈希表后声称兼容。
 
@@ -842,23 +843,19 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 
 ### 12.1 学习阶段
 
-慢路径包经过 POST_ROUTING 后，`natflow_path_post_ct_out_hook()`：
-
-1. 获取 conntrack 和 `natflow_t`。
-2. 按当前包方向确定要学习的反向/正向 route。
-3. 从 `skb_dst()` 得到 MTU。
-4. 从 skb 和出口设备提取二层头、VLAN、PPPoE、出口设备、ifname group、TTL/hop-limit。
-5. 比较保存的 `ttl_in` 和当前 TTL/hop-limit，判断桥转发还是路由转发。
-6. 如果 conntrack 有 helper，设置 `IPS_NATFLOW_FF_STOP`。
+1. `natflow_session_learn()` 按 conntrack 方向，从当前 skb 的入口设备和 L2 头学习反方向出口，记录 MAC、VLAN、PPPoE、ifname group 和 `ttl_in`。
+2. `natflow_path_post_ct_out_hook()` 确认 conntrack 后重新获取 ct 和会话，并在 IP POST_ROUTING 记录当前方向的逻辑 PPP 出口。
+3. 反方向路由就绪时，POST_ROUTING 比较 `ttl_in` 和当前 TTL/hop-limit，判断桥转发或路由转发。判断阶段遇到有 helper 的 conntrack 时，设置 `IPS_NATFLOW_FF_STOP`。
+4. POST_ROUTING 根据 `skb_dst()` 更新当前方向的路由 MTU。
 
 学习会跳过不适合 fast path 的设备或协议，例如不运行/无 carrier、bridge/ovs/bond/macvlan、部分 PPP/PPPoE 或无法可靠构造 L2 头的路径。
 
 ### 12.2 命中阶段
 
-`natflow_path_pre_ct_in_hook()` 在 ingress 或 PRE_ROUTING：
+`natflow_path_pre_ct_in_hook()` 在 NETDEV ingress 处理软件 fastnat 命中：
 
 1. 如果 `disabled=1`，直接 accept。
-2. 若是 netdev ingress，先处理硬件 offload 命中标记。
+2. 先处理适用的硬件 offload 回注标记。
 3. 识别并临时剥离 PPPoE session 头。
 4. IPv4/IPv6 基本校验：
    - 必须是 TCP 或 UDP。
@@ -867,17 +864,16 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
    - IPv6 只直接支持 `nexthdr` 为 TCP/UDP；不解析扩展头。
    - 跳过已有 nfct 的包。
    - 处理线性/非线性/GSO 限制。
-5. 按 tuple 计算 hash，检查主 slot、碰撞 slot，部分 MTK 平台额外检查更多 slot。
-6. 校验 `magic`、tuple、协议、入口 ifindex、超时和 TCP 状态。
+5. 按 tuple 计算 hash，检查所在窗口的 2 或 4 个 slot。
+6. 校验 `magic`、tuple、协议、入口 ifindex 和超时。TCP FIN/RST 使节点过期并交给 conntrack 处理。
 7. 命中后更新统计、TTL/hop-limit、NAT 地址/端口、L4 checksum、L2/VLAN/PPPoE 头。
 8. 必要时做 GSO 分段或校验 offload 处理。
 9. `dev_queue_xmit()` 并返回 `NF_STOLEN`。
 
-命中会周期性回慢路径：
+查表未命中、节点需重新学习或触发采样时，可进入 `slow_fastpath` / `slow_fastpath6` 调用 conntrack。之后依据会话状态和策略决定直接转发、丢弃或交回原生协议栈。
 
-- fastnat 节点超过 `NATFLOW_FF_SAMPLE_TIME = 2s` 会尝试保活/采样。
-- 每 256 个包中某些包会回慢路径刷新 acct 和状态。
-- TCP FIN/RST 会使双向节点快速过期并回慢路径。
+- 软件命中以 `NATFLOW_FF_SAMPLE_TIME = 2s` 为采样门槛，批量向 conntrack、用户和适用的设备回写累计量，再把当前包交给依赖 conntrack 的转发路径。
+- 依赖 conntrack 的转发路径发现双向累计包数对 256 取余等于 63 时，当前包继续由原生协议栈处理。该检查需要 conntrack accounting 扩展。
 
 ### 12.3 建表阶段
 
@@ -890,7 +886,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 5. 双向 route 都已经 `OK` 且 magic 匹配。
 6. 未触发 `delay_pkts`、PMTU、TTL、QoS、ifname group、用户认证等阻断条件。
 7. 根据 conntrack NAT 状态构造原始 tuple 和 NAT tuple。
-8. 保存出口设备、入口 ifindex、MTU/MSS、L2 头、VLAN/PPPoE、bridge/noarp 标志。
+8. 保存出口设备、入口 ifindex、由 MTU 派生的 MSS、MAC、VLAN/PPPoE 和 bridge/noarp 标志。
 9. 计算 `l3_fast_fwd` 和 `l2_fast_fwd`：
    - 无 NAT 时可 L3 fast forward。
    - 双向 MAC 和 flags 可逆且一致时可 L2 fast forward。
@@ -1024,13 +1020,10 @@ PPPoE 支持物理 WAN 和直接挂在该端口的 macvlan。客户端通过 PPP
 
 #### 逻辑 PPP 接口补账
 
-- `CONFIG_NETFILTER_INGRESS` 下，`natflow_t` 在 `app_id` 之后、既有 DPI 字段之前新增
-  `ppp[2]`，共 8 字节，每项为完整 32 位 ifindex，索引与
-  `rroute[]` 相同。PPP 字段位于 `rroute[]` 之后、`app_id` 与 DPI 字段
-  之前；原有 rroute 偏移不变，`app_id` 与 DPI 字段整体后移，DPI 字段保持
-  在结构末尾。layout guard
-  校验各字段顺序及最后一个 DPI 字段结束位置等于结构长度。session getter
-  的长度检查拒绝升级前缺少新布局的旧扩展，不解释旧内存。
+- `natflow_t` 在 `rroute[]` 之后、`app_id` 与 DPI 字段之前保存 `ppp[2]`，
+  共 8 字节。每项为完整 32 位 ifindex，索引与 `rroute[]` 相同。编译期断言
+  校验字段顺序和 DPI 字段的末尾位置。session getter 按当前结构大小校验
+  扩展长度，拒绝长度不足的旧扩展。
 - PRE 学习在 `natflow_session_learn()` 跳过 PPP 设备之前，记录入口到
   `ppp[!dir]`；IP POST_ROUTING 从 hook 的真实 `out` 记录到 `ppp[dir]`。
   仅接受 `init_net` 中 running/carrier 的 `ARPHRD_PPP` 设备。逻辑接口记录
@@ -1527,11 +1520,11 @@ shared L7 hooks：
 顺序含义：
 
 - user PRE 在 DNAT 附近运行，用于认证 HTTPS 重定向。
-- path PRE 在 conntrack 后尝试 fast path 或补建 conntrack。
+- path NETDEV ingress 先查软件 fastnat 表，需要时调用 conntrack。IPv4/IPv6 path PRE 在 conntrack 后尝试基于会话加速。
 - user FORWARD 在 filter 优先级做认证和 QoS 判断。
 - shared L7 hook 在 filter 后 5 个优先级为 active URL/DPI consumer 解析和分发 packet/host view，并在 consumer 未终态时暂停 fast path。
 - DNS-only LOCAL_IN 在相同优先级只解析发往本机的 original TCP/UDP 53 query；服务端口取 conntrack original tuple，支持 DNAT/REDIRECT 后当前目的端口不再是 53 的情况。
-- user POST 做统计/限速，path POST 后置学习最终出口。
+- user POST 做统计/限速，path POST 后置判断桥接或路由，并更新 MTU 和逻辑 PPP 出口。
 
 ## 19. 设备 notifier 行为
 
@@ -1636,7 +1629,7 @@ path notifier：
 - MUST 正确更新 IPv4 header checksum、TCP/UDP pseudo checksum、NAT 地址/端口、TTL/hop-limit。
 - MUST 保留 UDP checksum 0 和 `CSUM_MANGLED_0` 的处理语义。
 - MUST 支持 VLAN、PPPoE、桥转发和路由转发区分。
-- MUST 在 TCP FIN/RST、超时、采样、硬件 offload keepalive 时回慢路径或过期节点。
+- MUST 在 TCP FIN/RST 时使相关节点过期，在节点超时或触发软件采样时走依赖 conntrack 的路径。硬件 keepalive 按后端校验结果续期、补账或使节点失效。
 - MUST 保留固定大小 fastnat 表和有限碰撞槽行为，除非明确重写数据结构并说明兼容差异。
 
 ### 21.3 MUST：认证和 QoS
