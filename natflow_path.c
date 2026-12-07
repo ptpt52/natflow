@@ -1725,6 +1725,14 @@ const struct net_device *natflow_session_ingress_dev(struct nf_conn *ct, int dir
 }
 
 #ifdef CONFIG_NETFILTER_INGRESS
+static __always_inline bool natflow_fastnat_v6_match(const natflow_fastnat_node_t *nfn,
+        const struct ipv6hdr *ip6h, __be16 source, __be16 dest, u8 proto_flag)
+{
+	return (nfn->flags & proto_flag) && nfn->source == source && nfn->dest == dest &&
+	       ipv6_addr_equal((const struct in6_addr *)nfn->saddr6, &ip6h->saddr) &&
+	       ipv6_addr_equal((const struct in6_addr *)nfn->daddr6, &ip6h->daddr);
+}
+
 static noinline void natflow_user_ingress_ifname_learn_ipv4(struct sk_buff *skb)
 {
 	struct iphdr *iph = ip_hdr(skb);
@@ -3957,32 +3965,30 @@ __hook_ipv6_main:
 			l4 = (void *)iph + sizeof(struct ipv6hdr);
 			_I = natflow_hash_v6(IPV6H->saddr.s6_addr32, IPV6H->daddr.s6_addr32, TCPH(l4)->source, TCPH(l4)->dest);
 			nfn = &natflow_fast_nat_table[_I];
-			if (memcmp(nfn->saddr6, IPV6H->saddr.s6_addr32, 16) || memcmp(nfn->daddr6, IPV6H->daddr.s6_addr32, 16) ||
-			        nfn->source != TCPH(l4)->source || nfn->dest != TCPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_TCP)) {
+			if (!natflow_fastnat_v6_match(nfn, IPV6H, TCPH(l4)->source,
+			                              TCPH(l4)->dest, FASTNAT_PROTO_TCP)) {
 				_I += 1;
 				nfn = &natflow_fast_nat_table[_I];
 			}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (memcmp(nfn->saddr6, IPV6H->saddr.s6_addr32, 16) || memcmp(nfn->daddr6, IPV6H->daddr.s6_addr32, 16) ||
-			        nfn->source != TCPH(l4)->source || nfn->dest != TCPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_TCP)) {
+			if (!natflow_fastnat_v6_match(nfn, IPV6H, TCPH(l4)->source,
+			                              TCPH(l4)->dest, FASTNAT_PROTO_TCP)) {
 				_I += 1;
 				nfn = &natflow_fast_nat_table[_I];
 			}
-			if (memcmp(nfn->saddr6, IPV6H->saddr.s6_addr32, 16) || memcmp(nfn->daddr6, IPV6H->daddr.s6_addr32, 16) ||
-			        nfn->source != TCPH(l4)->source || nfn->dest != TCPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_TCP)) {
+			if (!natflow_fastnat_v6_match(nfn, IPV6H, TCPH(l4)->source,
+			                              TCPH(l4)->dest, FASTNAT_PROTO_TCP)) {
 				_I += 1;
 				nfn = &natflow_fast_nat_table[_I];
 			}
 #endif
 			hash = _I;
+			/* Reload the selected slot before validating the hit. */
+			barrier();
 			_I = (u32)ulongmindiff(jiffies, nfn->jiffies);
 			if (nfn->magic == path_magic &&
-			        memcmp(nfn->saddr6, IPV6H->saddr.s6_addr32, 16) == 0 && memcmp(nfn->daddr6, IPV6H->daddr.s6_addr32, 16) == 0 &&
-			        nfn->source == TCPH(l4)->source && nfn->dest == TCPH(l4)->dest &&
-			        (nfn->flags & FASTNAT_PROTO_TCP)) {
+			        natflow_fastnat_v6_match(nfn, IPV6H, TCPH(l4)->source,
+			                                 TCPH(l4)->dest, FASTNAT_PROTO_TCP)) {
 				if (_I > NATFLOW_FF_TIMEOUT_LOW) {
 					re_learn = 1;
 					goto slow_fastpath6;
@@ -4210,32 +4216,30 @@ fast_output6:
 			l4 = (void *)iph + sizeof(struct ipv6hdr);
 			_I = natflow_hash_v6(IPV6H->saddr.s6_addr32, IPV6H->daddr.s6_addr32, UDPH(l4)->source, UDPH(l4)->dest);
 			nfn = &natflow_fast_nat_table[_I];
-			if (memcmp(nfn->saddr6, IPV6H->saddr.s6_addr32, 16) || memcmp(nfn->daddr6, IPV6H->daddr.s6_addr32, 16) ||
-			        nfn->source != UDPH(l4)->source || nfn->dest != UDPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_UDP)) {
+			if (!natflow_fastnat_v6_match(nfn, IPV6H, UDPH(l4)->source,
+			                              UDPH(l4)->dest, FASTNAT_PROTO_UDP)) {
 				_I += 1;
 				nfn = &natflow_fast_nat_table[_I];
 			}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (memcmp(nfn->saddr6, IPV6H->saddr.s6_addr32, 16) || memcmp(nfn->daddr6, IPV6H->daddr.s6_addr32, 16) ||
-			        nfn->source != UDPH(l4)->source || nfn->dest != UDPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_UDP)) {
+			if (!natflow_fastnat_v6_match(nfn, IPV6H, UDPH(l4)->source,
+			                              UDPH(l4)->dest, FASTNAT_PROTO_UDP)) {
 				_I += 1;
 				nfn = &natflow_fast_nat_table[_I];
 			}
-			if (memcmp(nfn->saddr6, IPV6H->saddr.s6_addr32, 16) || memcmp(nfn->daddr6, IPV6H->daddr.s6_addr32, 16) ||
-			        nfn->source != UDPH(l4)->source || nfn->dest != UDPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_UDP)) {
+			if (!natflow_fastnat_v6_match(nfn, IPV6H, UDPH(l4)->source,
+			                              UDPH(l4)->dest, FASTNAT_PROTO_UDP)) {
 				_I += 1;
 				nfn = &natflow_fast_nat_table[_I];
 			}
 #endif
 			hash = _I;
+			/* Reload the selected slot before validating the hit. */
+			barrier();
 			_I = (u32)ulongmindiff(jiffies, nfn->jiffies);
 			if (nfn->magic == path_magic &&
-			        memcmp(nfn->saddr6, IPV6H->saddr.s6_addr32, 16) == 0 && memcmp(nfn->daddr6, IPV6H->daddr.s6_addr32, 16) == 0 &&
-			        nfn->source == UDPH(l4)->source && nfn->dest == UDPH(l4)->dest &&
-			        (nfn->flags & FASTNAT_PROTO_UDP)) {
+			        natflow_fastnat_v6_match(nfn, IPV6H, UDPH(l4)->source,
+			                                 UDPH(l4)->dest, FASTNAT_PROTO_UDP)) {
 				if (_I > NATFLOW_FF_TIMEOUT_LOW) {
 					re_learn = 1;
 					goto slow_fastpath6;
