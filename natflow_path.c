@@ -1807,6 +1807,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 	int ret = NF_ACCEPT;
 	int d;
 #ifdef CONFIG_NETFILTER_INGRESS
+	unsigned long sample_second;
 	unsigned int re_learn = 0;
 	int gso_direct_ok;
 #else
@@ -2059,8 +2060,9 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 
 				nfn->jiffies = jiffies;
 
+				sample_second = nfn->jiffies / HZ;
 				/* sample up to slow path every 2s */
-				if ((u32)ucharmindiff(((nfn->jiffies / HZ) & 0x3f), nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
+				if ((u32)ucharmindiff(sample_second & 0x3f, nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
 					unsigned long bytes = nfn->flow_bytes;
 					unsigned long packets = nfn->flow_packets;
 					nfn->flow_bytes -= bytes;
@@ -2079,7 +2081,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 #endif
 					goto slow_fastpath;
 				}
-				_I = (nfn->jiffies / HZ / 2) % 4;
+				_I = (sample_second >> 1) & 3;
 				nfn->speed_bytes[_I] += skb->len;
 				nfn->speed_packets[_I] += 1;
 				nfn->flow_bytes += skb->len;
@@ -2302,8 +2304,9 @@ fast_output:
 
 				nfn->jiffies = jiffies;
 
+				sample_second = nfn->jiffies / HZ;
 				/* sample up to slow path every 2s */
-				if ((u32)ucharmindiff(((nfn->jiffies / HZ) & 0x3f), nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
+				if ((u32)ucharmindiff(sample_second & 0x3f, nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
 					unsigned long bytes = nfn->flow_bytes;
 					unsigned long packets = nfn->flow_packets;
 					nfn->flow_bytes -= bytes;
@@ -2322,7 +2325,7 @@ fast_output:
 #endif
 					goto slow_fastpath;
 				}
-				_I = (nfn->jiffies / HZ / 2) % 4;
+				_I = (sample_second >> 1) & 3;
 				nfn->speed_bytes[_I] += skb->len;
 				nfn->speed_packets[_I] += 1;
 				nfn->flow_bytes += skb->len;
@@ -4003,8 +4006,9 @@ __hook_ipv6_main:
 
 				nfn->jiffies = jiffies;
 
+				sample_second = nfn->jiffies / HZ;
 				/* sample up to slow path every 2s */
-				if ((u32)ucharmindiff(((nfn->jiffies / HZ) & 0x3f), nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
+				if ((u32)ucharmindiff(sample_second & 0x3f, nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
 					unsigned long bytes = nfn->flow_bytes;
 					unsigned long packets = nfn->flow_packets;
 					nfn->flow_bytes -= bytes;
@@ -4023,7 +4027,7 @@ __hook_ipv6_main:
 #endif
 					goto slow_fastpath6;
 				}
-				_I = (nfn->jiffies / HZ / 2) % 4;
+				_I = (sample_second >> 1) & 3;
 				nfn->speed_bytes[_I] += skb->len;
 				nfn->speed_packets[_I] += 1;
 				nfn->flow_bytes += skb->len;
@@ -4248,8 +4252,9 @@ fast_output6:
 
 				nfn->jiffies = jiffies;
 
+				sample_second = nfn->jiffies / HZ;
 				/* sample up to slow path every 2s */
-				if ((u32)ucharmindiff(((nfn->jiffies / HZ) & 0x3f), nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
+				if ((u32)ucharmindiff(sample_second & 0x3f, nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
 					unsigned long bytes = nfn->flow_bytes;
 					unsigned long packets = nfn->flow_packets;
 					nfn->flow_bytes -= bytes;
@@ -4268,7 +4273,7 @@ fast_output6:
 #endif
 					goto slow_fastpath6;
 				}
-				_I = (nfn->jiffies / HZ / 2) % 4;
+				_I = (sample_second >> 1) & 3;
 				nfn->speed_bytes[_I] += skb->len;
 				nfn->speed_packets[_I] += 1;
 				nfn->flow_bytes += skb->len;
