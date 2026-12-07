@@ -1843,6 +1843,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 		        (skb->hash & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC) {
 			if (skb->protocol == __constant_htons(ETH_P_PPP_SES) && pskb_may_pull(skb, PPPOE_SES_HLEN) &&
 			        pppoe_proto(skb) == __constant_htons(PPP_IPV6) /* Internet Protocol version 6 */) {
+				ingress_pad_len = PPPOE_SES_HLEN;
 				goto __hook_ipv6_main;
 			} else if (skb->protocol == __constant_htons(ETH_P_IPV6)) {
 				goto __hook_ipv6_main;
@@ -1917,23 +1918,22 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 		}
 #endif
 
-		if (skb->protocol == __constant_htons(ETH_P_PPP_SES) && pskb_may_pull(skb, PPPOE_SES_HLEN) &&
-		        pppoe_proto(skb) == __constant_htons(PPP_IP) /* Internet Protocol */) {
-			ingress_pad_len = PPPOE_SES_HLEN;
-		} else if (skb->protocol == __constant_htons(ETH_P_IP)) {
-			ingress_pad_len = 0;
-		} else {
-			if (skb->protocol == __constant_htons(ETH_P_ARP)) {
-				goto out;
-			}
-			/* Note: deliver IPv6 packets to __hook_ipv6_main */
-			if (skb->protocol == __constant_htons(ETH_P_PPP_SES) && pskb_may_pull(skb, PPPOE_SES_HLEN) &&
-			        pppoe_proto(skb) == __constant_htons(PPP_IPV6) /* Internet Protocol version 6 */) {
-				goto __hook_ipv6_main;
-			} else if (skb->protocol == __constant_htons(ETH_P_IPV6)) {
-				goto __hook_ipv6_main;
-			}
+		if (skb->protocol == __constant_htons(ETH_P_PPP_SES)) {
+			__be16 ppp_proto;
 
+			if (!pskb_may_pull(skb, PPPOE_SES_HLEN))
+				goto out6;
+			ppp_proto = pppoe_proto(skb);
+			if (ppp_proto != __constant_htons(PPP_IP) && ppp_proto != __constant_htons(PPP_IPV6))
+				goto out6;
+			ingress_pad_len = PPPOE_SES_HLEN;
+			if (ppp_proto == __constant_htons(PPP_IPV6))
+				goto __hook_ipv6_main;
+		} else if (skb->protocol != __constant_htons(ETH_P_IP)) {
+			if (skb->protocol == __constant_htons(ETH_P_ARP))
+				goto out;
+			if (skb->protocol == __constant_htons(ETH_P_IPV6))
+				goto __hook_ipv6_main;
 			goto out6;
 		}
 
@@ -3880,15 +3880,7 @@ __hook_ipv6_main:
 		}
 #endif
 
-		if (skb->protocol == __constant_htons(ETH_P_PPP_SES) && pskb_may_pull(skb, PPPOE_SES_HLEN) &&
-		        pppoe_proto(skb) == __constant_htons(PPP_IPV6) /* Internet Protocol version 6 */) {
-			ingress_pad_len = PPPOE_SES_HLEN;
-		} else if (skb->protocol == __constant_htons(ETH_P_IPV6)) {
-			ingress_pad_len = 0;
-		} else {
-			goto out6;
-		}
-
+		/* The ingress dispatcher has already identified the PPPoE header. */
 		if (ingress_pad_len > 0) {
 			if (unlikely(ingress_pad_len > skb->len)) {
 				return NF_DROP;

@@ -856,7 +856,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 
 1. 如果 `disabled=1`，直接 accept。
 2. 先处理适用的硬件 offload 回注标记。
-3. 识别并临时剥离 PPPoE session 头。
+3. PPPoE session 包只解析一次 PPP 协议。IPv4/IPv6 路径按已识别的头长度临时剥离封装，回退时恢复封装和 checksum 状态。
 4. IPv4/IPv6 基本校验：
    - 必须是 TCP 或 UDP。
    - IPv4 必须头合法、非分片、非组播/广播、校验正确。
