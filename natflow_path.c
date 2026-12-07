@@ -1808,10 +1808,10 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 	natflow_t *nf;
 	int ret = NF_ACCEPT;
 	int d;
+	int gso_direct_ok;
 #ifdef CONFIG_NETFILTER_INGRESS
 	unsigned long sample_second;
 	unsigned int re_learn = 0;
-	int gso_direct_ok;
 #else
 	int bridge = 0;
 #endif
