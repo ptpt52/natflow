@@ -865,6 +865,7 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 		h = natflow_nf_conntrack_find_get(&init_net, &tuple);
 		if (h) {
 			struct nf_conn *ct = nf_ct_tuplehash_to_ctrack(h);
+			natflow_t *nf;
 			int d = !NF_CT_DIRECTION(h);
 			__be32 saddr = ct->tuplehash[d].tuple.src.u3.ip;
 			__be32 daddr = ct->tuplehash[d].tuple.dst.u3.ip;
@@ -929,14 +930,13 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 				atomic64_add(packets, &counter[!d].packets);
 				atomic64_add(bytes, &counter[!d].bytes);
 			}
+			nf = natflow_session_get(ct);
 			/* PPP was bypassed even when PPE accounts bridge/VLAN itself. */
-			natflow_ppp_account(natflow_session_get(ct), !d, bytes, packets, path_magic, 0);
+			natflow_ppp_account(nf, !d, bytes, packets, path_magic, 0);
 			/* PPE can account netdev statistics separately. */
 			do {
-				struct natflow_t *nf;
 				if (!account_netdev)
 					break;
-				nf = natflow_session_get(ct);
 				if (nf) {
 					struct net_device *dev;
 
@@ -1077,9 +1077,6 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 					}
 				}
 				if (fud->auth_status == AUTH_BLOCK) {
-					struct natflow_t *nf;
-					nf = natflow_session_get(ct);
-
 					/* tell FF do not emit pkts */
 					if (nf && !(nf->status & NF_FF_USER_USE)) {
 						/* tell FF -user- need to use this conn */
@@ -1114,6 +1111,7 @@ __keepalive_ipv6_main:
 		h = natflow_nf_conntrack_find_get(&init_net, &tuple);
 		if (h) {
 			struct nf_conn *ct = nf_ct_tuplehash_to_ctrack(h);
+			natflow_t *nf;
 			int d = !NF_CT_DIRECTION(h);
 			struct in6_addr saddr = ct->tuplehash[d].tuple.src.u3.in6;
 			struct in6_addr daddr = ct->tuplehash[d].tuple.dst.u3.in6;
@@ -1178,14 +1176,13 @@ __keepalive_ipv6_main:
 				atomic64_add(packets, &counter[!d].packets);
 				atomic64_add(bytes, &counter[!d].bytes);
 			}
+			nf = natflow_session_get(ct);
 			/* PPP was bypassed even when PPE accounts bridge/VLAN itself. */
-			natflow_ppp_account(natflow_session_get(ct), !d, bytes, packets, path_magic, 0);
+			natflow_ppp_account(nf, !d, bytes, packets, path_magic, 0);
 			/* PPE can account netdev statistics separately. */
 			do {
-				struct natflow_t *nf;
 				if (!account_netdev)
 					break;
-				nf = natflow_session_get(ct);
 				if (nf) {
 					struct net_device *dev;
 
@@ -1326,9 +1323,6 @@ __keepalive_ipv6_main:
 					}
 				}
 				if (fud->auth_status == AUTH_BLOCK) {
-					struct natflow_t *nf;
-					nf = natflow_session_get(ct);
-
 					/* tell FF do not emit pkts */
 					if (nf && !(nf->status & NF_FF_USER_USE)) {
 						/* tell FF -user- need to use this conn */

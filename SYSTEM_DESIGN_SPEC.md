@@ -1012,6 +1012,9 @@ PPPoE 支持物理 WAN 和直接挂在该端口的 macvlan。客户端通过 PPP
 - `CONFIG_HWNAT_EXTDEV_DISABLED` 会禁用部分外部设备路径。
 - 硬件 offload keepalive 会回写流量并延长 conntrack timeout。
 
+共享 keepalive 在持有查表取得的 conntrack 引用期间查询一次会话，供 PPP、
+设备补账和用户封禁处理使用。
+
 软件采样和硬件 keepalive 回写 VLAN 设备统计时，在 RCU 保护下通过
 `__vlan_find_dev_deep_rcu()` 按底层设备、802.1Q/802.1ad 协议和 VID 查询
 内核 VLAN 索引，不遍历网络命名空间的设备列表。查询结果必须仍以传入
