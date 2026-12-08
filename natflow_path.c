@@ -1760,6 +1760,36 @@ static noinline void natflow_user_ingress_ifname_learn_ipv6(struct sk_buff *skb)
 }
 #endif
 
+/* The conntrack-assisted path keeps skb->dev for ingress PPP accounting. */
+static noinline struct sk_buff *natflow_prepare_gso(struct sk_buff *skb,
+        const struct net_device *outdev, struct net_device *segment_dev,
+        bool ethernet_tcp, bool vlan_present, u8 family)
+{
+	struct sk_buff *segs;
+
+	if (ethernet_tcp) {
+		netdev_features_t features = outdev->features;
+		netdev_features_t tso = family == AF_INET6 ? NETIF_F_TSO6 : NETIF_F_TSO;
+		netdev_features_t csum = family == AF_INET6 ? NETIF_F_IPV6_CSUM : NETIF_F_IP_CSUM;
+
+		if (vlan_present)
+			features = netdev_intersect_features(features, outdev->vlan_features |
+			                                     NETIF_F_HW_VLAN_CTAG_TX | NETIF_F_HW_VLAN_STAG_TX);
+		if ((features & tso) && (features & (NETIF_F_HW_CSUM | csum)))
+			return skb;
+	}
+
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	if (segment_dev)
+		skb->dev = segment_dev;
+	segs = skb_gso_segment(skb, 0);
+	if (!segs)
+		return skb;
+	if (!IS_ERR(segs))
+		consume_skb(skb);
+	return segs;
+}
+
 #if NATFLOW_NF_HOOK_OPS_HAVE_HOOKNUM_ARG
 static unsigned int natflow_path_pre_ct_in_hook(unsigned int hooknum,
         struct sk_buff *skb,
@@ -1808,7 +1838,6 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 	natflow_t *nf;
 	int ret = NF_ACCEPT;
 	int d;
-	int gso_direct_ok;
 #ifdef CONFIG_NETFILTER_INGRESS
 	unsigned long sample_second;
 	unsigned int re_learn = 0;
@@ -2182,29 +2211,13 @@ fast_output:
 				}
 
 				if (skb_is_gso(skb)) {
-					/* Note: transmit GSO directly
-					 * 1. hw offload features needed
-					 * 2. hw csum features needed
-					 * 3. ether type only
-					 */
-					netdev_features_t features = nfn->outdev->features;
-					if (nfn->vlan_present)
-						features = netdev_intersect_features(features,
-						                                     nfn->outdev->vlan_features | NETIF_F_HW_VLAN_CTAG_TX | NETIF_F_HW_VLAN_STAG_TX);
-					gso_direct_ok = (NFN_PROTO_DEC(nfn->flags) == IPPROTO_TCP && (features & NETIF_F_TSO)) && \
-					                (features & (NETIF_F_HW_CSUM | NETIF_F_IP_CSUM)) && \
-					                _I == ETH_HLEN;
-					if (!gso_direct_ok) {
-						struct sk_buff *segs;
-						skb->ip_summed = CHECKSUM_PARTIAL;
-						skb->dev = nfn->outdev;
-						segs = skb_gso_segment(skb, 0);
-						if (IS_ERR(segs)) {
-							return NF_DROP;
-						}
-						consume_skb(skb);
-						skb = segs;
-					}
+					struct net_device *outdev = nfn->outdev;
+
+					skb = natflow_prepare_gso(skb, outdev, outdev,
+					                          NFN_PROTO_DEC(nfn->flags) == IPPROTO_TCP && _I == ETH_HLEN,
+					                          nfn->vlan_present, AF_INET);
+					if (IS_ERR(skb))
+						return NF_DROP;
 				}
 
 				do {
@@ -3452,28 +3465,11 @@ fastnat_check:
 #endif
 
 	if (skb_is_gso(skb)) {
-		/* Note: transmit GSO directly
-		 * 1. hw offload features needed
-		 * 2. hw csum features needed
-		 * 3. ether type only
-		 */
-		netdev_features_t features = nf->rroute[dir].outdev->features;
-		if (nf->rroute[dir].vlan_present)
-			features = netdev_intersect_features(features,
-			                                     nf->rroute[dir].outdev->vlan_features | NETIF_F_HW_VLAN_CTAG_TX | NETIF_F_HW_VLAN_STAG_TX);
-		gso_direct_ok = (iph->protocol == IPPROTO_TCP && (features & NETIF_F_TSO)) && \
-		                (features & (NETIF_F_HW_CSUM | NETIF_F_IP_CSUM)) && \
-		                nf->rroute[dir].l2_head_len == ETH_HLEN;
-		if (!gso_direct_ok) {
-			struct sk_buff *segs;
-			skb->ip_summed = CHECKSUM_PARTIAL;
-			segs = skb_gso_segment(skb, 0);
-			if (IS_ERR(segs)) {
-				return NF_DROP;
-			}
-			consume_skb(skb);
-			skb = segs;
-		}
+		skb = natflow_prepare_gso(skb, nf->rroute[dir].outdev, NULL,
+		                          iph->protocol == IPPROTO_TCP && nf->rroute[dir].l2_head_len == ETH_HLEN,
+		                          nf->rroute[dir].vlan_present, AF_INET);
+		if (IS_ERR(skb))
+			return NF_DROP;
 	}
 
 	do {
@@ -4120,29 +4116,13 @@ fast_output6:
 				}
 
 				if (skb_is_gso(skb)) {
-					/* Note: transmit GSO directly
-					 * 1. hw offload features needed
-					 * 2. hw csum features needed
-					 * 3. ether type only
-					 */
-					netdev_features_t features = nfn->outdev->features;
-					if (nfn->vlan_present)
-						features = netdev_intersect_features(features,
-						                                     nfn->outdev->vlan_features | NETIF_F_HW_VLAN_CTAG_TX | NETIF_F_HW_VLAN_STAG_TX);
-					gso_direct_ok = (NFN_PROTO_DEC(nfn->flags) == IPPROTO_TCP && (features & NETIF_F_TSO)) && \
-					                (features & (NETIF_F_HW_CSUM | NETIF_F_IPV6_CSUM)) && \
-					                _I == ETH_HLEN;
-					if (!gso_direct_ok) {
-						struct sk_buff *segs;
-						skb->ip_summed = CHECKSUM_PARTIAL;
-						skb->dev = nfn->outdev;
-						segs = skb_gso_segment(skb, 0);
-						if (IS_ERR(segs)) {
-							return NF_DROP;
-						}
-						consume_skb(skb);
-						skb = segs;
-					}
+					struct net_device *outdev = nfn->outdev;
+
+					skb = natflow_prepare_gso(skb, outdev, outdev,
+					                          NFN_PROTO_DEC(nfn->flags) == IPPROTO_TCP && _I == ETH_HLEN,
+					                          nfn->vlan_present, AF_INET6);
+					if (IS_ERR(skb))
+						return NF_DROP;
 				}
 
 				do {
@@ -5344,28 +5324,11 @@ fastnat_check6:
 #endif
 
 	if (skb_is_gso(skb)) {
-		/* Note: transmit GSO directly
-		 * 1. hw offload features needed
-		 * 2. hw csum features needed
-		 * 3. ether type only
-		 */
-		netdev_features_t features = nf->rroute[dir].outdev->features;
-		if (nf->rroute[dir].vlan_present)
-			features = netdev_intersect_features(features,
-			                                     nf->rroute[dir].outdev->vlan_features | NETIF_F_HW_VLAN_CTAG_TX | NETIF_F_HW_VLAN_STAG_TX);
-		gso_direct_ok = (IPV6H->nexthdr == IPPROTO_TCP && (features & NETIF_F_TSO)) && \
-		                (features & (NETIF_F_HW_CSUM | NETIF_F_IPV6_CSUM)) && \
-		                nf->rroute[dir].l2_head_len == ETH_HLEN;
-		if (!gso_direct_ok) {
-			struct sk_buff *segs;
-			skb->ip_summed = CHECKSUM_PARTIAL;
-			segs = skb_gso_segment(skb, 0);
-			if (IS_ERR(segs)) {
-				return NF_DROP;
-			}
-			consume_skb(skb);
-			skb = segs;
-		}
+		skb = natflow_prepare_gso(skb, nf->rroute[dir].outdev, NULL,
+		                          IPV6H->nexthdr == IPPROTO_TCP && nf->rroute[dir].l2_head_len == ETH_HLEN,
+		                          nf->rroute[dir].vlan_present, AF_INET6);
+		if (IS_ERR(skb))
+			return NF_DROP;
 	}
 
 	do {

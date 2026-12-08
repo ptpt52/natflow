@@ -866,12 +866,13 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
    - 处理线性/非线性/GSO 限制。
 5. 按 tuple 计算 hash，检查所在窗口的 2 或 4 个 slot。
 6. 校验 `magic`、tuple、协议、入口 ifindex 和超时。TCP FIN/RST 使节点过期并交给 conntrack 处理。
-7. 命中后更新统计、TTL/hop-limit、NAT 地址/端口、L4 checksum、L2/VLAN/PPPoE 头。
-8. 必要时做 GSO 分段或校验 offload 处理。
-9. `dev_queue_xmit()` 并返回 `NF_STOLEN`。
+7. 命中后更新统计、TTL/hop-limit、NAT 地址/端口和 L4 checksum。
+8. GSO 包先检查是否为 TCP 且出口头长度为 `ETH_HLEN`，再检查出口及 VLAN 能力。IPv4 使用 `NETIF_F_TSO`，IPv6 使用 `NETIF_F_TSO6`，校验和能力也按地址族检查。需要软件分段时，在重建封装前执行。
+9. 按 skb 重建所需的 L2/VLAN/PPPoE 头，经 `dev_queue_xmit()` 发送并返回 `NF_STOLEN`。
 
 查表未命中、节点需重新学习或触发采样时，可进入 `slow_fastpath` / `slow_fastpath6` 调用 conntrack。之后依据会话状态和策略决定直接转发、丢弃或交回原生协议栈。
 
+- 依赖 conntrack 的 IPv4/IPv6 出口共用 GSO 判定。软件分段在逐段封装和 QoS 发送前完成。启用 ingress 时，逐段出口可更新 PPPoE 长度并补账，分段期间保留入口设备指针供 PPP RX 补账判断使用。
 - 软件命中以 `NATFLOW_FF_SAMPLE_TIME = 2s` 为采样门槛，批量向 conntrack、用户和适用的设备回写累计量，再把当前包交给依赖 conntrack 的转发路径。
 - 依赖 conntrack 的转发路径发现双向累计包数对 256 取余等于 63 时，当前包继续由原生协议栈处理。该检查需要 conntrack accounting 扩展。
 
