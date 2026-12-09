@@ -42,6 +42,50 @@ extern int natflow_disabled_get(void);
 #define NATFLOW_PATH_MAGIC_MASK 0xffff
 extern void natflow_update_magic(int init);
 
+static __always_inline __wsum natflow_csum_diff4(__be32 from, __be32 to, __wsum seed)
+{
+	if (from == to)
+		return seed;
+	return csum_add(seed, csum_sub((__force __wsum)to, (__force __wsum)from));
+}
+
+static __always_inline __wsum natflow_csum_diff2(__be16 from, __be16 to, __wsum seed)
+{
+	if (from == to)
+		return seed;
+	return csum_add(seed, csum_sub((__force __wsum)(__force __be32)to,
+	                               (__force __wsum)(__force __be32)from));
+}
+
+static __always_inline void natflow_csum_replace_l3(__sum16 *sum, __wsum diff)
+{
+	if (diff)
+		*sum = csum_fold(csum_add(diff, ~csum_unfold(*sum)));
+}
+
+static __always_inline void natflow_csum_replace_tcp(__sum16 *sum, struct sk_buff *skb,
+        __wsum diff_addr, __wsum diff_all, bool ipv6)
+{
+	if (skb->ip_summed != CHECKSUM_PARTIAL) {
+		if (diff_all)
+			*sum = csum_fold(csum_add(diff_all, ~csum_unfold(*sum)));
+		if (unlikely(skb->ip_summed == CHECKSUM_COMPLETE) && diff_addr && !ipv6)
+			skb->csum = ~csum_sub(diff_addr, skb->csum);
+	} else if (diff_addr) {
+		*sum = ~csum_fold(csum_add(diff_addr, csum_unfold(*sum)));
+	}
+}
+
+static __always_inline void natflow_csum_replace_udp(__sum16 *sum, struct sk_buff *skb,
+        __wsum diff_addr, __wsum diff_all, bool ipv6)
+{
+	if (likely(*sum || skb->ip_summed == CHECKSUM_PARTIAL)) {
+		natflow_csum_replace_tcp(sum, skb, diff_addr, diff_all, ipv6);
+		if (unlikely(!*sum))
+			*sum = CSUM_MANGLED_0;
+	}
+}
+
 static inline int natflow_nat_ip_tcp(struct sk_buff *skb, unsigned int thoff,
                                      __be32 addr, __be32 new_addr)
 {

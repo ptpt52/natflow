@@ -218,11 +218,6 @@ static inline unsigned short ushortmindiff(unsigned short a, unsigned short b)
 	return ((short)((b) - (a)) < 0) ? (a - b) : (b - a);
 }
 
-static inline unsigned char ucharmindiff(unsigned char a, unsigned char b)
-{
-	return ((char)((b) - (a)) < 0) ? (a - b) : (b - a);
-}
-
 typedef struct natflow_fastnat_node_t natflow_fastnat_node_t;
 
 struct natflow_fastnat_node_t {
@@ -238,20 +233,19 @@ struct natflow_fastnat_node_t {
 	unsigned short vlan_present:1;
 	unsigned short vlan_proto:3;
 	unsigned short vlan_tci:12;
-#define FASTNAT_EXT_HWNAT_FLAG 0x01
+#define FASTNAT_L2_FWD      0x01
 #define FASTNAT_PPPOE_FLAG 0x02
 #define FASTNAT_NO_ARP     0x04
 #define FASTNAT_BRIDGE_FWD 0x08
 #define FASTNAT_PROTO_TCP  0x10
 #define FASTNAT_PROTO_UDP  0x20
 #define FASTNAT_L3NUM_IPV6 0x40
+#define FASTNAT_L3_FWD      0x80
 #define NFN_PROTO_DEC(flags)    (((flags) & FASTNAT_PROTO_TCP) ? IPPROTO_TCP : IPPROTO_UDP)
 #define NFN_PROTO_ENC(protonum) ((protonum) == IPPROTO_TCP ? FASTNAT_PROTO_TCP : FASTNAT_PROTO_UDP)
 #define NFN_L3NUM_DEC(flags)    (((flags) & FASTNAT_L3NUM_IPV6) ? AF_INET6 : AF_INET)
 	unsigned char flags;
-	unsigned char l2_fast_fwd:1; /* NO IP/PORT mangle */
-	unsigned char l3_fast_fwd:1; /* NO MACADDR mangle */
-	unsigned char count:6;
+	unsigned char hw_offloaded;
 	unsigned short ifindex;
 	__be32 saddr,
 	       daddr;
@@ -261,27 +255,25 @@ struct natflow_fastnat_node_t {
 	       nat_dest;
 	__be32 nat_saddr,
 	       nat_daddr;
-	unsigned char h_source[ETH_ALEN];
-	u16 mss;
 	unsigned char h_dest[ETH_ALEN];
+	unsigned char h_source[ETH_ALEN];
 	__be16 pppoe_sid;
+	u16 mss;
 	/* Note: exactly 64 bytes above this point */
 	union {
 		unsigned long keepalive_jiffies;
 		unsigned int _pad2[2];
 	};
 	union {
-		unsigned long status;
+		unsigned long sample_jiffies;
 		unsigned int _pad3[2];
 	};
 	unsigned int flow_bytes;
 	unsigned int flow_packets;
 	unsigned int speed_bytes[4];
 	unsigned int speed_packets[4];
-	union {
-		void *ptr; /* user ptr */
-		unsigned int _pad4[2];
-	};
+	__wsum csum_diff_addr;
+	__wsum csum_diff_all;
 	/* Note: exactly 64 bytes above this point */
 	__be32 saddr6[4];
 	__be32 daddr6[4];
@@ -291,6 +283,7 @@ struct natflow_fastnat_node_t {
 
 #define NATFLOW_FF_TIMEOUT_HIGH (30 * HZ)
 #define NATFLOW_FF_TIMEOUT_LOW (25 * HZ)
+#define NATFLOW_FF_JIFFIES_REFRESH ((HZ / 4) ? (HZ / 4) : 1)
 #define NATFLOW_FF_SAMPLE_TIME 2
 
 /* MAX 65536; table ways control adjacent-slot collision probing. */
@@ -356,7 +349,7 @@ static inline u32 natflow_hash_v4(__be32 saddr, __be32 daddr, __be16 source, __b
 	return hash;
 }
 
-static inline u32 natflow_hash_v6(__be32 saddr6[4], __be32 daddr6[4], __be16 source, __be16 dest)
+static inline u32 natflow_hash_v6(const __be32 saddr6[4], const __be32 daddr6[4], __be16 source, __be16 dest)
 {
 	u32 hv1, hv2, hv3;
 	u32 hash;

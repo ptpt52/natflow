@@ -518,6 +518,8 @@ cat /dev/natflow_user_ctl
 | `AUTH_BLOCK` | 6 |
 | `AUTH_UNKNOWN` | 15 |
 
+已加速连接在保活时发现用户进入 `AUTH_BLOCK`，会按该连接两个方向的地址族、协议、地址和端口查找快表，并使匹配项过期。
+
 认证类型值：
 
 | 名称 | 值 |

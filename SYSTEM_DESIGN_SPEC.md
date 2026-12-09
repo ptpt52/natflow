@@ -719,14 +719,13 @@ AI 重建时必须注意 bit 17 在 fakeuser 和普通 ct 上语义不同，不�
 fastnat 哈希表节点，cacheline 对齐，保存：
 
 - `outdev`、`ifindex`：出口设备和入口 ifindex 校验。
-- `jiffies`、`magic`、`status`：老化、版本、并发状态。
+- `jiffies`、`magic` 保存节点活动时间和路径版本。`sample_jiffies` 单独记录软件采样时间，与 `jiffies` 同宽。
 - `vlan_present/proto/tci`。
-- `flags`：`FASTNAT_EXT_HWNAT_FLAG`、`FASTNAT_PPPOE_FLAG`、`FASTNAT_NO_ARP`、`FASTNAT_BRIDGE_FWD`、`FASTNAT_PROTO_TCP`、`FASTNAT_PROTO_UDP`、`FASTNAT_L3NUM_IPV6`。
-- `l2_fast_fwd` 跳过 L2 头改写，`l3_fast_fwd` 跳过 IP 地址和端口改写。完整 L2 头和长度保存在会话的 `rroute[]` 中。
+- `flags` 保存地址族、TCP/UDP、bridge 和出口封装标志。`FASTNAT_L2_FWD` 允许复用 L2 头，`FASTNAT_L3_FWD` 允许复用 IP 地址和端口。`hw_offloaded` 单独记录硬件接管状态。完整 L2 头和长度保存在会话的 `rroute[]` 中。
 - 原始 tuple、NAT 后 tuple、IPv6 地址。
-- `h_source`、`h_dest`、PPPoE SID、MSS。
+- `h_dest`、`h_source`、PPPoE SID、MSS 位于前 64 字节。源、目的 MAC 分别按 `ETH_ALEN` 读写。
 - `flow_bytes/packets`、`speed_bytes/packets`、硬件 offload keepalive 信息。
-- `ptr` 为未使用字段。keepalive 通过 conntrack 关联的 fakeuser 回写用户统计。
+- `csum_diff_addr`、`csum_diff_all`：建表预计算的 IP 地址伪首部一补数校验和差值与含端口总差值。节点字段占 192 字节，由 `BUILD_BUG_ON` 约束 64/128/192 字节边界及对齐后的大小。keepalive 通过 conntrack 关联的 fakeuser 回写用户统计。
 
 表大小：
 
@@ -744,6 +743,7 @@ hash 和冲突模型：
 - 2-way 平台最多检查 `base`、`base + 1`；4-way 平台最多检查 `base` 到 `base + 3`。
 - 冲突处理不是链表、开放寻址全表探测或动态扩容；只能在固定相邻窗口中使用空槽、过期槽或同 tuple 槽。
 - 若固定窗口内都是未过期且不同 tuple 的节点，该方向不能写入 fastnat 表；双向流要求 original/reply 两个方向都获得可用节点。
+- 软件转发按同一方向的包由一个 CPU 处理设计。活跃槽持续刷新，其他 tuple 只能复用空槽或已过期的槽。每个桶用一个独立的位标记正在建表，IPv4/IPv6 共用。16K 项、4 路时位图占 512 字节。转发、采样和按 tuple 失效直接访问节点，复用时在途包仍可能读到正在改写的出口或记到新槽中。
 - `natflow_offload_keepalive()` 和硬件 offload 路径用保存的 hash 回查节点，因此 hash/way 语义是软件 fast path 与硬件 offload 的共享契约。
 
 超时：
@@ -751,6 +751,7 @@ hash 和冲突模型：
 - `NATFLOW_FF_TIMEOUT_HIGH = 30s`。
 - `NATFLOW_FF_TIMEOUT_LOW = 25s`。
 - `NATFLOW_FF_SAMPLE_TIME = 2s`。
+- `NATFLOW_FF_JIFFIES_REFRESH = max(HZ / 4, 1)`：软件 fastnat 成功准备出口时节流刷新 `nfn->jiffies`。`cmpxchg` 仅更新仍等于查表时读值的时间戳。2 秒采样窗口按实际 jiffies 计算。
 
 ### 10.5 fakeuser 与认证数据
 
@@ -835,6 +836,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 - IPv4 SNAT/DNAT 会同时改写 IP 地址、TCP/UDP 端口、IPv4 header checksum 和 L4 checksum。
 - IPv6 SNAT/DNAT 不存在 IPv6 header checksum，只逐个 32 位分片更新 TCP/UDP pseudo-header checksum，再改写地址。
 - checksum 增量更新时，IP 地址变化传 `pseudohdr=true`，TCP/UDP 端口和 DHCP flags 等 L4 内容变化传 `false`；`CHECKSUM_PARTIAL` 的伪首部种子不随端口或 payload 修改，后续 offload/软件完成 checksum 时计入新内容。
+- 软件 L1 fastnat 命中路径使用建表预计算的 `csum_diff_addr`（仅地址伪首部差值）和 `csum_diff_all`（地址加端口差值），由 `natflow_csum_replace_l3/tcp/udp()` 单次折叠更新校验和：`CHECKSUM_PARTIAL` 仅叠入 `csum_diff_addr`，`CHECKSUM_COMPLETE` 仅在 IPv4 地址变化时抵消 `skb->csum`（端口变化与 IPv6 地址变化均与 L4 checksum 变化相消）。依赖 conntrack 的慢快路径仍使用逐字段 `natflow_nat_ip_tcp/udp()` 和 `natflow_do_snat6/dnat6()`。
 - UDP checksum 为 0 且 skb 不是 `CHECKSUM_PARTIAL` 时不会强制计算；若更新后 checksum 为 0，会写 `CSUM_MANGLED_0`。
 - IPv6 分支只按固定 IPv6 header 后的 TCP/UDP 头计算，不解析 extension header。
 - 非 TCP/UDP 返回失败或跳过，因此 fast path 建表和命中都围绕 TCP/UDP。
@@ -864,11 +866,11 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
    - IPv6 只直接支持 `nexthdr` 为 TCP/UDP；不解析扩展头。
    - 跳过已有 nfct 的包。
    - 处理线性/非线性/GSO 限制。
-5. 按 tuple 计算 hash，检查所在窗口的 2 或 4 个 slot。
-6. 校验 `magic`、tuple、协议、入口 ifindex 和超时。TCP FIN/RST 使节点过期并交给 conntrack 处理。
-7. 命中后更新统计、TTL/hop-limit、NAT 地址/端口和 L4 checksum。
+5. 按 tuple 计算 hash，在 2 或 4 个 slot 中匹配地址族、地址、端口和协议。
+6. 校验 `magic` 后先检查超时，再检查入口 ifindex。已老化的同一 tuple 即使从新端口到达也会触发反方向出口重学。TCP FIN/RST 命中有效入口时进入关闭处理。当 `jiffies - sample_jiffies` 的无符号差值达到两秒时，更新采样时间并回写统计。软件命中和软件保活都接受年龄恰好 25 秒的当前槽，保活刷新对端槽要求其年龄小于 25 秒。
+7. 直接读取出口、NAT tuple 和校验和差值并准备报文。出口设备为空时交回慢路径。通过 TTL/hop-limit 检查后，仅对需要修改 L3/L4 的 skb 执行 `skb_try_make_writable()`。GSO MSS 钳制在克隆 skb 上先解除 `skb_shinfo` 共享。纯桥转发且地址、端口保持时跳过 L3/L4 可写化。
 8. GSO 包先检查是否为 TCP 且出口头长度为 `ETH_HLEN`，再检查出口及 VLAN 能力。IPv4 使用 `NETIF_F_TSO`，IPv6 使用 `NETIF_F_TSO6`，校验和能力也按地址族检查。需要软件分段时，在重建封装前执行。
-9. 按 skb 重建所需的 L2/VLAN/PPPoE 头，经 `dev_queue_xmit()` 发送并返回 `NF_STOLEN`。
+9. 软件分段从 L3 开始，新分段逐一填写以太网头及所需 VLAN/PPPoE 封装。所有分段都准备成功后按原始 skb 记一次，再逐段调用 `dev_queue_xmit()`。出口准备失败时按 skb 所有权清理。硬件接管出口同样在发送前记账，硬件回注沿用已记录的统计。
 
 查表未命中、节点需重新学习或触发采样时，可进入 `slow_fastpath` / `slow_fastpath6` 调用 conntrack。之后依据会话状态和策略决定直接转发、丢弃或交回原生协议栈。
 
@@ -886,11 +888,9 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 4. TCP 必须 established；UDP 可建表。
 5. 双向 route 都已经 `OK` 且 magic 匹配。
 6. 未触发 `delay_pkts`、PMTU、TTL、QoS、ifname group、用户认证等阻断条件。
-7. 根据 conntrack NAT 状态构造原始 tuple 和 NAT tuple。
-8. 保存出口设备、入口 ifindex、由 MTU 派生的 MSS、MAC、VLAN/PPPoE 和 bridge/noarp 标志。
-9. 计算 `l3_fast_fwd` 和 `l2_fast_fwd`：
-   - 无 NAT 时可 L3 fast forward。
-   - 双向 MAC 和 flags 可逆且一致时可 L2 fast forward。
+7. 建表或重学在扫描前用 `test_and_set_bit_lock()` 尝试取得本桶的建表位。同桶已有建表者时返回 `-EAGAIN`，调用方清除本方向的检查位，后续包可以重试。取得建表位后选择首个空槽、过期槽或同地址族且同 tuple 的槽，写入原始 tuple、NAT tuple 和预计算校验和差值。使用空槽、过期槽或路径版本改变时重置采样时间和计数。同版本的有效匹配槽重学时保留采样窗口。
+8. 保存出口设备、入口 ifindex、由 MTU 派生的 MSS、MAC、VLAN/PPPoE 和 bridge/noarp 标志。地址及端口保持时允许复用 L3 头。双向 MAC 可逆且封装一致时允许复用 L2 头。
+9. 写入后检查连接存活、TCP 已建立状态和用户封禁状态。检查失败时按当前方向的 tuple 查找并使匹配槽过期，供后续重试。建表位在写入和策略复核完成后用 `clear_bit_unlock()` 释放，桶满返回 `-ENOSPC` 时也释放。
 10. 尝试硬件 offload；失败则设置 fail bit，约 8 秒后重试。
 
 IPv4 PMTU 检查只在 IPv4 PRE_ROUTING 中读取 `IPCB(skb)->flags` 的
@@ -916,6 +916,8 @@ hash 约束：
   得到 bucket base。该模式不执行通用的 `hash ^= hash >> 16`，也不应用
   MT7621 保留 bucket 跳过规则。
 - 发生冲突时最多使用有限备用 slot；不能动态扩容。
+- `AUTH_BLOCK` 按 conntrack 的两个 tuple 分别查找，校验地址族、协议、地址、端口和路径版本后，直接使匹配槽过期。失效时同时写入上一版本的 path magic 和过期时间，以便后续仅刷新时间戳的保活仍能识别失效路径。
+- TCP FIN/RST 的关闭处理在调用 conntrack 前保留找到的连接引用和入口信息，随后尝试撤销对应流的槽。关闭包直接回退 conntrack 时，允许遗留的软件槽自然老化。距该槽最后一次刷新超过 25 秒时，软件查表回退 conntrack，超过 30 秒后其他流可以复用该槽。后续流量或保活仍可能刷新时间戳。
 
 ### 12.4 硬件 offload
 
@@ -1633,7 +1635,7 @@ path notifier：
 - MUST 正确更新 IPv4 header checksum、TCP/UDP pseudo checksum、NAT 地址/端口、TTL/hop-limit。
 - MUST 保留 UDP checksum 0 和 `CSUM_MANGLED_0` 的处理语义。
 - MUST 支持 VLAN、PPPoE、桥转发和路由转发区分。
-- MUST 在 TCP FIN/RST 时使相关节点过期，在节点超时或触发软件采样时走依赖 conntrack 的路径。硬件 keepalive 按后端校验结果续期、补账或使节点失效。
+- MUST 将软件快表路径识别的 TCP FIN/RST 交给 conntrack。进入关闭处理时尝试撤销匹配节点，遗漏的节点允许自然老化。节点超时或触发软件采样时走依赖 conntrack 的路径。硬件 keepalive 按后端校验结果续期、补账或使节点失效。
 - MUST 保留固定大小 fastnat 表和有限碰撞槽行为，除非明确重写数据结构并说明兼容差异。
 
 ### 21.3 MUST：认证和 QoS
@@ -1686,7 +1688,7 @@ path notifier：
 - IPv4 TCP/UDP NAT 双向流建立 fastnat。
 - IPv6 TCP/UDP NAT66 或非 NAT flow。
 - PPPoE、VLAN、bridge、route 转发。
-- TCP FIN/RST 过期。
+- TCP FIN/RST 命中时撤销匹配的软件槽，漏清且停止刷新时按空闲时间老化。
 - `update_magic` 后旧 fastnat 失效。
 - URL logger 开启时首包/待解析流不会进入 fast path。
 

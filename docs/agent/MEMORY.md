@@ -1,6 +1,6 @@
 # Natflow 智能体记忆
 
-更新时间：2026-12-08
+更新时间：2026-12-09
 
 本文是给智能体快速恢复上下文的压缩记忆，不替代源码。遇到冲突时以源码为准，并修正文档。
 
@@ -84,6 +84,9 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - 已建立连接的用户保活统一调用 `natflow_user_keepalive(user)`：IPv4/IPv6 慢路径 POST_ROUTING、软件快路径及加速统计回写均接入，包括 `USER_BYPASS`。有效 `offload_keepalive` 回调即使 bytes/packets 都为零也要保活，不增加零增量统计；保留现有 slot/generation/tuple/expected-ct 校验。对存活借用节点按 64 秒节流；配置超时小于 128 秒则使用半个超时、最少一个 jiffy，未知认证用户仍用 300 秒。32 位无符号差值处理回绕，`cmpxchg` 合并并发续期；不学习来源、不生成事件、不创建/重新关联节点。dying 和可检测的 expired 节点不续期，没有流量及有效回调时正常老化。回归入口 `python3 tests/test-user-keepalive.py` 覆盖长连接、零增量回调保活、无回调老化、短超时、回绕、来源学习窗口和并发，不能替代目标设备验证。
 - path 默认关闭，通常通过 `/dev/natflow_ctl` 的 `disabled=0` 开启。
 - `CONFIG_NATFLOW_PATH` 控制 fast path、vline/relay 和硬件 offload 相关能力。
+- `natflow_fastnat_node_t` 保留 64/128/192 字节布局。软件快表按单方向单 CPU 处理。每桶一个非阻塞建表位，从选槽前持有到写入和策略复核结束，竞争返回 `-EAGAIN`，允许该方向重试。转发和采样直接读取槽，持续转发刷新活动时间。在途读包和记账可能与槽复用重叠。独立的 `sample_jiffies` 用无符号差值每两秒触发采样。IPv4/IPv6 校验地址族，先判超时再判入口 ifindex，以便老化流迁移后重学。软件命中和软件保活接受恰好 25 秒的当前槽，保活刷新对端槽要求小于 25 秒。
+- `AUTH_BLOCK` 和 TCP 关闭处理按完整 tuple 和路径版本查找并撤销匹配槽。建表写入后复核用户和 TCP 状态。写入与失效同时发生时，两者均按各自所见的节点处理。FIN/RST 漏清时允许软件槽按最后刷新时间自然老化，后续流量或保活可续期。
+- L1 ingress 延迟 skb 可写化，纯桥且地址和端口保持时跳过 L3/L4 可写检查。克隆 GSO 钳制前解除 `skb_shinfo` 共享，软件分段逐段重建以太网头，MAC 各拷贝 `ETH_ALEN`。软件出口在所有分段就绪后按原始 skb 记一次，硬件接管在交付前记账，硬件回注沿用原记账。`NATFLOW_FF_JIFFIES_REFRESH`（`max(HZ / 4, 1)`）节流更新时间戳。
 - 2026-10-27 Qualcomm PPE 使用目标内核 `linux/qca_ppe_natflow.h` API v1/v2，Kbuild
   自动检测后由 `NATFLOW_HAVE_QCA_PPE` 编译独立客户端；不扩展 MTK fake ABI 或
   `natflow_t`。`natflow_async.h` 用 slot owner、64 位发布代次、完整 path generation

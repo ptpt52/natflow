@@ -40,6 +40,7 @@
 #include <net/netfilter/nf_conntrack_helper.h>
 #include <net/netfilter/nf_conntrack_extend.h>
 #include <net/netfilter/nf_conntrack_acct.h>
+#include <linux/bitops.h>
 #include <linux/if_pppox.h>
 #include <linux/ppp_defs.h>
 #include "natflow_compat.h"
@@ -628,6 +629,67 @@ void natflow_update_magic(int init)
 
 #ifdef CONFIG_NETFILTER_INGRESS
 static natflow_fastnat_node_t *natflow_fast_nat_table = NULL;
+/* Only publishers use this bitmap, from the first probe through the last slot write. */
+static DECLARE_BITMAP(natflow_fastnat_building, NATFLOW_FASTNAT_TABLE_SIZE / NATFLOW_FASTNAT_TABLE_WAYS);
+
+#define NATFLOW_FF_TCP_CLOSE 4 /* conntrack action for a closing fastnat flow */
+
+static __always_inline bool natflow_fastnat_match4(const natflow_fastnat_node_t *nfn,
+        __be32 saddr, __be32 daddr, __be16 source, __be16 dest, u8 proto_flag)
+{
+	return (READ_ONCE(nfn->flags) & (FASTNAT_L3NUM_IPV6 | proto_flag)) == proto_flag &&
+	       READ_ONCE(nfn->saddr) == saddr && READ_ONCE(nfn->daddr) == daddr &&
+	       READ_ONCE(nfn->source) == source && READ_ONCE(nfn->dest) == dest;
+}
+
+static __always_inline bool natflow_fastnat_match6(const natflow_fastnat_node_t *nfn,
+        const struct in6_addr *saddr, const struct in6_addr *daddr,
+        __be16 source, __be16 dest, u8 proto_flag)
+{
+	u8 flags = FASTNAT_L3NUM_IPV6 | proto_flag;
+
+	return (READ_ONCE(nfn->flags) & flags) == flags &&
+	       READ_ONCE(nfn->source) == source && READ_ONCE(nfn->dest) == dest &&
+	       ipv6_addr_equal((const struct in6_addr *)nfn->saddr6, saddr) &&
+	       ipv6_addr_equal((const struct in6_addr *)nfn->daddr6, daddr);
+}
+
+static noinline bool natflow_fastnat_expire_tuple(const struct nf_conntrack_tuple *tuple,
+        u16 path_magic, int ifindex)
+{
+	bool ipv6 = tuple->src.l3num == AF_INET6;
+	u8 proto = NFN_PROTO_ENC(tuple->dst.protonum);
+	__be16 source = tuple->src.u.all, dest = tuple->dst.u.all;
+	u32 hash = ipv6 ? natflow_hash_v6(tuple->src.u3.ip6, tuple->dst.u3.ip6, source, dest) :
+	           natflow_hash_v4(tuple->src.u3.ip, tuple->dst.u3.ip, source, dest);
+	unsigned int way;
+	bool found = false;
+
+	for (way = 0; way < NATFLOW_FASTNAT_TABLE_WAYS; way++) {
+		natflow_fastnat_node_t *nfn = &natflow_fast_nat_table[hash + way];
+
+		if (READ_ONCE(nfn->magic) != path_magic ||
+		        (ifindex >= 0 && READ_ONCE(nfn->ifindex) != (u16)ifindex))
+			continue;
+		if (ipv6 ? natflow_fastnat_match6(nfn, &tuple->src.u3.in6, &tuple->dst.u3.in6, source, dest, proto) :
+		        natflow_fastnat_match4(nfn, tuple->src.u3.ip, tuple->dst.u3.ip, source, dest, proto)) {
+			/* An in-flight keepalive can refresh jiffies. Revoke this path as well. */
+			WRITE_ONCE(nfn->magic, (u16)(path_magic - 1));
+			WRITE_ONCE(nfn->jiffies, jiffies - NATFLOW_FF_TIMEOUT_HIGH - 1);
+			found = true;
+		}
+	}
+	return found;
+}
+
+static void natflow_fastnat_block_conn(struct nf_conn *ct, natflow_t *nf, u16 path_magic)
+{
+	if (nf)
+		simple_set_bit(NF_FF_USER_USE_BIT, &nf->status);
+	clear_bit(NATFLOW_USER_BYPASS_BIT, &ct->status);
+	natflow_fastnat_expire_tuple(&ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple, path_magic, -1);
+	natflow_fastnat_expire_tuple(&ct->tuplehash[IP_CT_DIR_REPLY].tuple, path_magic, -1);
+}
 
 static bool natflow_pppoe_route(const natflow_route_t *route)
 {
@@ -712,6 +774,7 @@ static inline void natflow_update_ct_timeout(struct nf_conn *ct, unsigned long e
 	}
 }
 
+#if NATFLOW_HAVE_HW_OFFLOAD
 static noinline natflow_fastnat_node_t *nfn_invert_get(natflow_fastnat_node_t *nfn) {
 	unsigned short path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic)));
 	unsigned int hash;
@@ -738,22 +801,16 @@ static noinline natflow_fastnat_node_t *nfn_invert_get(natflow_fastnat_node_t *n
 
 		hash = natflow_hash_v4(saddr, daddr, source, dest);
 		nfn = &natflow_fast_nat_table[hash];
-		if (nfn->saddr != saddr || nfn->daddr != daddr ||
-		        nfn->source != source || nfn->dest != dest ||
-		        NFN_PROTO_DEC(nfn->flags) != protonum) {
+		if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 			hash += 1;
 			nfn = &natflow_fast_nat_table[hash];
 		}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-		if (nfn->saddr != saddr || nfn->daddr != daddr ||
-		        nfn->source != source || nfn->dest != dest ||
-		        NFN_PROTO_DEC(nfn->flags) != protonum) {
+		if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 			hash += 1;
 			nfn = &natflow_fast_nat_table[hash];
 		}
-		if (nfn->saddr != saddr || nfn->daddr != daddr ||
-		        nfn->source != source || nfn->dest != dest ||
-		        NFN_PROTO_DEC(nfn->flags) != protonum) {
+		if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 			hash += 1;
 			nfn = &natflow_fast_nat_table[hash];
 		}
@@ -761,9 +818,7 @@ static noinline natflow_fastnat_node_t *nfn_invert_get(natflow_fastnat_node_t *n
 		diff_jiffies = ulongmindiff(jiffies, nfn->jiffies);
 		if (nfn->magic == path_magic &&
 		        (u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW &&
-		        nfn->saddr == saddr && nfn->daddr == daddr &&
-		        nfn->source == source && nfn->dest == dest &&
-		        NFN_PROTO_DEC(nfn->flags) == protonum) {
+		        natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 			nf_ct_put(ct);
 			return nfn;
 		}
@@ -799,22 +854,16 @@ static noinline natflow_fastnat_node_t *nfn_invert_get6(natflow_fastnat_node_t *
 
 		hash = natflow_hash_v6(saddr.s6_addr32, daddr.s6_addr32, source, dest);
 		nfn = &natflow_fast_nat_table[hash];
-		if (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-		        nfn->source != source || nfn->dest != dest ||
-		        NFN_PROTO_DEC(nfn->flags) != protonum) {
+		if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 			hash += 1;
 			nfn = &natflow_fast_nat_table[hash];
 		}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-		if (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-		        nfn->source != source || nfn->dest != dest ||
-		        NFN_PROTO_DEC(nfn->flags) != protonum) {
+		if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 			hash += 1;
 			nfn = &natflow_fast_nat_table[hash];
 		}
-		if (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-		        nfn->source != source || nfn->dest != dest ||
-		        NFN_PROTO_DEC(nfn->flags) != protonum) {
+		if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 			hash += 1;
 			nfn = &natflow_fast_nat_table[hash];
 		}
@@ -822,9 +871,7 @@ static noinline natflow_fastnat_node_t *nfn_invert_get6(natflow_fastnat_node_t *
 		diff_jiffies = ulongmindiff(jiffies, nfn->jiffies);
 		if (nfn->magic == path_magic &&
 		        (u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW &&
-		        memcmp(nfn->saddr6, saddr.s6_addr32, 16) == 0 && memcmp(nfn->daddr6, daddr.s6_addr32, 16) == 0 &&
-		        nfn->source == source && nfn->dest == dest &&
-		        NFN_PROTO_DEC(nfn->flags) == protonum) {
+		        natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 			nf_ct_put(ct);
 			return nfn;
 		}
@@ -834,10 +881,12 @@ static noinline natflow_fastnat_node_t *nfn_invert_get6(natflow_fastnat_node_t *
 	return NULL;
 }
 
+#endif
+
 static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, unsigned long packets, unsigned int *speed_bytes, unsigned int *speed_packets, int hw, unsigned long current_jiffies, int account_netdev, struct nf_conn *expected_ct)
 {
 	struct nf_conn_acct *acct;
-	natflow_fastnat_node_t *nfn, *nfn_i = NULL;
+	natflow_fastnat_node_t *nfn;
 	unsigned long diff_jiffies = 0;
 	unsigned short path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic)));
 
@@ -845,7 +894,8 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 	nfn = &natflow_fast_nat_table[hash];
 
 	diff_jiffies = ulongmindiff(current_jiffies, nfn->jiffies);
-	if (nfn->magic == path_magic && (u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW) {
+	if (nfn->magic == path_magic && ((u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW ||
+	                                 (!hw && diff_jiffies == NATFLOW_FF_TIMEOUT_LOW))) {
 		struct nf_conntrack_tuple tuple;
 		struct nf_conntrack_tuple_hash *h;
 
@@ -886,34 +936,25 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 				natflow_update_ct_timeout(ct, diff_jiffies);
 			}
 
-			nfn_i = nfn;
 			hash = natflow_hash_v4(saddr, daddr, source, dest);
 			nfn = &natflow_fast_nat_table[hash];
-			if (nfn->saddr != saddr || nfn->daddr != daddr ||
-			        nfn->source != source || nfn->dest != dest ||
-			        NFN_PROTO_DEC(nfn->flags) != protonum) {
+			if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 				hash += 1;
 				nfn = &natflow_fast_nat_table[hash];
 			}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (nfn->saddr != saddr || nfn->daddr != daddr ||
-			        nfn->source != source || nfn->dest != dest ||
-			        NFN_PROTO_DEC(nfn->flags) != protonum) {
+			if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 				hash += 1;
 				nfn = &natflow_fast_nat_table[hash];
 			}
-			if (nfn->saddr != saddr || nfn->daddr != daddr ||
-			        nfn->source != source || nfn->dest != dest ||
-			        NFN_PROTO_DEC(nfn->flags) != protonum) {
+			if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 				hash += 1;
 				nfn = &natflow_fast_nat_table[hash];
 			}
 #endif
 			diff_jiffies = ulongmindiff(current_jiffies, nfn->jiffies);
-			if ((u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW &&
-			        nfn->saddr == saddr && nfn->daddr == daddr &&
-			        nfn->source == source && nfn->dest == dest &&
-			        NFN_PROTO_DEC(nfn->flags) == protonum) {
+			if (READ_ONCE(nfn->magic) == path_magic && (u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW &&
+			        natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 				nfn->jiffies = current_jiffies;
 				if (d == 0) {
 					diff_jiffies = ulongmindiff(current_jiffies, nfn->keepalive_jiffies);
@@ -1076,18 +1117,10 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 						speed_bytes[j] = speed_packets[j] = 0;
 					}
 				}
-				if (fud->auth_status == AUTH_BLOCK) {
-					/* tell FF do not emit pkts */
-					if (nf && !(nf->status & NF_FF_USER_USE)) {
-						/* tell FF -user- need to use this conn */
-						simple_set_bit(NF_FF_USER_USE_BIT, &nf->status);
-					}
-					clear_bit(NATFLOW_USER_BYPASS_BIT, &ct->status);
-					nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-					nfn_i->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-
-					NATFLOW_INFO("keepalive[%u] nfn[%pI4:%u->%pI4:%u] diff_jiffies=%u user is AUTH_BLOCK\n",
-					             hash, &nfn->saddr, ntohs(nfn->source), &nfn->daddr, ntohs(nfn->dest), (unsigned int)diff_jiffies);
+				if (READ_ONCE(fud->auth_status) == AUTH_BLOCK) {
+					natflow_fastnat_block_conn(ct, nf, path_magic);
+					NATFLOW_INFO("keepalive ct[%pI4:%u->%pI4:%u] user is AUTH_BLOCK\n",
+					             &tuple.src.u3.ip, ntohs(tuple.src.u.all), &tuple.dst.u3.ip, ntohs(tuple.dst.u.all));
 					nf_ct_put(ct);
 					return -1;
 				}
@@ -1132,34 +1165,25 @@ __keepalive_ipv6_main:
 				natflow_update_ct_timeout(ct, diff_jiffies);
 			}
 
-			nfn_i = nfn;
 			hash = natflow_hash_v6(saddr.s6_addr32, daddr.s6_addr32, source, dest);
 			nfn = &natflow_fast_nat_table[hash];
-			if (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-			        nfn->source != source || nfn->dest != dest ||
-			        NFN_PROTO_DEC(nfn->flags) != protonum) {
+			if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 				hash += 1;
 				nfn = &natflow_fast_nat_table[hash];
 			}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-			        nfn->source != source || nfn->dest != dest ||
-			        NFN_PROTO_DEC(nfn->flags) != protonum) {
+			if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 				hash += 1;
 				nfn = &natflow_fast_nat_table[hash];
 			}
-			if (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-			        nfn->source != source || nfn->dest != dest ||
-			        NFN_PROTO_DEC(nfn->flags) != protonum) {
+			if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 				hash += 1;
 				nfn = &natflow_fast_nat_table[hash];
 			}
 #endif
 			diff_jiffies = ulongmindiff(current_jiffies, nfn->jiffies);
-			if ((u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW &&
-			        memcmp(nfn->saddr6, saddr.s6_addr32, 16) == 0 && memcmp(nfn->daddr6, daddr.s6_addr32, 16) == 0 &&
-			        nfn->source == source && nfn->dest == dest &&
-			        NFN_PROTO_DEC(nfn->flags) == protonum) {
+			if (READ_ONCE(nfn->magic) == path_magic && (u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW &&
+			        natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 				nfn->jiffies = current_jiffies;
 				if (d == 0) {
 					diff_jiffies = ulongmindiff(current_jiffies, nfn->keepalive_jiffies);
@@ -1322,18 +1346,10 @@ __keepalive_ipv6_main:
 						speed_bytes[j] = speed_packets[j] = 0;
 					}
 				}
-				if (fud->auth_status == AUTH_BLOCK) {
-					/* tell FF do not emit pkts */
-					if (nf && !(nf->status & NF_FF_USER_USE)) {
-						/* tell FF -user- need to use this conn */
-						simple_set_bit(NF_FF_USER_USE_BIT, &nf->status);
-					}
-					clear_bit(NATFLOW_USER_BYPASS_BIT, &ct->status);
-					nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-					nfn_i->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-
-					NATFLOW_INFO("keepalive[%u] nfn[[%pI6c]:%u->[%pI6c]:%u] diff_jiffies=%u ct not found\n",
-					             hash, nfn->saddr6, ntohs(nfn->source), nfn->daddr6, ntohs(nfn->dest), (unsigned int)diff_jiffies);
+				if (READ_ONCE(fud->auth_status) == AUTH_BLOCK) {
+					natflow_fastnat_block_conn(ct, nf, path_magic);
+					NATFLOW_INFO("keepalive ct[[%pI6c]:%u->[%pI6c]:%u] user is AUTH_BLOCK\n",
+					             &tuple.src.u3.in6, ntohs(tuple.src.u.all), &tuple.dst.u3.in6, ntohs(tuple.dst.u.all));
 					nf_ct_put(ct);
 					return -1;
 				}
@@ -1364,6 +1380,145 @@ static int natflow_offload_keepalive(unsigned int hash, unsigned long bytes, uns
 }
 
 #include "natflow_async.h"
+
+static noinline int natflow_fastnat_publish(struct nf_conn *ct, const natflow_t *nf,
+        int dir, u16 path_magic, u32 *hash)
+{
+	const struct nf_conntrack_tuple *tuple = &ct->tuplehash[dir].tuple;
+	const struct nf_conntrack_tuple *reverse = &ct->tuplehash[!dir].tuple;
+	const natflow_route_t *route = &nf->rroute[dir];
+	const natflow_route_t *peer = &nf->rroute[!dir];
+	const struct ethhdr *eth = ETH(route->l2_head);
+	const struct ethhdr *peer_eth = ETH(peer->l2_head);
+	bool ipv6 = tuple->src.l3num == AF_INET6;
+	u8 proto = NFN_PROTO_ENC(tuple->dst.protonum);
+	u8 flags = proto | (ipv6 ? FASTNAT_L3NUM_IPV6 : 0);
+	const unsigned int bucket = *hash / NATFLOW_FASTNAT_TABLE_WAYS;
+	unsigned long now;
+	natflow_fastnat_node_t *nfn;
+	__wsum diff_addr = 0;
+	__wsum diff_all;
+	bool same_addr, expired, match;
+	unsigned int way;
+	natflow_fakeuser_t *user;
+	int ret = 0;
+
+	if (test_and_set_bit_lock(bucket, natflow_fastnat_building))
+		return -EAGAIN;
+	now = jiffies;
+	for (way = 0; way < NATFLOW_FASTNAT_TABLE_WAYS; way++, (*hash)++) {
+		if (natflow_hash_skip(*hash))
+			continue;
+
+		nfn = &natflow_fast_nat_table[*hash];
+		expired = !READ_ONCE(nfn->flags) ||
+		          ulongmindiff(now, READ_ONCE(nfn->jiffies)) > NATFLOW_FF_TIMEOUT_HIGH;
+		match = ipv6 ? natflow_fastnat_match6(nfn, &tuple->src.u3.in6, &tuple->dst.u3.in6,
+		                                      tuple->src.u.all, tuple->dst.u.all, proto) :
+		        natflow_fastnat_match4(nfn, tuple->src.u3.ip, tuple->dst.u3.ip,
+		                               tuple->src.u.all, tuple->dst.u.all, proto);
+		if (expired || match)
+			break;
+	}
+	if (way == NATFLOW_FASTNAT_TABLE_WAYS) {
+		(*hash)--;
+		ret = -ENOSPC;
+		goto out;
+	}
+
+	natflow_async_write_begin(*hash);
+	if (READ_ONCE(nfn->magic) != path_magic || expired) {
+		WRITE_ONCE(nfn->sample_jiffies, now);
+		nfn->flow_bytes = 0;
+		nfn->flow_packets = 0;
+		memset(nfn->speed_bytes, 0, sizeof(nfn->speed_bytes));
+		memset(nfn->speed_packets, 0, sizeof(nfn->speed_packets));
+	}
+
+	nfn->source = tuple->src.u.all;
+	nfn->dest = tuple->dst.u.all;
+	nfn->nat_source = reverse->dst.u.all;
+	nfn->nat_dest = reverse->src.u.all;
+	if (ipv6) {
+		unsigned int i;
+
+		memcpy(nfn->saddr6, &tuple->src.u3.in6, sizeof(nfn->saddr6));
+		memcpy(nfn->daddr6, &tuple->dst.u3.in6, sizeof(nfn->daddr6));
+		memcpy(nfn->nat_saddr6, &reverse->dst.u3.in6, sizeof(nfn->nat_saddr6));
+		memcpy(nfn->nat_daddr6, &reverse->src.u3.in6, sizeof(nfn->nat_daddr6));
+		same_addr = ipv6_addr_equal(&tuple->src.u3.in6, &reverse->dst.u3.in6) &&
+		            ipv6_addr_equal(&tuple->dst.u3.in6, &reverse->src.u3.in6);
+		for (i = 0; i < ARRAY_SIZE(nfn->saddr6); i++) {
+			diff_addr = natflow_csum_diff4(nfn->saddr6[i], nfn->nat_saddr6[i], diff_addr);
+			diff_addr = natflow_csum_diff4(nfn->daddr6[i], nfn->nat_daddr6[i], diff_addr);
+		}
+	} else {
+		nfn->saddr = tuple->src.u3.ip;
+		nfn->daddr = tuple->dst.u3.ip;
+		nfn->nat_saddr = reverse->dst.u3.ip;
+		nfn->nat_daddr = reverse->src.u3.ip;
+		same_addr = nfn->saddr == nfn->nat_saddr && nfn->daddr == nfn->nat_daddr;
+		diff_addr = natflow_csum_diff4(nfn->saddr, nfn->nat_saddr, 0);
+		diff_addr = natflow_csum_diff4(nfn->daddr, nfn->nat_daddr, diff_addr);
+	}
+	diff_all = natflow_csum_diff2(nfn->source, nfn->nat_source, diff_addr);
+	diff_all = natflow_csum_diff2(nfn->dest, nfn->nat_dest, diff_all);
+	nfn->csum_diff_addr = diff_addr;
+	nfn->csum_diff_all = diff_all;
+
+	nfn->outdev = route->outdev;
+	nfn->ifindex = (u16)peer->outdev->ifindex;
+	nfn->mss = route->mtu - (ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr)) -
+	           sizeof(struct tcphdr);
+	nfn->pppoe_sid = 0;
+	if (route->l2_head_len == ETH_HLEN + PPPOE_SES_HLEN) {
+		const struct pppoe_hdr *ph = (const void *)(route->l2_head + ETH_HLEN);
+
+		nfn->pppoe_sid = ph->sid;
+		flags |= FASTNAT_PPPOE_FLAG;
+	} else if (route->l2_head_len != ETH_HLEN) {
+		flags |= FASTNAT_NO_ARP;
+	}
+	if (!(flags & FASTNAT_NO_ARP)) {
+		memcpy(nfn->h_dest, eth->h_dest, ETH_ALEN);
+		memcpy(nfn->h_source, eth->h_source, ETH_ALEN);
+	}
+	if (simple_test_bit(NF_FF_BRIDGE_BIT, &nf->status))
+		flags |= FASTNAT_BRIDGE_FWD;
+
+	if (same_addr && nfn->source == nfn->nat_source && nfn->dest == nfn->nat_dest) {
+		flags |= FASTNAT_L3_FWD;
+		if (!(flags & FASTNAT_NO_ARP) && route->l2_head_len == peer->l2_head_len &&
+		        ether_addr_equal(eth->h_dest, peer_eth->h_source) &&
+		        ether_addr_equal(eth->h_source, peer_eth->h_dest)) {
+			const struct pppoe_hdr *peer_ph = (const void *)(peer->l2_head + ETH_HLEN);
+
+			if (!(flags & FASTNAT_PPPOE_FLAG) || nfn->pppoe_sid == peer_ph->sid)
+				flags |= FASTNAT_L2_FWD;
+		}
+	}
+
+	nfn->vlan_present = route->vlan_present;
+	nfn->vlan_proto = route->vlan_proto;
+	nfn->vlan_tci = route->vlan_tci;
+	WRITE_ONCE(nfn->hw_offloaded, 0);
+	WRITE_ONCE(nfn->flags, flags);
+	WRITE_ONCE(nfn->magic, path_magic);
+	WRITE_ONCE(nfn->jiffies, now);
+	nfn->keepalive_jiffies = now;
+	user = natflow_user_get(ct);
+	if (unlikely(nf_ct_is_dying(ct) ||
+	             (proto == FASTNAT_PROTO_TCP && READ_ONCE(ct->proto.tcp.state) != TCP_CONNTRACK_ESTABLISHED) ||
+	             (READ_ONCE(nf->status) & NF_FF_USER_USE) ||
+	             (user && READ_ONCE(natflow_fakeuser_data(user)->auth_status) == AUTH_BLOCK))) {
+		natflow_fastnat_expire_tuple(tuple, path_magic, -1);
+		ret = -EAGAIN;
+	}
+	natflow_async_write_end();
+out:
+	clear_bit_unlock(bucket, natflow_fastnat_building);
+	return ret;
+}
 
 #if NATFLOW_HAVE_HW_OFFLOAD
 static struct net_device __rcu *ppe_dev = NULL;
@@ -1436,7 +1591,8 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 	if (ctt->src.l3num == AF_INET) {
 		orig_hash = natflow_hash_v4(ft->src_v4.s_addr, ft->dst_v4.s_addr, ft->src_port, ft->dst_port);
 		nfn = &natflow_fast_nat_table[orig_hash];
-		if (nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
+		if ((nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
@@ -1444,14 +1600,16 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 			nfn = &natflow_fast_nat_table[orig_hash];
 		}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-		if (nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
+		if ((nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
 			orig_hash += 1;
 			nfn = &natflow_fast_nat_table[orig_hash];
 		}
-		if (nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
+		if ((nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
@@ -1462,7 +1620,8 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 	} else {
 		orig_hash = natflow_hash_v6(ft->src_v6.s6_addr32, ft->dst_v6.s6_addr32, ft->src_port, ft->dst_port);
 		nfn = &natflow_fast_nat_table[orig_hash];
-		if (memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
+		if (!(nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
@@ -1470,14 +1629,16 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 			nfn = &natflow_fast_nat_table[orig_hash];
 		}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-		if (memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
+		if (!(nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
 			orig_hash += 1;
 			nfn = &natflow_fast_nat_table[orig_hash];
 		}
-		if (memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
+		if (!(nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
@@ -1505,7 +1666,8 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 	if (ctt->src.l3num == AF_INET) {
 		reply_hash = natflow_hash_v4(ft->src_v4.s_addr, ft->dst_v4.s_addr, ft->src_port, ft->dst_port);
 		nfn = &natflow_fast_nat_table[reply_hash];
-		if (nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
+		if ((nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
@@ -1513,14 +1675,16 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 			nfn = &natflow_fast_nat_table[reply_hash];
 		}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-		if (nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
+		if ((nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
 			reply_hash += 1;
 			nfn = &natflow_fast_nat_table[reply_hash];
 		}
-		if (nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
+		if ((nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        nfn->saddr != ft->src_v4.s_addr || nfn->daddr != ft->dst_v4.s_addr ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
@@ -1531,7 +1695,8 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 	} else {
 		reply_hash = natflow_hash_v6(ft->src_v6.s6_addr32, ft->dst_v6.s6_addr32, ft->src_port, ft->dst_port);
 		nfn = &natflow_fast_nat_table[reply_hash];
-		if (memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
+		if (!(nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
@@ -1539,14 +1704,16 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 			nfn = &natflow_fast_nat_table[reply_hash];
 		}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-		if (memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
+		if (!(nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
 			reply_hash += 1;
 			nfn = &natflow_fast_nat_table[reply_hash];
 		}
-		if (memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
+		if (!(nfn->flags & FASTNAT_L3NUM_IPV6) ||
+		        memcmp(nfn->saddr6, ft->src_v6.s6_addr32, 16) || memcmp(nfn->daddr6, ft->dst_v6.s6_addr32, 16) ||
 		        nfn->source != ft->src_port || nfn->dest != ft->dst_port ||
 		        NFN_PROTO_DEC(nfn->flags) != ft->l4proto)
 		{
@@ -1719,14 +1886,6 @@ const struct net_device *natflow_session_ingress_dev(struct nf_conn *ct, int dir
 }
 
 #ifdef CONFIG_NETFILTER_INGRESS
-static __always_inline bool natflow_fastnat_v6_match(const natflow_fastnat_node_t *nfn,
-        const struct ipv6hdr *ip6h, __be16 source, __be16 dest, u8 proto_flag)
-{
-	return (nfn->flags & proto_flag) && nfn->source == source && nfn->dest == dest &&
-	       ipv6_addr_equal((const struct in6_addr *)nfn->saddr6, &ip6h->saddr) &&
-	       ipv6_addr_equal((const struct in6_addr *)nfn->daddr6, &ip6h->daddr);
-}
-
 static noinline void natflow_user_ingress_ifname_learn_ipv4(struct sk_buff *skb)
 {
 	struct iphdr *iph = ip_hdr(skb);
@@ -1790,6 +1949,391 @@ static noinline struct sk_buff *natflow_prepare_gso(struct sk_buff *skb,
 	return segs;
 }
 
+#ifdef CONFIG_NETFILTER_INGRESS
+struct natflow_fastnat_output {
+	struct net_device *outdev;
+	u8 flags;
+	bool vlan_present;
+	u8 vlan_proto;
+	u16 vlan_tci;
+	__be16 pppoe_sid;
+	u16 mss;
+	u8 h_dest[ETH_ALEN];
+	u8 h_source[ETH_ALEN];
+};
+
+static __always_inline void natflow_fastnat_read_output(const natflow_fastnat_node_t *nfn,
+        struct natflow_fastnat_output *output, bool gso)
+{
+	output->outdev = READ_ONCE(nfn->outdev);
+	output->flags = READ_ONCE(nfn->flags);
+	output->vlan_present = nfn->vlan_present;
+	output->vlan_proto = nfn->vlan_proto;
+	output->vlan_tci = nfn->vlan_tci;
+	output->pppoe_sid = READ_ONCE(nfn->pppoe_sid);
+	output->mss = READ_ONCE(nfn->mss);
+	if (!(output->flags & FASTNAT_NO_ARP) &&
+	        (!(output->flags & FASTNAT_L2_FWD) || gso)) {
+		memcpy(output->h_dest, nfn->h_dest, ETH_ALEN);
+		memcpy(output->h_source, nfn->h_source, ETH_ALEN);
+	}
+}
+
+static __always_inline bool natflow_fastnat_clamp_gso(struct sk_buff *skb,
+        const struct natflow_fastnat_output *output)
+{
+	if (!(output->flags & FASTNAT_BRIDGE_FWD) && skb_is_gso(skb) &&
+	        unlikely(skb_shinfo(skb)->gso_size > output->mss)) {
+		if (skb_cloned(skb) && pskb_expand_head(skb, 0, 0, GFP_ATOMIC))
+			return false;
+		skb_shinfo(skb)->gso_size = output->mss;
+	}
+	return true;
+}
+
+static __always_inline void natflow_fastnat_account(natflow_fastnat_node_t *nfn,
+        unsigned long now, unsigned long last, unsigned int bytes)
+{
+	unsigned int index = (now / HZ >> 1) & 3;
+
+	if (unlikely(time_after_eq(now, last + NATFLOW_FF_JIFFIES_REFRESH)))
+		cmpxchg(&nfn->jiffies, last, now);
+	nfn->speed_bytes[index] += bytes;
+	nfn->speed_packets[index]++;
+	nfn->flow_bytes += bytes;
+	nfn->flow_packets++;
+}
+
+static noinline void natflow_fastnat_sample(natflow_fastnat_node_t *nfn,
+        unsigned long now, unsigned int *re_learn)
+{
+	unsigned long bytes, packets;
+
+	WRITE_ONCE(nfn->sample_jiffies, now);
+	bytes = nfn->flow_bytes;
+	packets = nfn->flow_packets;
+	nfn->flow_bytes = 0;
+	nfn->flow_packets = 0;
+	natflow_offload_keepalive(nfn - natflow_fast_nat_table, bytes, packets,
+	                          nfn->speed_bytes, nfn->speed_packets, 0, now);
+#if NATFLOW_HAVE_HW_OFFLOAD
+	if (bytes >= NATFLOW_FF_SAMPLE_TIME * 4*1024*1024/8) {
+		if (hwnat && !READ_ONCE(nfn->hw_offloaded))
+			*re_learn = 2;
+	} else if (bytes < NATFLOW_FF_SAMPLE_TIME * 1*1024*1024/8) {
+		*re_learn = 3;
+	}
+#endif
+}
+
+static __always_inline void natflow_fastnat_output_vlan(struct sk_buff *skb,
+        const struct natflow_fastnat_output *output)
+{
+	if (output->vlan_present) {
+		if (output->vlan_proto == FF_ETH_P_8021Q)
+			__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output->vlan_tci);
+		else if (output->vlan_proto == FF_ETH_P_8021AD)
+			__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output->vlan_tci);
+	} else if (skb_vlan_tag_present(skb)) {
+		__vlan_hwaccel_clear_tag(skb);
+	}
+}
+
+static noinline unsigned int natflow_fastnat_xmit(struct sk_buff *skb,
+        const struct natflow_fastnat_output *output, natflow_fastnat_node_t *nfn,
+        unsigned long now, unsigned long last)
+{
+	struct net_device *outdev = output->outdev;
+	bool ipv6 = output->flags & FASTNAT_L3NUM_IPV6;
+	bool pppoe = output->flags & FASTNAT_PPPOE_FLAG;
+	unsigned int l2_len = pppoe ? ETH_HLEN + PPPOE_SES_HLEN :
+	                      (output->flags & FASTNAT_NO_ARP ? 0 : ETH_HLEN);
+	bool fake_eth = !l2_len && outdev->type == ARPHRD_ETHER;
+	unsigned int headroom = fake_eth ? ETH_HLEN : l2_len;
+	bool rewrite_l2 = l2_len && !(output->flags & FASTNAT_L2_FWD);
+	unsigned int bytes = skb->len;
+	struct sk_buff *list = skb;
+	__be16 protocol = ipv6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
+
+	if (skb_is_gso(skb)) {
+		list = natflow_prepare_gso(skb, outdev, outdev,
+		                           (output->flags & FASTNAT_PROTO_TCP) && l2_len == ETH_HLEN,
+		                           output->vlan_present, ipv6 ? AF_INET6 : AF_INET);
+		if (IS_ERR(list))
+			return NF_DROP;
+		/* Segmentation starts at L3. New heads need their own Ethernet header. */
+		if (l2_len && (pppoe || list != skb || list->next))
+			rewrite_l2 = true;
+	}
+
+	for (skb = list; skb; skb = skb->next) {
+		if ((rewrite_l2 || fake_eth || headroom > skb_headroom(skb)) &&
+		        skb_cow_head(skb, headroom)) {
+			kfree_skb_list(list);
+			return NF_STOLEN;
+		}
+		skb_push(skb, headroom);
+		skb_reset_mac_header(skb);
+		if (rewrite_l2) {
+			struct ethhdr *eth = eth_hdr(skb);
+
+			memcpy(eth->h_dest, output->h_dest, ETH_ALEN);
+			memcpy(eth->h_source, output->h_source, ETH_ALEN);
+			eth->h_proto = protocol;
+			if (pppoe) {
+				struct pppoe_hdr *ph = (void *)eth + ETH_HLEN;
+				unsigned int ip_len = ipv6 ?
+				                      ntohs(ipv6_hdr(skb)->payload_len) + sizeof(struct ipv6hdr) :
+				                      ntohs(ip_hdr(skb)->tot_len);
+
+				eth->h_proto = htons(ETH_P_PPP_SES);
+				*(__u8 *)ph = 0x11;
+				ph->code = 0;
+				ph->sid = output->pppoe_sid;
+				ph->length = htons(ip_len + 2);
+				*(__be16 *)((void *)ph + sizeof(*ph)) = ipv6 ? htons(PPP_IPV6) : htons(PPP_IP);
+			}
+		}
+		if (fake_eth) {
+			skb->mac_len = ETH_HLEN;
+			eth_hdr(skb)->h_proto = protocol;
+		}
+		if (pppoe)
+			skb->protocol = htons(ETH_P_PPP_SES);
+		skb->dev = outdev;
+		natflow_fastnat_output_vlan(skb, output);
+	}
+	if (nfn)
+		natflow_fastnat_account(nfn, now, last, bytes);
+	skb = list;
+	do {
+		struct sk_buff *next = skb->next;
+
+		skb->next = NULL;
+		dev_queue_xmit(skb);
+		skb = next;
+	} while (skb);
+	return NF_STOLEN;
+}
+
+#if NATFLOW_HAVE_HW_OFFLOAD
+static noinline unsigned int natflow_fastnat_hw_xmit(struct sk_buff *skb,
+        const struct natflow_fastnat_output *output, natflow_fastnat_node_t *nfn,
+        unsigned long now, unsigned long last, unsigned int ingress_pad_len)
+{
+	unsigned int bytes = skb->len;
+	bool fake_eth = skb->mac_len != ETH_HLEN && skb->mac_len != ETH_HLEN + PPPOE_SES_HLEN;
+
+	if (fake_eth && skb_cow_head(skb, ETH_HLEN))
+		return NF_DROP;
+#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
+	if (hwnat_wed_disabled)
+		__vlan_hwaccel_clear_tag(skb);
+	else
+		natflow_fastnat_output_vlan(skb, output);
+	skb->dev = output->outdev;
+#else
+	{
+		struct net_device *local_ppe_dev = rcu_dereference(ppe_dev);
+
+		if (output->vlan_present || !local_ppe_dev)
+			natflow_fastnat_output_vlan(skb, output);
+		else if (!skb_vlan_tag_present(skb))
+			__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), 1);
+		skb->dev = local_ppe_dev ? : output->outdev;
+	}
+#endif
+	if (fake_eth) {
+		skb_push(skb, ETH_HLEN);
+		skb->mac_len = ETH_HLEN;
+		skb_reset_mac_header(skb);
+		eth_hdr(skb)->h_proto = output->flags & FASTNAT_L3NUM_IPV6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
+	} else {
+		skb_push(skb, skb_network_header(skb) - skb_mac_header(skb));
+		skb_reset_mac_header(skb);
+	}
+	if (unlikely(ingress_pad_len == PPPOE_SES_HLEN))
+		skb->protocol = htons(ETH_P_PPP_SES);
+	skb->mark = HWNAT_QUEUE_MAPPING_MAGIC;
+	skb->hash = HWNAT_QUEUE_MAPPING_MAGIC;
+	natflow_fastnat_account(nfn, now, last, bytes);
+	dev_queue_xmit(skb);
+	return NF_STOLEN;
+}
+#endif
+
+/* Hold the connection across nf_conntrack_in: a closing RST can remove it.
+ * Snapshot the packet key first because conntrack may consume the skb.
+ */
+static noinline unsigned int natflow_fastnat_track_close(struct sk_buff *skb, u8 family, u16 path_magic)
+{
+	struct nf_conntrack_tuple tuple = {};
+	struct nf_conntrack_tuple_hash *h;
+	struct nf_conn *ct = NULL;
+	int ifindex = skb->dev->ifindex;
+	bool learned_ingress = false;
+	unsigned int ret;
+
+	tuple.src.l3num = family;
+	tuple.dst.protonum = IPPROTO_TCP;
+	tuple.src.u.all = tcp_hdr(skb)->source;
+	tuple.dst.u.all = tcp_hdr(skb)->dest;
+	if (family == AF_INET6) {
+		tuple.src.u3.in6 = ipv6_hdr(skb)->saddr;
+		tuple.dst.u3.in6 = ipv6_hdr(skb)->daddr;
+	} else {
+		tuple.src.u3.ip = ip_hdr(skb)->saddr;
+		tuple.dst.u3.ip = ip_hdr(skb)->daddr;
+	}
+	h = natflow_nf_conntrack_find_get(dev_net(skb->dev), &tuple);
+	if (h) {
+		ct = nf_ct_tuplehash_to_ctrack(h);
+		learned_ingress = natflow_session_ingress_dev(ct, NF_CT_DIRECTION(h)) == skb->dev;
+	}
+	ret = nf_conntrack_in_compat(dev_net(skb->dev), family, NF_INET_PRE_ROUTING, skb);
+	if ((natflow_fastnat_expire_tuple(&tuple, path_magic, ifindex) || learned_ingress) && ct)
+		natflow_fastnat_expire_tuple(&ct->tuplehash[!NF_CT_DIRECTION(h)].tuple, path_magic, -1);
+	if (ct)
+		nf_ct_put(ct);
+	return ret;
+}
+
+static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb, bool ipv6,
+        u16 path_magic, unsigned int ingress_pad_len, unsigned int *re_learn)
+{
+	struct iphdr *iph = ip_hdr(skb);
+	struct ipv6hdr *ip6h = ipv6_hdr(skb);
+	bool tcp = (ipv6 ? ip6h->nexthdr : iph->protocol) == IPPROTO_TCP;
+	unsigned int ip_len = ipv6 ? sizeof(*ip6h) : iph->ihl * 4;
+	unsigned int hdr_len = ip_len + (tcp ? sizeof(struct tcphdr) : sizeof(struct udphdr));
+	u8 proto = tcp ? FASTNAT_PROTO_TCP : FASTNAT_PROTO_UDP;
+	unsigned long now, last;
+	u32 hash, age;
+	unsigned int way;
+	natflow_fastnat_node_t *nfn;
+	struct natflow_fastnat_output output;
+	union nf_inet_addr nat_saddr, nat_daddr;
+	__wsum diff_addr, diff_all;
+	__be16 nat_source, nat_dest;
+	__be16 *ports;
+	bool rewrite_l3, route;
+	bool hw_offloaded = false;
+
+	if (!pskb_may_pull(skb, hdr_len))
+		return NF_DROP;
+	iph = ip_hdr(skb);
+	ip6h = ipv6_hdr(skb);
+	/* Both transport headers start with source and destination ports. */
+	ports = (void *)(skb_network_header(skb) + ip_len);
+	hash = ipv6 ? natflow_hash_v6(ip6h->saddr.s6_addr32, ip6h->daddr.s6_addr32, ports[0], ports[1]) :
+	       natflow_hash_v4(iph->saddr, iph->daddr, ports[0], ports[1]);
+
+	for (way = 0; way < NATFLOW_FASTNAT_TABLE_WAYS; way++, hash++) {
+		bool match;
+
+		nfn = &natflow_fast_nat_table[hash];
+		match = ipv6 ? natflow_fastnat_match6(nfn, &ip6h->saddr, &ip6h->daddr, ports[0], ports[1], proto) :
+		        natflow_fastnat_match4(nfn, iph->saddr, iph->daddr, ports[0], ports[1], proto);
+		if (match)
+			break;
+	}
+	if (way == NATFLOW_FASTNAT_TABLE_WAYS)
+		return NF_ACCEPT;
+	if (unlikely(READ_ONCE(nfn->magic) != path_magic)) {
+		/* Relearn a retired tuple if policy later allows the connection again. */
+		*re_learn = 1;
+		return NF_ACCEPT;
+	}
+
+	now = jiffies;
+	last = READ_ONCE(nfn->jiffies);
+	age = (u32)ulongmindiff(now, last);
+	if (unlikely(age > NATFLOW_FF_TIMEOUT_LOW)) {
+		*re_learn = 1;
+		return NF_ACCEPT;
+	}
+	if (READ_ONCE(nfn->ifindex) != (u16)skb->dev->ifindex)
+		return NF_ACCEPT;
+	if (tcp && unlikely(TCPH(ports)->fin || TCPH(ports)->rst)) {
+		*re_learn = NATFLOW_FF_TCP_CLOSE;
+		return NF_ACCEPT;
+	}
+
+#if NATFLOW_HAVE_HW_OFFLOAD
+	hw_offloaded = READ_ONCE(nfn->hw_offloaded);
+	if (unlikely(hw_offloaded && age > 14 * HZ)) {
+		WRITE_ONCE(nfn->hw_offloaded, 0);
+		hw_offloaded = false;
+	}
+#endif
+	if (unlikely(now - READ_ONCE(nfn->sample_jiffies) >= NATFLOW_FF_SAMPLE_TIME * HZ)) {
+		natflow_fastnat_sample(nfn, now, re_learn);
+		return NF_ACCEPT;
+	}
+
+	natflow_fastnat_read_output(nfn, &output, skb_is_gso(skb));
+	if (unlikely(!output.outdev))
+		return NF_ACCEPT;
+	route = !(output.flags & FASTNAT_BRIDGE_FWD);
+	rewrite_l3 = !(output.flags & FASTNAT_L3_FWD);
+#if NATFLOW_HAVE_HW_OFFLOAD
+	if (hw_offloaded)
+		rewrite_l3 = false;
+#endif
+	if (rewrite_l3) {
+		if (ipv6) {
+			memcpy(&nat_saddr.in6, nfn->nat_saddr6, sizeof(nat_saddr.in6));
+			memcpy(&nat_daddr.in6, nfn->nat_daddr6, sizeof(nat_daddr.in6));
+		} else {
+			nat_saddr.ip = READ_ONCE(nfn->nat_saddr);
+			nat_daddr.ip = READ_ONCE(nfn->nat_daddr);
+		}
+		nat_source = READ_ONCE(nfn->nat_source);
+		nat_dest = READ_ONCE(nfn->nat_dest);
+		diff_addr = READ_ONCE(nfn->csum_diff_addr);
+		diff_all = READ_ONCE(nfn->csum_diff_all);
+	}
+	if (!hw_offloaded && route && unlikely((ipv6 ? ip6h->hop_limit : iph->ttl) <= 1))
+		return NF_DROP;
+	if (tcp && !natflow_fastnat_clamp_gso(skb, &output))
+		return NF_DROP;
+#if NATFLOW_HAVE_HW_OFFLOAD
+	if (hw_offloaded)
+		return natflow_fastnat_hw_xmit(skb, &output, nfn, now, last, ingress_pad_len);
+#endif
+
+	if ((route || rewrite_l3) && skb_try_make_writable(skb, hdr_len))
+		return NF_DROP;
+	iph = ip_hdr(skb);
+	ip6h = ipv6_hdr(skb);
+	ports = (void *)(skb_network_header(skb) + ip_len);
+
+	if (route) {
+		if (ipv6)
+			ip6h->hop_limit--;
+		else
+			ip_decrease_ttl(iph);
+	}
+	if (rewrite_l3) {
+		ports[0] = nat_source;
+		ports[1] = nat_dest;
+		if (ipv6) {
+			ip6h->saddr = nat_saddr.in6;
+			ip6h->daddr = nat_daddr.in6;
+		} else {
+			iph->saddr = nat_saddr.ip;
+			iph->daddr = nat_daddr.ip;
+			natflow_csum_replace_l3(&iph->check, diff_addr);
+		}
+		if (tcp)
+			natflow_csum_replace_tcp(&TCPH(ports)->check, skb, diff_addr, diff_all, ipv6);
+		else
+			natflow_csum_replace_udp(&UDPH(ports)->check, skb, diff_addr, diff_all, ipv6);
+	}
+	return natflow_fastnat_xmit(skb, &output, nfn, now, last);
+}
+#endif
+
 #if NATFLOW_NF_HOOK_OPS_HAVE_HOOKNUM_ARG
 static unsigned int natflow_path_pre_ct_in_hook(unsigned int hooknum,
         struct sk_buff *skb,
@@ -1839,22 +2383,21 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 	int ret = NF_ACCEPT;
 	int d;
 #ifdef CONFIG_NETFILTER_INGRESS
-	unsigned long sample_second;
 	unsigned int re_learn = 0;
 #else
 	int bridge = 0;
 #endif
 	unsigned int ingress_pad_len = 0;
-	unsigned short path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic)));
+	unsigned short path_magic;
 
 	if (disabled)
 		return NF_ACCEPT;
 
+	path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic)));
+
 #ifdef CONFIG_NETFILTER_INGRESS
 	if (pf == NFPROTO_NETDEV) {
 		u32 _I;
-		u32 hash;
-		natflow_fastnat_node_t *nfn;
 
 #if NATFLOW_HAVE_HW_OFFLOAD
 		/* XXX: check MTK_CPU_REASON_HIT_BIND_FORCE_CPU
@@ -1864,6 +2407,11 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 		if (hwnat && skb->dev->netdev_ops->ndo_flow_offload &&
 		        (skb->vlan_tci & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC &&
 		        (skb->hash & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC) {
+
+			struct natflow_fastnat_output output;
+			natflow_fastnat_node_t *nfn;
+			bool path_match;
+
 			if (skb->protocol == __constant_htons(ETH_P_PPP_SES) && pskb_may_pull(skb, PPPOE_SES_HLEN) &&
 			        pppoe_proto(skb) == __constant_htons(PPP_IPV6) /* Internet Protocol version 6 */) {
 				ingress_pad_len = PPPOE_SES_HLEN;
@@ -1878,44 +2426,42 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 			}
 #endif
 			nfn = &natflow_fast_nat_table[_I];
-			_I = (u32)ulongmindiff(jiffies, nfn->jiffies);
+			_I = (u32)ulongmindiff(jiffies, READ_ONCE(nfn->jiffies));
+			path_match = READ_ONCE(nfn->magic) == path_magic;
+			natflow_fastnat_read_output(nfn, &output, skb_is_gso(skb));
 
-			if (nfn->outdev && _I <= NATFLOW_FF_TIMEOUT_LOW && nfn->magic == path_magic) {
-				if (!(nfn->flags & FASTNAT_BRIDGE_FWD) && skb_is_gso(skb)) {
-					if (unlikely(skb_shinfo(skb)->gso_size > nfn->mss)) {
-						skb_shinfo(skb)->gso_size = nfn->mss;
-					}
-				}
-				//nfn->jiffies = jiffies; /* we update jiffies in keepalive */
+			if (path_match && output.outdev && _I <= NATFLOW_FF_TIMEOUT_LOW &&
+			        !(output.flags & FASTNAT_L3NUM_IPV6)) {
+				if (!natflow_fastnat_clamp_gso(skb, &output))
+					return NF_DROP;
 #if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
 				if (hwnat_wed_disabled) {
 					__vlan_hwaccel_clear_tag(skb);
 				} else {
-					if (!skb_vlan_tag_present(skb) && nfn->vlan_present) { /* revert vlan_present if uses_dsa */
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
+					if (!skb_vlan_tag_present(skb) && output.vlan_present) { /* revert vlan_present if uses_dsa */
+						if (output.vlan_proto == FF_ETH_P_8021Q)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output.vlan_tci);
+						else if (output.vlan_proto == FF_ETH_P_8021AD)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output.vlan_tci);
 					}
 					if (skb_vlan_tag_present(skb))
 						skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
 				}
 #else
 				if (eth_hdr(skb)->h_proto != htons(ETH_P_8021Q)) {
-					if (!skb_vlan_tag_present(skb) && nfn->vlan_present) { /* revert vlan_present if uses_dsa */
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
+					if (!skb_vlan_tag_present(skb) && output.vlan_present) { /* revert vlan_present if uses_dsa */
+						if (output.vlan_proto == FF_ETH_P_8021Q)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output.vlan_tci);
+						else if (output.vlan_proto == FF_ETH_P_8021AD)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output.vlan_tci);
 					}
 					if (skb_vlan_tag_present(skb))
 						skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
 				} /* else hardware rx vlan offload disabled */
 #endif
-				if (skb_is_gso(skb) || (nfn->flags & FASTNAT_NO_ARP)) {
-					goto fast_output;
-				}
-				skb->dev = nfn->outdev;
+				if (skb_is_gso(skb) || (output.flags & FASTNAT_NO_ARP))
+					return natflow_fastnat_xmit(skb, &output, NULL, 0, 0);
+				skb->dev = output.outdev;
 				skb_push(skb, (void *)ip_hdr(skb) - (void *)eth_hdr(skb));
 				skb_reset_mac_header(skb);
 				dev_queue_xmit(skb);
@@ -1931,7 +2477,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 				};
 
 				del.vlan_proto = (unsigned short)(nfn - natflow_fast_nat_table);
-				nfn = nfn_invert_get(nfn);
+				nfn = !(output.flags & FASTNAT_L3NUM_IPV6) ? nfn_invert_get(nfn) : NULL;
 				if (nfn) {
 					del.vlan_id = (unsigned short)(nfn - natflow_fast_nat_table);
 					skb->dev->netdev_ops->ndo_flow_offload_check(&del);
@@ -1998,10 +2544,12 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 			goto out;
 		}
 
-		if (!pskb_may_pull(skb, iph->ihl * 4)) {
-			return NF_DROP;
+		if (unlikely(iph->ihl > 5)) {
+			if (!pskb_may_pull(skb, iph->ihl * 4)) {
+				return NF_DROP;
+			}
+			iph = ip_hdr(skb);
 		}
-		iph = ip_hdr(skb);
 		if (unlikely(ip_fast_csum((u8 *)iph, iph->ihl))) {
 			return NF_DROP;
 		}
@@ -2034,404 +2582,13 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 				goto slow_fastpath;
 		}
 
-		if (iph->protocol == IPPROTO_TCP) {
-			if (!pskb_may_pull(skb, iph->ihl * 4 + sizeof(struct tcphdr)) || skb_try_make_writable(skb, iph->ihl * 4 + sizeof(struct tcphdr))) {
-				return NF_DROP;
-			}
-			iph = ip_hdr(skb);
-			l4 = (void *)iph + iph->ihl * 4;
-			_I = natflow_hash_v4(iph->saddr, iph->daddr, TCPH(l4)->source, TCPH(l4)->dest);
-			nfn = &natflow_fast_nat_table[_I];
-			if (nfn->saddr != iph->saddr || nfn->daddr != iph->daddr ||
-			        nfn->source != TCPH(l4)->source || nfn->dest != TCPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_TCP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (nfn->saddr != iph->saddr || nfn->daddr != iph->daddr ||
-			        nfn->source != TCPH(l4)->source || nfn->dest != TCPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_TCP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-			if (nfn->saddr != iph->saddr || nfn->daddr != iph->daddr ||
-			        nfn->source != TCPH(l4)->source || nfn->dest != TCPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_TCP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-#endif
-			hash = _I;
-			_I = (u32)ulongmindiff(jiffies, nfn->jiffies);
-			if (nfn->magic == path_magic &&
-			        nfn->saddr == iph->saddr && nfn->daddr == iph->daddr &&
-			        nfn->source == TCPH(l4)->source && nfn->dest == TCPH(l4)->dest &&
-			        (nfn->flags & FASTNAT_PROTO_TCP)) {
-				if (_I > NATFLOW_FF_TIMEOUT_LOW) {
-					re_learn = 1;
-					goto slow_fastpath;
-				}
-#if NATFLOW_HAVE_HW_OFFLOAD
-				/* check hnat hw timeout */
-				if (_I > 14 * HZ && (nfn->flags & FASTNAT_EXT_HWNAT_FLAG)) {
-					nfn->flags &= ~FASTNAT_EXT_HWNAT_FLAG;
-				}
-#endif
-				if (unlikely((u16)skb->dev->ifindex != nfn->ifindex))
-					goto slow_fastpath;
-				if (unlikely(TCPH(l4)->fin || TCPH(l4)->rst)) {
-					nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-					nfn = nfn_invert_get(nfn);
-					if (nfn && (u32)ulongmindiff(jiffies, nfn->jiffies) <= NATFLOW_FF_TIMEOUT_LOW)
-						nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-					/* just in case bridge to make sure conntrack_in */
-					goto slow_fastpath;
-				}
-
-				nfn->jiffies = jiffies;
-
-				sample_second = nfn->jiffies / HZ;
-				/* sample up to slow path every 2s */
-				if ((u32)ucharmindiff(sample_second & 0x3f, nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
-					unsigned long bytes = nfn->flow_bytes;
-					unsigned long packets = nfn->flow_packets;
-					nfn->flow_bytes -= bytes;
-					nfn->flow_packets -= packets;
-					natflow_offload_keepalive(hash, bytes, packets, nfn->speed_bytes, nfn->speed_packets, 0, jiffies);
-					nfn->count = (nfn->jiffies / HZ) & 0x3f;
-					wmb();
-					clear_bit(0, &nfn->status);
-#if NATFLOW_HAVE_HW_OFFLOAD
-					if (bytes >= NATFLOW_FF_SAMPLE_TIME * 4*1024*1024/8) {
-						if (hwnat && !(nfn->flags & FASTNAT_EXT_HWNAT_FLAG))
-							re_learn = 2;
-					} else if (bytes < NATFLOW_FF_SAMPLE_TIME * 1*1024*1024/8) {
-						re_learn = 3;
-					}
-#endif
-					goto slow_fastpath;
-				}
-				_I = (sample_second >> 1) & 3;
-				nfn->speed_bytes[_I] += skb->len;
-				nfn->speed_packets[_I] += 1;
-				nfn->flow_bytes += skb->len;
-				nfn->flow_packets += 1;
-
-				if (!(nfn->flags & FASTNAT_BRIDGE_FWD) && skb_is_gso(skb)) {
-					if (unlikely(skb_shinfo(skb)->gso_size > nfn->mss)) {
-						skb_shinfo(skb)->gso_size = nfn->mss;
-					}
-				}
-
-#if NATFLOW_HAVE_HW_OFFLOAD
-				if ((nfn->flags & FASTNAT_EXT_HWNAT_FLAG)) {
-#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
-					if (hwnat_wed_disabled) {
-						__vlan_hwaccel_clear_tag(skb);
-					} else {
-						if (nfn->vlan_present) {
-							if (nfn->vlan_proto == FF_ETH_P_8021Q)
-								__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-							else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-								__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-						} else if (skb_vlan_tag_present(skb))
-							__vlan_hwaccel_clear_tag(skb);
-					}
-					skb->dev = nfn->outdev;
-#else
-					struct net_device *local_ppe_dev = rcu_dereference(ppe_dev);
-					if (nfn->vlan_present) {
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-					} else if (skb_vlan_tag_present(skb)) {
-						if (!local_ppe_dev) {
-							__vlan_hwaccel_clear_tag(skb);
-						}
-					} else if (local_ppe_dev) {
-						__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), 1);
-					}
-					skb->dev = local_ppe_dev ? : nfn->outdev;
-#endif
-					if (skb->mac_len != ETH_HLEN && skb->mac_len != ETH_HLEN + PPPOE_SES_HLEN) { /* fake ether header for tun */
-						skb_push(skb, ETH_HLEN);
-						skb->mac_len = ETH_HLEN;
-						skb_reset_mac_header(skb);
-						eth_hdr(skb)->h_proto = __constant_htons(ETH_P_IP);
-					} else {
-						skb_push(skb, (void *)ip_hdr(skb) - (void *)eth_hdr(skb));
-						skb_reset_mac_header(skb);
-					}
-					if (unlikely(ingress_pad_len == PPPOE_SES_HLEN)) {
-						skb->protocol = __constant_htons(ETH_P_PPP_SES);
-					}
-					skb->mark = HWNAT_QUEUE_MAPPING_MAGIC;
-					skb->hash = HWNAT_QUEUE_MAPPING_MAGIC;
-					dev_queue_xmit(skb);
-					return NF_STOLEN;
-				}
-#endif
-
-				if (!(nfn->flags & FASTNAT_BRIDGE_FWD)) {
-					if (iph->ttl <= 1) {
-						return NF_DROP;
-					}
-					ip_decrease_ttl(iph);
-				}
-				if (nfn->l3_fast_fwd)
-					goto fast_output;
-
-				if (TCPH(l4)->source != nfn->nat_source) {
-					natflow_nat_port_tcp(skb, iph->ihl * 4, TCPH(l4)->source, nfn->nat_source);
-					TCPH(l4)->source = nfn->nat_source;
-				}
-				if (TCPH(l4)->dest != nfn->nat_dest) {
-					natflow_nat_port_tcp(skb, iph->ihl * 4, TCPH(l4)->dest, nfn->nat_dest);
-					TCPH(l4)->dest = nfn->nat_dest;
-				}
-				if (iph->saddr != nfn->nat_saddr) {
-					csum_replace4(&iph->check, iph->saddr, nfn->nat_saddr);
-					natflow_nat_ip_tcp(skb, iph->ihl * 4, iph->saddr, nfn->nat_saddr);
-					iph->saddr = nfn->nat_saddr;
-				}
-				if (iph->daddr != nfn->nat_daddr) {
-					csum_replace4(&iph->check, iph->daddr, nfn->nat_daddr);
-					natflow_nat_ip_tcp(skb, iph->ihl * 4, iph->daddr, nfn->nat_daddr);
-					iph->daddr = nfn->nat_daddr;
-				}
-
-fast_output:
-				_I = ETH_HLEN;
-				if ((nfn->flags & FASTNAT_PPPOE_FLAG)) {
-					_I += PPPOE_SES_HLEN;
-				} else if ((nfn->flags & FASTNAT_NO_ARP)) {
-					_I = 0;
-				}
-
-				if (skb_is_gso(skb)) {
-					struct net_device *outdev = nfn->outdev;
-
-					skb = natflow_prepare_gso(skb, outdev, outdev,
-					                          NFN_PROTO_DEC(nfn->flags) == IPPROTO_TCP && _I == ETH_HLEN,
-					                          nfn->vlan_present, AF_INET);
-					if (IS_ERR(skb))
-						return NF_DROP;
-				}
-
-				do {
-					struct sk_buff *next = skb->next;
-					if (_I > skb_headroom(skb) && pskb_expand_head(skb, _I, skb_tailroom(skb), GFP_ATOMIC)) {
-						kfree_skb_list(skb);
-						return NF_STOLEN;
-					}
-					skb_push(skb, _I);
-					skb_reset_mac_header(skb);
-					if (!nfn->l2_fast_fwd) {
-						if (_I >= ETH_HLEN) {
-							memcpy(eth_hdr(skb)->h_source, nfn->h_source, ETH_ALEN);
-							memcpy(eth_hdr(skb)->h_dest, nfn->h_dest, ETH_ALEN);
-						}
-						if (_I == ETH_HLEN + PPPOE_SES_HLEN) {
-							struct pppoe_hdr *ph = (struct pppoe_hdr *)((void *)eth_hdr(skb) + ETH_HLEN);
-							eth_hdr(skb)->h_proto = __constant_htons(ETH_P_PPP_SES);
-							skb->protocol = __constant_htons(ETH_P_PPP_SES);
-							ph->ver = 1;
-							ph->type = 1;
-							ph->code = 0;
-							ph->sid = nfn->pppoe_sid;
-							ph->length = htons(ntohs(ip_hdr(skb)->tot_len) + 2);
-							*(__be16 *)((void *)ph + sizeof(struct pppoe_hdr)) = __constant_htons(PPP_IP);
-						} else if (_I == ETH_HLEN) {
-							eth_hdr(skb)->h_proto = __constant_htons(ETH_P_IP);
-						}
-					}
-					skb->dev = nfn->outdev;
-					if (_I == 0 && skb->dev->type == ARPHRD_ETHER) {
-						skb_push(skb, ETH_HLEN);
-						skb->mac_len = ETH_HLEN;
-						skb_reset_mac_header(skb);
-						eth_hdr(skb)->h_proto = __constant_htons(ETH_P_IP);
-					}
-					if (nfn->vlan_present) {
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-					} else if (skb_vlan_tag_present(skb))
-						__vlan_hwaccel_clear_tag(skb);
-					skb->next = NULL;
-					dev_queue_xmit(skb);
-					skb = next;
-				} while (skb);
-
-				return NF_STOLEN;
-			}
-			/* for TCP */
-		} else {
-			if (!pskb_may_pull(skb, iph->ihl * 4 + sizeof(struct udphdr)) || skb_try_make_writable(skb, iph->ihl * 4 + sizeof(struct udphdr))) {
-				return NF_DROP;
-			}
-			iph = ip_hdr(skb);
-			l4 = (void *)iph + iph->ihl * 4;
-			_I = natflow_hash_v4(iph->saddr, iph->daddr, UDPH(l4)->source, UDPH(l4)->dest);
-			nfn = &natflow_fast_nat_table[_I];
-			if (nfn->saddr != iph->saddr || nfn->daddr != iph->daddr ||
-			        nfn->source != UDPH(l4)->source || nfn->dest != UDPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_UDP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (nfn->saddr != iph->saddr || nfn->daddr != iph->daddr ||
-			        nfn->source != UDPH(l4)->source || nfn->dest != UDPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_UDP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-			if (nfn->saddr != iph->saddr || nfn->daddr != iph->daddr ||
-			        nfn->source != UDPH(l4)->source || nfn->dest != UDPH(l4)->dest ||
-			        !(nfn->flags & FASTNAT_PROTO_UDP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-#endif
-			hash = _I;
-			_I = (u32)ulongmindiff(jiffies, nfn->jiffies);
-			if (nfn->magic == path_magic &&
-			        nfn->saddr == iph->saddr && nfn->daddr == iph->daddr &&
-			        nfn->source == UDPH(l4)->source && nfn->dest == UDPH(l4)->dest &&
-			        (nfn->flags & FASTNAT_PROTO_UDP)) {
-				if (_I > NATFLOW_FF_TIMEOUT_LOW) {
-					re_learn = 1;
-					goto slow_fastpath;
-				}
-#if NATFLOW_HAVE_HW_OFFLOAD
-				/* check hnat hw timeout */
-				if (_I > 14 * HZ && (nfn->flags & FASTNAT_EXT_HWNAT_FLAG)) {
-					nfn->flags &= ~FASTNAT_EXT_HWNAT_FLAG;
-				}
-#endif
-				if (unlikely((u16)skb->dev->ifindex != nfn->ifindex)) {
-					goto slow_fastpath;
-				}
-
-				nfn->jiffies = jiffies;
-
-				sample_second = nfn->jiffies / HZ;
-				/* sample up to slow path every 2s */
-				if ((u32)ucharmindiff(sample_second & 0x3f, nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
-					unsigned long bytes = nfn->flow_bytes;
-					unsigned long packets = nfn->flow_packets;
-					nfn->flow_bytes -= bytes;
-					nfn->flow_packets -= packets;
-					natflow_offload_keepalive(hash, bytes, packets, nfn->speed_bytes, nfn->speed_packets, 0, jiffies);
-					nfn->count = (nfn->jiffies / HZ) & 0x3f;
-					wmb();
-					clear_bit(0, &nfn->status);
-#if NATFLOW_HAVE_HW_OFFLOAD
-					if (bytes >= NATFLOW_FF_SAMPLE_TIME * 4*1024*1024/8) {
-						if (hwnat && !(nfn->flags & FASTNAT_EXT_HWNAT_FLAG))
-							re_learn = 2;
-					} else if (bytes < NATFLOW_FF_SAMPLE_TIME * 1*1024*1024/8) {
-						re_learn = 3;
-					}
-#endif
-					goto slow_fastpath;
-				}
-				_I = (sample_second >> 1) & 3;
-				nfn->speed_bytes[_I] += skb->len;
-				nfn->speed_packets[_I] += 1;
-				nfn->flow_bytes += skb->len;
-				nfn->flow_packets += 1;
-
-#if NATFLOW_HAVE_HW_OFFLOAD
-				if ((nfn->flags & FASTNAT_EXT_HWNAT_FLAG)) {
-#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
-					if (hwnat_wed_disabled) {
-						__vlan_hwaccel_clear_tag(skb);
-					} else {
-						if (nfn->vlan_present) {
-							if (nfn->vlan_proto == FF_ETH_P_8021Q)
-								__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-							else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-								__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-						} else if (skb_vlan_tag_present(skb))
-							__vlan_hwaccel_clear_tag(skb);
-					}
-					skb->dev = nfn->outdev;
-#else
-					struct net_device *local_ppe_dev = rcu_dereference(ppe_dev);
-					if (nfn->vlan_present) {
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-					} else if (skb_vlan_tag_present(skb)) {
-						if (!local_ppe_dev) {
-							__vlan_hwaccel_clear_tag(skb);
-						}
-					} else if (local_ppe_dev) {
-						__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), 1);
-					}
-					skb->dev = local_ppe_dev ? : nfn->outdev;
-#endif
-					if (skb->mac_len != ETH_HLEN && skb->mac_len != ETH_HLEN + PPPOE_SES_HLEN) { /* fake ether header for tun */
-						skb_push(skb, ETH_HLEN);
-						skb->mac_len = ETH_HLEN;
-						skb_reset_mac_header(skb);
-						eth_hdr(skb)->h_proto = __constant_htons(ETH_P_IP);
-					} else {
-						skb_push(skb, (void *)ip_hdr(skb) - (void *)eth_hdr(skb));
-						skb_reset_mac_header(skb);
-					}
-					if (unlikely(ingress_pad_len == PPPOE_SES_HLEN)) {
-						skb->protocol = __constant_htons(ETH_P_PPP_SES);
-					}
-					skb->mark = HWNAT_QUEUE_MAPPING_MAGIC;
-					skb->hash = HWNAT_QUEUE_MAPPING_MAGIC;
-					dev_queue_xmit(skb);
-					return NF_STOLEN;
-				}
-#endif
-
-				if (!(nfn->flags & FASTNAT_BRIDGE_FWD)) {
-					if (iph->ttl <= 1) {
-						return NF_DROP;
-					}
-					ip_decrease_ttl(iph);
-				}
-				if (nfn->l3_fast_fwd)
-					goto fast_output;
-
-				if (UDPH(l4)->source != nfn->nat_source) {
-					natflow_nat_port_udp(skb, iph->ihl * 4, UDPH(l4)->source, nfn->nat_source);
-					UDPH(l4)->source = nfn->nat_source;
-				}
-				if (UDPH(l4)->dest != nfn->nat_dest) {
-					natflow_nat_port_udp(skb, iph->ihl * 4, UDPH(l4)->dest, nfn->nat_dest);
-					UDPH(l4)->dest = nfn->nat_dest;
-				}
-				if (iph->saddr != nfn->nat_saddr) {
-					csum_replace4(&iph->check, iph->saddr, nfn->nat_saddr);
-					natflow_nat_ip_udp(skb, iph->ihl * 4, iph->saddr, nfn->nat_saddr);
-					iph->saddr = nfn->nat_saddr;
-				}
-				if (iph->daddr != nfn->nat_daddr) {
-					csum_replace4(&iph->check, iph->daddr, nfn->nat_daddr);
-					natflow_nat_ip_udp(skb, iph->ihl * 4, iph->daddr, nfn->nat_daddr);
-					iph->daddr = nfn->nat_daddr;
-				}
-
-				goto fast_output;
-			}
-			/* for UDP */
-		}
-		/* fall to slow fastnat path */
+		ret = natflow_fastnat_ingress(skb, false, path_magic, ingress_pad_len, &re_learn);
+		if (ret != NF_ACCEPT)
+			return ret;
 
 slow_fastpath:
-		ret = nf_conntrack_in_compat(dev_net(skb->dev), PF_INET, NF_INET_PRE_ROUTING, skb);
+		ret = unlikely(re_learn == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, PF_INET, path_magic) :
+		      nf_conntrack_in_compat(dev_net(skb->dev), PF_INET, NF_INET_PRE_ROUTING, skb);
 		if (ret != NF_ACCEPT) {
 			goto out;
 		}
@@ -2633,29 +2790,42 @@ slow_fastpath:
 		bool frag_pmtu = pf == NFPROTO_IPV4 && hooknum == NF_INET_PRE_ROUTING &&
 		                 (IPCB(skb)->flags & IPSKB_FRAG_PMTU);
 
-		if (skb->len > nf->rroute[dir].mtu || frag_pmtu) {
-			if (!skb_is_gso(skb)) {
-				switch (iph->protocol) {
-				case IPPROTO_TCP:
-					NATFLOW_DEBUG("(PCO)" DEBUG_TCP_FMT ": pmtu=%u FRAG=%d\n",
-					              DEBUG_TCP_ARG(iph, l4), nf->rroute[dir].mtu, frag_pmtu);
-					break;
-				case IPPROTO_UDP:
-					NATFLOW_DEBUG("(PCO)" DEBUG_UDP_FMT ": pmtu=%u FRAG=%d\n",
-					              DEBUG_UDP_ARG(iph, l4), nf->rroute[dir].mtu, frag_pmtu);
-					break;
-				}
-				goto out;
-			} else {
-				if (unlikely(skb_shinfo(skb)->gso_size > nf->rroute[dir].mtu - sizeof(struct iphdr) - sizeof(struct tcphdr))) {
-					skb_shinfo(skb)->gso_size = nf->rroute[dir].mtu - sizeof(struct iphdr) - sizeof(struct tcphdr);
-				}
+		if ((skb->len > nf->rroute[dir].mtu || frag_pmtu) && !skb_is_gso(skb)) {
+			switch (iph->protocol) {
+			case IPPROTO_TCP:
+				NATFLOW_DEBUG("(PCO)" DEBUG_TCP_FMT ": pmtu=%u FRAG=%d\n",
+				              DEBUG_TCP_ARG(iph, l4), nf->rroute[dir].mtu, frag_pmtu);
+				break;
+			case IPPROTO_UDP:
+				NATFLOW_DEBUG("(PCO)" DEBUG_UDP_FMT ": pmtu=%u FRAG=%d\n",
+				              DEBUG_UDP_ARG(iph, l4), nf->rroute[dir].mtu, frag_pmtu);
+				break;
 			}
+			goto out;
 		}
 
 		if (iph->ttl <= 1) {
 			return NF_DROP;
 		}
+	}
+
+	{
+		unsigned int hdr_len = iph->ihl * 4 +
+		                       (iph->protocol == IPPROTO_TCP ? sizeof(struct tcphdr) : sizeof(struct udphdr));
+		if (!pskb_may_pull(skb, hdr_len) || skb_try_make_writable(skb, hdr_len)) {
+			return NF_DROP;
+		}
+		if (!simple_test_bit(NF_FF_BRIDGE_BIT, &nf->status) && skb_is_gso(skb) &&
+		        unlikely(skb_shinfo(skb)->gso_size > nf->rroute[dir].mtu - sizeof(struct iphdr) - sizeof(struct tcphdr))) {
+			if (skb_cloned(skb) && pskb_expand_head(skb, 0, 0, GFP_ATOMIC))
+				return NF_DROP;
+			skb_shinfo(skb)->gso_size = nf->rroute[dir].mtu - sizeof(struct iphdr) - sizeof(struct tcphdr);
+		}
+		iph = ip_hdr(skb);
+		l4 = (void *)iph + iph->ihl * 4;
+	}
+
+	if (!simple_test_bit(NF_FF_BRIDGE_BIT, &nf->status)) {
 		ip_decrease_ttl(iph);
 	}
 
@@ -2779,94 +2949,16 @@ fastnat_check:
 						__be16 dest = ct->tuplehash[d].tuple.dst.u.all;
 						__be16 protonum = ct->tuplehash[d].tuple.dst.protonum;
 						u32 hash = natflow_hash_v4(saddr, daddr, source, dest);
-						natflow_fastnat_node_t *nfn = &natflow_fast_nat_table[hash];
-						struct ethhdr *eth = (struct ethhdr *)nf->rroute[d].l2_head;
+						natflow_fastnat_node_t *nfn;
+						int slot_ret = natflow_fastnat_publish(ct, nf, d, path_magic, &hash);
 
-						if (natflow_hash_skip(hash) ||
-						        (ulongmindiff(jiffies, nfn->jiffies) < NATFLOW_FF_TIMEOUT_HIGH &&
-						         (nfn->saddr != saddr || nfn->daddr != daddr ||
-						          nfn->source != source || nfn->dest != dest ||
-						          NFN_PROTO_DEC(nfn->flags) != protonum))) {
-							hash += 1;
-							nfn = &natflow_fast_nat_table[hash];
+						if (unlikely(slot_ret == -EAGAIN)) {
+							simple_clear_bit(d == NF_FF_DIR_ORIGINAL ?
+							                 NF_FF_ORIGINAL_CHECK_BIT : NF_FF_REPLY_CHECK_BIT, &nf->status);
+							break;
 						}
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-						if (natflow_hash_skip(hash) ||
-						        (ulongmindiff(jiffies, nfn->jiffies) < NATFLOW_FF_TIMEOUT_HIGH &&
-						         (nfn->saddr != saddr || nfn->daddr != daddr ||
-						          nfn->source != source || nfn->dest != dest ||
-						          NFN_PROTO_DEC(nfn->flags) != protonum))) {
-							hash += 1;
-							nfn = &natflow_fast_nat_table[hash];
-						}
-						if (natflow_hash_skip(hash) ||
-						        (ulongmindiff(jiffies, nfn->jiffies) < NATFLOW_FF_TIMEOUT_HIGH &&
-						         (nfn->saddr != saddr || nfn->daddr != daddr ||
-						          nfn->source != source || nfn->dest != dest ||
-						          NFN_PROTO_DEC(nfn->flags) != protonum))) {
-							hash += 1;
-							nfn = &natflow_fast_nat_table[hash];
-						}
-#endif
-						if (!natflow_hash_skip(hash) &&
-						        (ulongmindiff(jiffies, nfn->jiffies) > NATFLOW_FF_TIMEOUT_HIGH ||
-						         (nfn->saddr == saddr && nfn->daddr == daddr &&
-						          nfn->source == source && nfn->dest == dest &&
-						          NFN_PROTO_DEC(nfn->flags) == protonum))) {
-
-							natflow_async_write_begin(hash);
-							if (nfn->magic != path_magic ||
-							        ulongmindiff(jiffies, nfn->jiffies) > NATFLOW_FF_TIMEOUT_HIGH) {
-								nfn->status = 0;
-								nfn->flow_bytes = 0;
-								nfn->flow_packets = 0;
-								memset(nfn->speed_bytes, 0, sizeof(*nfn->speed_bytes) * 4);
-								memset(nfn->speed_packets, 0, sizeof(*nfn->speed_packets) * 4);
-							}
-
-							nfn->flags = 0;
-							nfn->saddr = saddr;
-							nfn->daddr = daddr;
-							nfn->source = source;
-							nfn->dest = dest;
-							nfn->flags |= NFN_PROTO_ENC(protonum);
-
-							nfn->nat_saddr = ct->tuplehash[!d].tuple.dst.u3.ip;
-							nfn->nat_daddr = ct->tuplehash[!d].tuple.src.u3.ip;
-							nfn->nat_source = ct->tuplehash[!d].tuple.dst.u.all;
-							nfn->nat_dest = ct->tuplehash[!d].tuple.src.u.all;
-
-							nfn->outdev = nf->rroute[d].outdev;
-							nfn->ifindex = (u16)nf->rroute[!d].outdev->ifindex;
-							nfn->mss = nf->rroute[d].mtu - sizeof(struct iphdr) - sizeof(struct tcphdr);
-							if (nf->rroute[d].l2_head_len == ETH_HLEN + PPPOE_SES_HLEN) {
-								struct pppoe_hdr *ph = (struct pppoe_hdr *)((void *)eth + ETH_HLEN);
-								nfn->pppoe_sid = ph->sid;
-								nfn->flags |= FASTNAT_PPPOE_FLAG;
-								nfn->flags &= ~FASTNAT_NO_ARP;
-								memcpy(nfn->h_source, eth->h_source, ETH_ALEN);
-								memcpy(nfn->h_dest, eth->h_dest, ETH_ALEN);
-							} else if (nf->rroute[d].l2_head_len == ETH_HLEN) {
-								nfn->pppoe_sid = 0;
-								memcpy(nfn->h_source, eth->h_source, ETH_ALEN);
-								memcpy(nfn->h_dest, eth->h_dest, ETH_ALEN);
-								nfn->flags &= ~FASTNAT_NO_ARP;
-							} else {
-								nfn->flags |= FASTNAT_NO_ARP;
-							}
-							if (simple_test_bit(NF_FF_BRIDGE_BIT, &nf->status))
-								nfn->flags |= FASTNAT_BRIDGE_FWD;
-
-							nfn->l3_fast_fwd = 0;
-							nfn->l2_fast_fwd = 0;
-							nfn->vlan_present = nf->rroute[d].vlan_present;
-							nfn->vlan_proto = nf->rroute[d].vlan_proto;
-							nfn->vlan_tci = nf->rroute[d].vlan_tci;
-							barrier();
-							nfn->magic = path_magic;
-							nfn->jiffies = jiffies;
-							nfn->keepalive_jiffies = jiffies;
-							natflow_async_write_end();
+						nfn = &natflow_fast_nat_table[hash];
+						if (!slot_ret) {
 
 							switch (iph->protocol) {
 							case IPPROTO_TCP:
@@ -2898,9 +2990,7 @@ fastnat_check:
 						if ((nf->status & NF_FF_ORIGINAL_CHECK) && (nf->status & NF_FF_REPLY_CHECK)) {
 							if (nfn->magic == path_magic &&
 							        ulongmindiff(jiffies, nfn->jiffies) < NATFLOW_FF_TIMEOUT_LOW &&
-							        (nfn->saddr == saddr && nfn->daddr == daddr &&
-							         nfn->source == source && nfn->dest == dest &&
-							         NFN_PROTO_DEC(nfn->flags) == protonum)) {
+							        (natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum)))) {
 								natflow_fastnat_node_t *nfn_i;
 								saddr = ct->tuplehash[!d].tuple.src.u3.ip;
 								daddr = ct->tuplehash[!d].tuple.dst.u3.ip;
@@ -2910,26 +3000,22 @@ fastnat_check:
 								hash = natflow_hash_v4(saddr, daddr, source, dest);
 								nfn_i = &natflow_fast_nat_table[hash];
 
-								if (nfn_i->saddr != saddr || nfn_i->daddr != daddr ||
-								        nfn_i->source != source || nfn_i->dest != dest || NFN_PROTO_DEC(nfn_i->flags) != protonum) {
+								if (!natflow_fastnat_match4(nfn_i, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 									hash += 1;
 									nfn_i = &natflow_fast_nat_table[hash];
 								}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-								if (nfn_i->saddr != saddr || nfn_i->daddr != daddr ||
-								        nfn_i->source != source || nfn_i->dest != dest || NFN_PROTO_DEC(nfn_i->flags) != protonum) {
+								if (!natflow_fastnat_match4(nfn_i, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 									hash += 1;
 									nfn_i = &natflow_fast_nat_table[hash];
 								}
-								if (nfn_i->saddr != saddr || nfn_i->daddr != daddr ||
-								        nfn_i->source != source || nfn_i->dest != dest || NFN_PROTO_DEC(nfn_i->flags) != protonum) {
+								if (!natflow_fastnat_match4(nfn_i, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 									hash += 1;
 									nfn_i = &natflow_fast_nat_table[hash];
 								}
 #endif
 								if (nfn_i->magic == path_magic && ulongmindiff(jiffies, nfn_i->jiffies) < NATFLOW_FF_TIMEOUT_LOW &&
-								        (nfn_i->saddr == saddr && nfn_i->daddr == daddr &&
-								         nfn_i->source == source && nfn_i->dest == dest && NFN_PROTO_DEC(nfn_i->flags) == protonum)) {
+								        (natflow_fastnat_match4(nfn_i, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum)))) {
 									nfn_i->jiffies = jiffies;
 									nfn_i->keepalive_jiffies = jiffies;
 									if (ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.dst.protonum == IPPROTO_TCP) {
@@ -2940,19 +3026,6 @@ fastnat_check:
 										nfn = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
 										nfn_i = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
 										nfn = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
-									}
-									if (nfn->saddr == nfn->nat_saddr && nfn->daddr == nfn->nat_daddr &&
-									        nfn->source == nfn->nat_source && nfn->dest == nfn->nat_dest &&
-									        nfn_i->saddr == nfn_i->nat_saddr && nfn_i->daddr == nfn_i->nat_daddr &&
-									        nfn_i->source == nfn_i->nat_source && nfn_i->dest == nfn_i->nat_dest) {
-										nfn->l3_fast_fwd = 1;
-										nfn_i->l3_fast_fwd = 1;
-										if (memcmp(nfn->h_source, nfn_i->h_dest, ETH_ALEN) == 0 &&
-										        memcmp(nfn->h_dest, nfn_i->h_source, ETH_ALEN) == 0 &&
-										        nfn->flags == nfn_i->flags) {
-											nfn->l2_fast_fwd = 1;
-											nfn_i->l2_fast_fwd = 1;
-										}
 									}
 #if NATFLOW_HAVE_HW_OFFLOAD
 									if (hwnat && (re_learn == 2 || iph->protocol == IPPROTO_UDP)) {
@@ -3183,9 +3256,9 @@ fastnat_check:
 													             &nfn_i->saddr, ntohs(nfn_i->source),
 													             &nfn_i->daddr, ntohs(nfn_i->dest));
 													if (nf->rroute[NF_FF_DIR_REPLY].outdev == nfn->outdev) {
-														nfn_i->flags |= FASTNAT_EXT_HWNAT_FLAG;
+														WRITE_ONCE(nfn_i->hw_offloaded, 1);
 													} else {
-														nfn->flags |= FASTNAT_EXT_HWNAT_FLAG;
+														WRITE_ONCE(nfn->hw_offloaded, 1);
 													}
 												} else {
 													/* mark FF_FAIL so never try FF */
@@ -3303,9 +3376,9 @@ fastnat_check:
 												             &nfn_i->saddr, ntohs(nfn_i->source),
 												             &nfn_i->daddr, ntohs(nfn_i->dest));
 												if (nf->rroute[NF_FF_DIR_ORIGINAL].outdev == nfn->outdev) {
-													nfn_i->flags |= FASTNAT_EXT_HWNAT_FLAG;
+													WRITE_ONCE(nfn_i->hw_offloaded, 1);
 												} else {
-													nfn->flags |= FASTNAT_EXT_HWNAT_FLAG;
+													WRITE_ONCE(nfn->hw_offloaded, 1);
 												}
 											} else {
 												/* mark FF_FAIL so never try FF */
@@ -3407,8 +3480,8 @@ fastnat_check:
 													             (int)ntohs(nfn->pppoe_sid) : -1,
 													             &nfn_i->saddr, ntohs(nfn_i->source),
 													             &nfn_i->daddr, ntohs(nfn_i->dest));
-													nfn_i->flags |= FASTNAT_EXT_HWNAT_FLAG;
-													nfn->flags |= FASTNAT_EXT_HWNAT_FLAG;
+													WRITE_ONCE(nfn_i->hw_offloaded, 1);
+													WRITE_ONCE(nfn->hw_offloaded, 1);
 												} else {
 													/* mark FF_FAIL so never try FF */
 													simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
@@ -3789,8 +3862,6 @@ __hook_ipv6_main:
 #ifdef CONFIG_NETFILTER_INGRESS
 	if (pf == NFPROTO_NETDEV) {
 		u32 _I;
-		u32 hash;
-		natflow_fastnat_node_t *nfn;
 
 #if NATFLOW_HAVE_HW_OFFLOAD
 		/* XXX: check MTK_CPU_REASON_HIT_BIND_FORCE_CPU
@@ -3800,6 +3871,11 @@ __hook_ipv6_main:
 		if (hwnat && skb->dev->netdev_ops->ndo_flow_offload &&
 		        (skb->vlan_tci & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC &&
 		        (skb->hash & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC) {
+
+			struct natflow_fastnat_output output;
+			natflow_fastnat_node_t *nfn;
+			bool path_match;
+
 			_I = (skb->hash & HWNAT_QUEUE_MAPPING_HASH_MASK) % NATFLOW_FASTNAT_TABLE_SIZE;
 #if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
 			if (hwnat_wed_disabled) {
@@ -3807,44 +3883,42 @@ __hook_ipv6_main:
 			}
 #endif
 			nfn = &natflow_fast_nat_table[_I];
-			_I = (u32)ulongmindiff(jiffies, nfn->jiffies);
+			_I = (u32)ulongmindiff(jiffies, READ_ONCE(nfn->jiffies));
+			path_match = READ_ONCE(nfn->magic) == path_magic;
+			natflow_fastnat_read_output(nfn, &output, skb_is_gso(skb));
 
-			if (nfn->outdev && _I <= NATFLOW_FF_TIMEOUT_LOW && nfn->magic == path_magic) {
-				if (!(nfn->flags & FASTNAT_BRIDGE_FWD) && skb_is_gso(skb)) {
-					if (unlikely(skb_shinfo(skb)->gso_size > nfn->mss)) {
-						skb_shinfo(skb)->gso_size = nfn->mss;
-					}
-				}
-				//nfn->jiffies = jiffies; /* we update jiffies in keepalive */
+			if (path_match && output.outdev && _I <= NATFLOW_FF_TIMEOUT_LOW &&
+			        (output.flags & FASTNAT_L3NUM_IPV6)) {
+				if (!natflow_fastnat_clamp_gso(skb, &output))
+					return NF_DROP;
 #if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
 				if (hwnat_wed_disabled) {
 					__vlan_hwaccel_clear_tag(skb);
 				} else {
-					if (!skb_vlan_tag_present(skb) && nfn->vlan_present) { /* revert vlan_present if uses_dsa */
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
+					if (!skb_vlan_tag_present(skb) && output.vlan_present) { /* revert vlan_present if uses_dsa */
+						if (output.vlan_proto == FF_ETH_P_8021Q)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output.vlan_tci);
+						else if (output.vlan_proto == FF_ETH_P_8021AD)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output.vlan_tci);
 					}
 					if (skb_vlan_tag_present(skb))
 						skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
 				}
 #else
 				if (eth_hdr(skb)->h_proto != htons(ETH_P_8021Q)) {
-					if (!skb_vlan_tag_present(skb) && nfn->vlan_present) { /* revert vlan_present if uses_dsa */
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
+					if (!skb_vlan_tag_present(skb) && output.vlan_present) { /* revert vlan_present if uses_dsa */
+						if (output.vlan_proto == FF_ETH_P_8021Q)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output.vlan_tci);
+						else if (output.vlan_proto == FF_ETH_P_8021AD)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output.vlan_tci);
 					}
 					if (skb_vlan_tag_present(skb))
 						skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
 				} /* else hardware rx vlan offload disabled */
 #endif
-				if (skb_is_gso(skb) || (nfn->flags & FASTNAT_NO_ARP)) {
-					goto fast_output6;
-				}
-				skb->dev = nfn->outdev;
+				if (skb_is_gso(skb) || (output.flags & FASTNAT_NO_ARP))
+					return natflow_fastnat_xmit(skb, &output, NULL, 0, 0);
+				skb->dev = output.outdev;
 				skb_push(skb, (void *)ip_hdr(skb) - (void *)eth_hdr(skb));
 				skb_reset_mac_header(skb);
 				dev_queue_xmit(skb);
@@ -3860,7 +3934,7 @@ __hook_ipv6_main:
 				};
 
 				del.vlan_proto = (unsigned short)(nfn - natflow_fast_nat_table);
-				nfn = nfn_invert_get6(nfn);
+				nfn = (output.flags & FASTNAT_L3NUM_IPV6) ? nfn_invert_get6(nfn) : NULL;
 				if (nfn) {
 					del.vlan_id = (unsigned short)(nfn - natflow_fast_nat_table);
 					skb->dev->netdev_ops->ndo_flow_offload_check(&del);
@@ -3939,404 +4013,13 @@ __hook_ipv6_main:
 				goto slow_fastpath6;
 		}
 
-		if (IPV6H->nexthdr == IPPROTO_TCP) {
-			if (!pskb_may_pull(skb, sizeof(struct ipv6hdr) + sizeof(struct tcphdr)) || skb_try_make_writable(skb, sizeof(struct ipv6hdr) + sizeof(struct tcphdr))) {
-				return NF_DROP;
-			}
-			iph = (void *)ipv6_hdr(skb);
-			l4 = (void *)iph + sizeof(struct ipv6hdr);
-			_I = natflow_hash_v6(IPV6H->saddr.s6_addr32, IPV6H->daddr.s6_addr32, TCPH(l4)->source, TCPH(l4)->dest);
-			nfn = &natflow_fast_nat_table[_I];
-			if (!natflow_fastnat_v6_match(nfn, IPV6H, TCPH(l4)->source,
-			                              TCPH(l4)->dest, FASTNAT_PROTO_TCP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (!natflow_fastnat_v6_match(nfn, IPV6H, TCPH(l4)->source,
-			                              TCPH(l4)->dest, FASTNAT_PROTO_TCP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-			if (!natflow_fastnat_v6_match(nfn, IPV6H, TCPH(l4)->source,
-			                              TCPH(l4)->dest, FASTNAT_PROTO_TCP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-#endif
-			hash = _I;
-			/* Reload the selected slot before validating the hit. */
-			barrier();
-			_I = (u32)ulongmindiff(jiffies, nfn->jiffies);
-			if (nfn->magic == path_magic &&
-			        natflow_fastnat_v6_match(nfn, IPV6H, TCPH(l4)->source,
-			                                 TCPH(l4)->dest, FASTNAT_PROTO_TCP)) {
-				if (_I > NATFLOW_FF_TIMEOUT_LOW) {
-					re_learn = 1;
-					goto slow_fastpath6;
-				}
-#if NATFLOW_HAVE_HW_OFFLOAD
-				/* check hnat hw timeout */
-				if (_I > 14 * HZ && (nfn->flags & FASTNAT_EXT_HWNAT_FLAG)) {
-					nfn->flags &= ~FASTNAT_EXT_HWNAT_FLAG;
-				}
-#endif
-				if (unlikely((u16)skb->dev->ifindex != nfn->ifindex))
-					goto slow_fastpath6;
-				if (unlikely(TCPH(l4)->fin || TCPH(l4)->rst)) {
-					nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-					nfn = nfn_invert_get6(nfn);
-					if (nfn && (u32)ulongmindiff(jiffies, nfn->jiffies) <= NATFLOW_FF_TIMEOUT_LOW)
-						nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-					/* just in case bridge to make sure conntrack_in */
-					goto slow_fastpath6;
-				}
-
-				nfn->jiffies = jiffies;
-
-				sample_second = nfn->jiffies / HZ;
-				/* sample up to slow path every 2s */
-				if ((u32)ucharmindiff(sample_second & 0x3f, nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
-					unsigned long bytes = nfn->flow_bytes;
-					unsigned long packets = nfn->flow_packets;
-					nfn->flow_bytes -= bytes;
-					nfn->flow_packets -= packets;
-					natflow_offload_keepalive(hash, bytes, packets, nfn->speed_bytes, nfn->speed_packets, 0, jiffies);
-					nfn->count = (nfn->jiffies / HZ) & 0x3f;
-					wmb();
-					clear_bit(0, &nfn->status);
-#if NATFLOW_HAVE_HW_OFFLOAD
-					if (bytes >= NATFLOW_FF_SAMPLE_TIME * 4*1024*1024/8) {
-						if (hwnat && !(nfn->flags & FASTNAT_EXT_HWNAT_FLAG))
-							re_learn = 2;
-					} else if (bytes < NATFLOW_FF_SAMPLE_TIME * 1*1024*1024/8) {
-						re_learn = 3;
-					}
-#endif
-					goto slow_fastpath6;
-				}
-				_I = (sample_second >> 1) & 3;
-				nfn->speed_bytes[_I] += skb->len;
-				nfn->speed_packets[_I] += 1;
-				nfn->flow_bytes += skb->len;
-				nfn->flow_packets += 1;
-
-				if (!(nfn->flags & FASTNAT_BRIDGE_FWD) && skb_is_gso(skb)) {
-					if (unlikely(skb_shinfo(skb)->gso_size > nfn->mss)) {
-						skb_shinfo(skb)->gso_size = nfn->mss;
-					}
-				}
-
-#if NATFLOW_HAVE_HW_OFFLOAD
-				if ((nfn->flags & FASTNAT_EXT_HWNAT_FLAG)) {
-#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
-					if (hwnat_wed_disabled) {
-						__vlan_hwaccel_clear_tag(skb);
-					} else {
-						if (nfn->vlan_present) {
-							if (nfn->vlan_proto == FF_ETH_P_8021Q)
-								__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-							else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-								__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-						} else if (skb_vlan_tag_present(skb))
-							__vlan_hwaccel_clear_tag(skb);
-					}
-					skb->dev = nfn->outdev;
-#else
-					struct net_device *local_ppe_dev = rcu_dereference(ppe_dev);
-					if (nfn->vlan_present) {
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-					} else if (skb_vlan_tag_present(skb)) {
-						if (!local_ppe_dev) {
-							__vlan_hwaccel_clear_tag(skb);
-						}
-					} else if (local_ppe_dev) {
-						__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), 1);
-					}
-					skb->dev = local_ppe_dev ? : nfn->outdev;
-#endif
-					if (skb->mac_len != ETH_HLEN && skb->mac_len != ETH_HLEN + PPPOE_SES_HLEN) { /* fake ether header for tun */
-						skb_push(skb, ETH_HLEN);
-						skb->mac_len = ETH_HLEN;
-						skb_reset_mac_header(skb);
-						eth_hdr(skb)->h_proto = __constant_htons(ETH_P_IPV6);
-					} else {
-						skb_push(skb, (void *)ip_hdr(skb) - (void *)eth_hdr(skb));
-						skb_reset_mac_header(skb);
-					}
-					if (unlikely(ingress_pad_len == PPPOE_SES_HLEN)) {
-						skb->protocol = __constant_htons(ETH_P_PPP_SES);
-					}
-					skb->mark = HWNAT_QUEUE_MAPPING_MAGIC;
-					skb->hash = HWNAT_QUEUE_MAPPING_MAGIC;
-					dev_queue_xmit(skb);
-					return NF_STOLEN;
-				}
-#endif
-
-				if (!(nfn->flags & FASTNAT_BRIDGE_FWD)) {
-					if (IPV6H->hop_limit <= 1) {
-						return NF_DROP;
-					}
-					IPV6H->hop_limit--;
-				}
-				if (nfn->l3_fast_fwd)
-					goto fast_output6;
-
-				if (TCPH(l4)->source != nfn->nat_source) {
-					natflow_nat_port_tcp(skb, sizeof(struct ipv6hdr), TCPH(l4)->source, nfn->nat_source);
-					TCPH(l4)->source = nfn->nat_source;
-				}
-				if (TCPH(l4)->dest != nfn->nat_dest) {
-					natflow_nat_port_tcp(skb, sizeof(struct ipv6hdr), TCPH(l4)->dest, nfn->nat_dest);
-					TCPH(l4)->dest = nfn->nat_dest;
-				}
-				for (_I = 0; _I < 4; _I++) {
-					if (IPV6H->saddr.s6_addr32[_I] == nfn->nat_saddr6[_I])
-						continue;
-					natflow_nat_ip_tcp(skb, sizeof(struct ipv6hdr), IPV6H->saddr.s6_addr32[_I], nfn->nat_saddr6[_I]);
-					IPV6H->saddr.s6_addr32[_I] = nfn->nat_saddr6[_I];
-				}
-				for (_I = 0; _I < 4; _I++) {
-					if (IPV6H->daddr.s6_addr32[_I] == nfn->nat_daddr6[_I])
-						continue;
-					natflow_nat_ip_tcp(skb, sizeof(struct ipv6hdr), IPV6H->daddr.s6_addr32[_I], nfn->nat_daddr6[_I]);
-					IPV6H->daddr.s6_addr32[_I] = nfn->nat_daddr6[_I];
-				}
-
-fast_output6:
-				_I = ETH_HLEN;
-				if ((nfn->flags & FASTNAT_PPPOE_FLAG)) {
-					_I += PPPOE_SES_HLEN;
-				} else if ((nfn->flags & FASTNAT_NO_ARP)) {
-					_I = 0;
-				}
-
-				if (skb_is_gso(skb)) {
-					struct net_device *outdev = nfn->outdev;
-
-					skb = natflow_prepare_gso(skb, outdev, outdev,
-					                          NFN_PROTO_DEC(nfn->flags) == IPPROTO_TCP && _I == ETH_HLEN,
-					                          nfn->vlan_present, AF_INET6);
-					if (IS_ERR(skb))
-						return NF_DROP;
-				}
-
-				do {
-					struct sk_buff *next = skb->next;
-					if (_I > skb_headroom(skb) && pskb_expand_head(skb, _I, skb_tailroom(skb), GFP_ATOMIC)) {
-						kfree_skb_list(skb);
-						return NF_STOLEN;
-					}
-					skb_push(skb, _I);
-					skb_reset_mac_header(skb);
-					if (!nfn->l2_fast_fwd) {
-						if (_I >= ETH_HLEN) {
-							memcpy(eth_hdr(skb)->h_source, nfn->h_source, ETH_ALEN);
-							memcpy(eth_hdr(skb)->h_dest, nfn->h_dest, ETH_ALEN);
-						}
-						if (_I == ETH_HLEN + PPPOE_SES_HLEN) {
-							struct pppoe_hdr *ph = (struct pppoe_hdr *)((void *)eth_hdr(skb) + ETH_HLEN);
-							eth_hdr(skb)->h_proto = __constant_htons(ETH_P_PPP_SES);
-							skb->protocol = __constant_htons(ETH_P_PPP_SES);
-							ph->ver = 1;
-							ph->type = 1;
-							ph->code = 0;
-							ph->sid = nfn->pppoe_sid;
-							ph->length = htons(ntohs(ipv6_hdr(skb)->payload_len) + sizeof(struct ipv6hdr) + 2);
-							*(__be16 *)((void *)ph + sizeof(struct pppoe_hdr)) = __constant_htons(PPP_IPV6);
-						} else if (_I == ETH_HLEN) {
-							eth_hdr(skb)->h_proto = __constant_htons(ETH_P_IPV6);
-						}
-					}
-					skb->dev = nfn->outdev;
-					if (_I == 0 && skb->dev->type == ARPHRD_ETHER) {
-						skb_push(skb, ETH_HLEN);
-						skb->mac_len = ETH_HLEN;
-						skb_reset_mac_header(skb);
-						eth_hdr(skb)->h_proto = __constant_htons(ETH_P_IPV6);
-					}
-					if (nfn->vlan_present) {
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-					} else if (skb_vlan_tag_present(skb))
-						__vlan_hwaccel_clear_tag(skb);
-					skb->next = NULL;
-					dev_queue_xmit(skb);
-					skb = next;
-				} while (skb);
-
-				return NF_STOLEN;
-			}
-			/* for TCP */
-		} else {
-			if (!pskb_may_pull(skb, sizeof(struct ipv6hdr) + sizeof(struct udphdr)) || skb_try_make_writable(skb, sizeof(struct ipv6hdr) + sizeof(struct udphdr))) {
-				return NF_DROP;
-			}
-			iph = (void *)ipv6_hdr(skb);
-			l4 = (void *)iph + sizeof(struct ipv6hdr);
-			_I = natflow_hash_v6(IPV6H->saddr.s6_addr32, IPV6H->daddr.s6_addr32, UDPH(l4)->source, UDPH(l4)->dest);
-			nfn = &natflow_fast_nat_table[_I];
-			if (!natflow_fastnat_v6_match(nfn, IPV6H, UDPH(l4)->source,
-			                              UDPH(l4)->dest, FASTNAT_PROTO_UDP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (!natflow_fastnat_v6_match(nfn, IPV6H, UDPH(l4)->source,
-			                              UDPH(l4)->dest, FASTNAT_PROTO_UDP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-			if (!natflow_fastnat_v6_match(nfn, IPV6H, UDPH(l4)->source,
-			                              UDPH(l4)->dest, FASTNAT_PROTO_UDP)) {
-				_I += 1;
-				nfn = &natflow_fast_nat_table[_I];
-			}
-#endif
-			hash = _I;
-			/* Reload the selected slot before validating the hit. */
-			barrier();
-			_I = (u32)ulongmindiff(jiffies, nfn->jiffies);
-			if (nfn->magic == path_magic &&
-			        natflow_fastnat_v6_match(nfn, IPV6H, UDPH(l4)->source,
-			                                 UDPH(l4)->dest, FASTNAT_PROTO_UDP)) {
-				if (_I > NATFLOW_FF_TIMEOUT_LOW) {
-					re_learn = 1;
-					goto slow_fastpath6;
-				}
-#if NATFLOW_HAVE_HW_OFFLOAD
-				/* check hnat hw timeout */
-				if (_I > 14 * HZ && (nfn->flags & FASTNAT_EXT_HWNAT_FLAG)) {
-					nfn->flags &= ~FASTNAT_EXT_HWNAT_FLAG;
-				}
-#endif
-				if (unlikely((u16)skb->dev->ifindex != nfn->ifindex)) {
-					goto slow_fastpath6;
-				}
-
-				nfn->jiffies = jiffies;
-
-				sample_second = nfn->jiffies / HZ;
-				/* sample up to slow path every 2s */
-				if ((u32)ucharmindiff(sample_second & 0x3f, nfn->count) >= NATFLOW_FF_SAMPLE_TIME && !test_and_set_bit(0, &nfn->status)) {
-					unsigned long bytes = nfn->flow_bytes;
-					unsigned long packets = nfn->flow_packets;
-					nfn->flow_bytes -= bytes;
-					nfn->flow_packets -= packets;
-					natflow_offload_keepalive(hash, bytes, packets, nfn->speed_bytes, nfn->speed_packets, 0, jiffies);
-					nfn->count = (nfn->jiffies / HZ) & 0x3f;
-					wmb();
-					clear_bit(0, &nfn->status);
-#if NATFLOW_HAVE_HW_OFFLOAD
-					if (bytes >= NATFLOW_FF_SAMPLE_TIME * 4*1024*1024/8) {
-						if (hwnat && !(nfn->flags & FASTNAT_EXT_HWNAT_FLAG))
-							re_learn = 2;
-					} else if (bytes < NATFLOW_FF_SAMPLE_TIME * 1*1024*1024/8) {
-						re_learn = 3;
-					}
-#endif
-					goto slow_fastpath6;
-				}
-				_I = (sample_second >> 1) & 3;
-				nfn->speed_bytes[_I] += skb->len;
-				nfn->speed_packets[_I] += 1;
-				nfn->flow_bytes += skb->len;
-				nfn->flow_packets += 1;
-
-#if NATFLOW_HAVE_HW_OFFLOAD
-				if ((nfn->flags & FASTNAT_EXT_HWNAT_FLAG)) {
-#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
-					if (hwnat_wed_disabled) {
-						__vlan_hwaccel_clear_tag(skb);
-					} else {
-						if (nfn->vlan_present) {
-							if (nfn->vlan_proto == FF_ETH_P_8021Q)
-								__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-							else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-								__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-						} else if (skb_vlan_tag_present(skb))
-							__vlan_hwaccel_clear_tag(skb);
-					}
-					skb->dev = nfn->outdev;
-#else
-					struct net_device *local_ppe_dev = rcu_dereference(ppe_dev);
-					if (nfn->vlan_present) {
-						if (nfn->vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), nfn->vlan_tci);
-						else if (nfn->vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), nfn->vlan_tci);
-					} else if (skb_vlan_tag_present(skb)) {
-						if (!local_ppe_dev) {
-							__vlan_hwaccel_clear_tag(skb);
-						}
-					} else if (local_ppe_dev) {
-						__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), 1);
-					}
-					skb->dev = local_ppe_dev ? : nfn->outdev;
-#endif
-					if (skb->mac_len != ETH_HLEN && skb->mac_len != ETH_HLEN + PPPOE_SES_HLEN) { /* fake ether header for tun */
-						skb_push(skb, ETH_HLEN);
-						skb->mac_len = ETH_HLEN;
-						skb_reset_mac_header(skb);
-						eth_hdr(skb)->h_proto = __constant_htons(ETH_P_IPV6);
-					} else {
-						skb_push(skb, (void *)ip_hdr(skb) - (void *)eth_hdr(skb));
-						skb_reset_mac_header(skb);
-					}
-					if (unlikely(ingress_pad_len == PPPOE_SES_HLEN)) {
-						skb->protocol = __constant_htons(ETH_P_PPP_SES);
-					}
-					skb->mark = HWNAT_QUEUE_MAPPING_MAGIC;
-					skb->hash = HWNAT_QUEUE_MAPPING_MAGIC;
-					dev_queue_xmit(skb);
-					return NF_STOLEN;
-				}
-#endif
-
-				if (!(nfn->flags & FASTNAT_BRIDGE_FWD)) {
-					if (IPV6H->hop_limit <= 1) {
-						return NF_DROP;
-					}
-					IPV6H->hop_limit--;
-				}
-				if (nfn->l3_fast_fwd)
-					goto fast_output6;
-
-				if (UDPH(l4)->source != nfn->nat_source) {
-					natflow_nat_port_udp(skb, sizeof(struct ipv6hdr), UDPH(l4)->source, nfn->nat_source);
-					UDPH(l4)->source = nfn->nat_source;
-				}
-				if (UDPH(l4)->dest != nfn->nat_dest) {
-					natflow_nat_port_udp(skb, sizeof(struct ipv6hdr), UDPH(l4)->dest, nfn->nat_dest);
-					UDPH(l4)->dest = nfn->nat_dest;
-				}
-				for (_I = 0; _I < 4; _I++) {
-					if (IPV6H->saddr.s6_addr32[_I] == nfn->nat_saddr6[_I])
-						continue;
-					natflow_nat_ip_udp(skb, sizeof(struct ipv6hdr), IPV6H->saddr.s6_addr32[_I], nfn->nat_saddr6[_I]);
-					IPV6H->saddr.s6_addr32[_I] = nfn->nat_saddr6[_I];
-				}
-				for (_I = 0; _I < 4; _I++) {
-					if (IPV6H->daddr.s6_addr32[_I] == nfn->nat_daddr6[_I])
-						continue;
-					natflow_nat_ip_udp(skb, sizeof(struct ipv6hdr), IPV6H->daddr.s6_addr32[_I], nfn->nat_daddr6[_I]);
-					IPV6H->daddr.s6_addr32[_I] = nfn->nat_daddr6[_I];
-				}
-
-				goto fast_output6;
-			}
-			/* for UDP */
-		}
-		/* fall to slow fastnat path */
+		ret = natflow_fastnat_ingress(skb, true, path_magic, ingress_pad_len, &re_learn);
+		if (ret != NF_ACCEPT)
+			return ret;
 
 slow_fastpath6:
-		ret = nf_conntrack_in_compat(dev_net(skb->dev), AF_INET6, NF_INET_PRE_ROUTING, skb);
+		ret = unlikely(re_learn == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, AF_INET6, path_magic) :
+		      nf_conntrack_in_compat(dev_net(skb->dev), AF_INET6, NF_INET_PRE_ROUTING, skb);
 		if (ret != NF_ACCEPT) {
 			goto out6;
 		}
@@ -4499,29 +4182,42 @@ slow_fastpath6:
 	}
 
 	if (!simple_test_bit(NF_FF_BRIDGE_BIT, &nf->status)) {
-		if (skb->len > nf->rroute[dir].mtu) {
-			if (!skb_is_gso(skb)) {
-				switch (IPV6H->nexthdr) {
-				case IPPROTO_TCP:
-					NATFLOW_DEBUG("(PCO)" DEBUG_TCP_FMT6 ": pmtu=%u len=%u\n",
-					              DEBUG_TCP_ARG6(iph, l4), nf->rroute[dir].mtu, skb->len);
-					break;
-				case IPPROTO_UDP:
-					NATFLOW_DEBUG("(PCO)" DEBUG_UDP_FMT6 ": pmtu=%u len=%u\n",
-					              DEBUG_UDP_ARG6(iph, l4), nf->rroute[dir].mtu, skb->len);
-					break;
-				}
-				goto out6;
-			} else {
-				if (unlikely(skb_shinfo(skb)->gso_size > nf->rroute[dir].mtu - sizeof(struct ipv6hdr) - sizeof(struct tcphdr))) {
-					skb_shinfo(skb)->gso_size = nf->rroute[dir].mtu - sizeof(struct ipv6hdr) - sizeof(struct tcphdr);
-				}
+		if (skb->len > nf->rroute[dir].mtu && !skb_is_gso(skb)) {
+			switch (IPV6H->nexthdr) {
+			case IPPROTO_TCP:
+				NATFLOW_DEBUG("(PCO)" DEBUG_TCP_FMT6 ": pmtu=%u len=%u\n",
+				              DEBUG_TCP_ARG6(iph, l4), nf->rroute[dir].mtu, skb->len);
+				break;
+			case IPPROTO_UDP:
+				NATFLOW_DEBUG("(PCO)" DEBUG_UDP_FMT6 ": pmtu=%u len=%u\n",
+				              DEBUG_UDP_ARG6(iph, l4), nf->rroute[dir].mtu, skb->len);
+				break;
 			}
+			goto out6;
 		}
 
 		if (IPV6H->hop_limit <= 1) {
 			return NF_DROP;
 		}
+	}
+
+	{
+		unsigned int hdr_len = sizeof(struct ipv6hdr) +
+		                       (IPV6H->nexthdr == IPPROTO_TCP ? sizeof(struct tcphdr) : sizeof(struct udphdr));
+		if (!pskb_may_pull(skb, hdr_len) || skb_try_make_writable(skb, hdr_len)) {
+			return NF_DROP;
+		}
+		if (!simple_test_bit(NF_FF_BRIDGE_BIT, &nf->status) && skb_is_gso(skb) &&
+		        unlikely(skb_shinfo(skb)->gso_size > nf->rroute[dir].mtu - sizeof(struct ipv6hdr) - sizeof(struct tcphdr))) {
+			if (skb_cloned(skb) && pskb_expand_head(skb, 0, 0, GFP_ATOMIC))
+				return NF_DROP;
+			skb_shinfo(skb)->gso_size = nf->rroute[dir].mtu - sizeof(struct ipv6hdr) - sizeof(struct tcphdr);
+		}
+		iph = (void *)ipv6_hdr(skb);
+		l4 = (void *)iph + sizeof(struct ipv6hdr);
+	}
+
+	if (!simple_test_bit(NF_FF_BRIDGE_BIT, &nf->status)) {
 		IPV6H->hop_limit--;
 	}
 
@@ -4645,90 +4341,16 @@ fastnat_check6:
 						__be16 dest = ct->tuplehash[d].tuple.dst.u.all;
 						__be16 protonum = ct->tuplehash[d].tuple.dst.protonum;
 						u32 hash = natflow_hash_v6(saddr.s6_addr32, daddr.s6_addr32, source, dest);
-						natflow_fastnat_node_t *nfn = &natflow_fast_nat_table[hash];
-						struct ethhdr *eth = (struct ethhdr *)nf->rroute[d].l2_head;
+						natflow_fastnat_node_t *nfn;
+						int slot_ret = natflow_fastnat_publish(ct, nf, d, path_magic, &hash);
 
-						if (natflow_hash_skip(hash) ||
-						        (ulongmindiff(jiffies, nfn->jiffies) < NATFLOW_FF_TIMEOUT_HIGH &&
-						         (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-						          nfn->source != source || nfn->dest != dest || NFN_PROTO_DEC(nfn->flags) != protonum))) {
-							hash += 1;
-							nfn = &natflow_fast_nat_table[hash];
+						if (unlikely(slot_ret == -EAGAIN)) {
+							simple_clear_bit(d == NF_FF_DIR_ORIGINAL ?
+							                 NF_FF_ORIGINAL_CHECK_BIT : NF_FF_REPLY_CHECK_BIT, &nf->status);
+							break;
 						}
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-						if (natflow_hash_skip(hash) ||
-						        (ulongmindiff(jiffies, nfn->jiffies) < NATFLOW_FF_TIMEOUT_HIGH &&
-						         (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-						          nfn->source != source || nfn->dest != dest || NFN_PROTO_DEC(nfn->flags) != protonum))) {
-							hash += 1;
-							nfn = &natflow_fast_nat_table[hash];
-						}
-						if (natflow_hash_skip(hash) ||
-						        (ulongmindiff(jiffies, nfn->jiffies) < NATFLOW_FF_TIMEOUT_HIGH &&
-						         (memcmp(nfn->saddr6, saddr.s6_addr32, 16) || memcmp(nfn->daddr6, daddr.s6_addr32, 16) ||
-						          nfn->source != source || nfn->dest != dest || NFN_PROTO_DEC(nfn->flags) != protonum))) {
-							hash += 1;
-							nfn = &natflow_fast_nat_table[hash];
-						}
-#endif
-						if (!natflow_hash_skip(hash) &&
-						        (ulongmindiff(jiffies, nfn->jiffies) > NATFLOW_FF_TIMEOUT_HIGH ||
-						         (memcmp(nfn->saddr6, saddr.s6_addr32, 16) == 0 && memcmp(nfn->daddr6, daddr.s6_addr32, 16) == 0 &&
-						          nfn->source == source && nfn->dest == dest && NFN_PROTO_DEC(nfn->flags) == protonum))) {
-
-							natflow_async_write_begin(hash);
-							if (nfn->magic != path_magic ||
-							        ulongmindiff(jiffies, nfn->jiffies) > NATFLOW_FF_TIMEOUT_HIGH) {
-								nfn->status = 0;
-								nfn->flow_bytes = 0;
-								nfn->flow_packets = 0;
-								memset(nfn->speed_bytes, 0, sizeof(*nfn->speed_bytes) * 4);
-								memset(nfn->speed_packets, 0, sizeof(*nfn->speed_packets) * 4);
-							}
-
-							nfn->flags = FASTNAT_L3NUM_IPV6;
-							memcpy(nfn->saddr6, &saddr, 16);
-							memcpy(nfn->daddr6, &daddr, 16);
-							nfn->source = source;
-							nfn->dest = dest;
-							nfn->flags |= NFN_PROTO_ENC(protonum);
-
-							memcpy(nfn->nat_saddr6, &ct->tuplehash[!d].tuple.dst.u3.in6, 16);
-							memcpy(nfn->nat_daddr6, &ct->tuplehash[!d].tuple.src.u3.in6, 16);
-							nfn->nat_source = ct->tuplehash[!d].tuple.dst.u.all;
-							nfn->nat_dest = ct->tuplehash[!d].tuple.src.u.all;
-
-							nfn->outdev = nf->rroute[d].outdev;
-							nfn->ifindex = (u16)nf->rroute[!d].outdev->ifindex;
-							nfn->mss = nf->rroute[d].mtu - sizeof(struct ipv6hdr) - sizeof(struct tcphdr);
-							if (nf->rroute[d].l2_head_len == ETH_HLEN + PPPOE_SES_HLEN) {
-								struct pppoe_hdr *ph = (struct pppoe_hdr *)((void *)eth + ETH_HLEN);
-								nfn->pppoe_sid = ph->sid;
-								nfn->flags |= FASTNAT_PPPOE_FLAG;
-								nfn->flags &= ~FASTNAT_NO_ARP;
-								memcpy(nfn->h_source, eth->h_source, ETH_ALEN);
-								memcpy(nfn->h_dest, eth->h_dest, ETH_ALEN);
-							} else if (nf->rroute[d].l2_head_len == ETH_HLEN) {
-								nfn->pppoe_sid = 0;
-								memcpy(nfn->h_source, eth->h_source, ETH_ALEN);
-								memcpy(nfn->h_dest, eth->h_dest, ETH_ALEN);
-								nfn->flags &= ~FASTNAT_NO_ARP;
-							} else {
-								nfn->flags |= FASTNAT_NO_ARP;
-							}
-							if (simple_test_bit(NF_FF_BRIDGE_BIT, &nf->status))
-								nfn->flags |= FASTNAT_BRIDGE_FWD;
-
-							nfn->l3_fast_fwd = 0;
-							nfn->l2_fast_fwd = 0;
-							nfn->vlan_present = nf->rroute[d].vlan_present;
-							nfn->vlan_proto = nf->rroute[d].vlan_proto;
-							nfn->vlan_tci = nf->rroute[d].vlan_tci;
-							barrier();
-							nfn->magic = path_magic;
-							nfn->jiffies = jiffies;
-							nfn->keepalive_jiffies = jiffies;
-							natflow_async_write_end();
+						nfn = &natflow_fast_nat_table[hash];
+						if (!slot_ret) {
 
 							switch (IPV6H->nexthdr) {
 							case IPPROTO_TCP:
@@ -4759,8 +4381,7 @@ fastnat_check6:
 
 						if ((nf->status & NF_FF_ORIGINAL_CHECK) && (nf->status & NF_FF_REPLY_CHECK)) {
 							if (nfn->magic == path_magic && ulongmindiff(jiffies, nfn->jiffies) < NATFLOW_FF_TIMEOUT_LOW &&
-							        (memcmp(nfn->saddr6, saddr.s6_addr32, 16) == 0 && memcmp(nfn->daddr6, daddr.s6_addr32, 16) == 0 &&
-							         nfn->source == source && nfn->dest == dest && NFN_PROTO_DEC(nfn->flags) == protonum)) {
+							        (natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum)))) {
 								natflow_fastnat_node_t *nfn_i;
 								saddr = ct->tuplehash[!d].tuple.src.u3.in6;
 								daddr = ct->tuplehash[!d].tuple.dst.u3.in6;
@@ -4770,26 +4391,22 @@ fastnat_check6:
 								hash = natflow_hash_v6(saddr.s6_addr32, daddr.s6_addr32, source, dest);
 								nfn_i = &natflow_fast_nat_table[hash];
 
-								if (memcmp(nfn_i->saddr6, saddr.s6_addr32, 16) || memcmp(nfn_i->daddr6, daddr.s6_addr32, 16) ||
-								        nfn_i->source != source || nfn_i->dest != dest || NFN_PROTO_DEC(nfn_i->flags) != protonum) {
+								if (!natflow_fastnat_match6(nfn_i, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 									hash += 1;
 									nfn_i = &natflow_fast_nat_table[hash];
 								}
 #if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-								if (memcmp(nfn_i->saddr6, saddr.s6_addr32, 16) || memcmp(nfn_i->daddr6, daddr.s6_addr32, 16) ||
-								        nfn_i->source != source || nfn_i->dest != dest || NFN_PROTO_DEC(nfn_i->flags) != protonum) {
+								if (!natflow_fastnat_match6(nfn_i, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 									hash += 1;
 									nfn_i = &natflow_fast_nat_table[hash];
 								}
-								if (memcmp(nfn_i->saddr6, saddr.s6_addr32, 16) || memcmp(nfn_i->daddr6, daddr.s6_addr32, 16) ||
-								        nfn_i->source != source || nfn_i->dest != dest || NFN_PROTO_DEC(nfn_i->flags) != protonum) {
+								if (!natflow_fastnat_match6(nfn_i, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
 									hash += 1;
 									nfn_i = &natflow_fast_nat_table[hash];
 								}
 #endif
 								if (nfn_i->magic == path_magic && ulongmindiff(jiffies, nfn_i->jiffies) < NATFLOW_FF_TIMEOUT_LOW &&
-								        (memcmp(nfn_i->saddr6, saddr.s6_addr32, 16) == 0 && memcmp(nfn_i->daddr6, daddr.s6_addr32, 16) == 0 &&
-								         nfn_i->source == source && nfn_i->dest == dest && NFN_PROTO_DEC(nfn_i->flags) == protonum)) {
+								        (natflow_fastnat_match6(nfn_i, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum)))) {
 									nfn_i->jiffies = jiffies;
 									nfn_i->keepalive_jiffies = jiffies;
 									if (ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.dst.protonum == IPPROTO_TCP) {
@@ -4800,19 +4417,6 @@ fastnat_check6:
 										nfn = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
 										nfn_i = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
 										nfn = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
-									}
-									if (memcmp(nfn->saddr6, nfn->nat_saddr6, 16) == 0 && memcmp(nfn->daddr6, nfn->nat_daddr6, 16) == 0 &&
-									        nfn->source == nfn->nat_source && nfn->dest == nfn->nat_dest &&
-									        memcmp(nfn_i->saddr6, nfn_i->nat_saddr6, 16) == 0 && memcmp(nfn_i->daddr6, nfn_i->nat_daddr6, 16) == 0 &&
-									        nfn_i->source == nfn_i->nat_source && nfn_i->dest == nfn_i->nat_dest) {
-										nfn->l3_fast_fwd = 1;
-										nfn_i->l3_fast_fwd = 1;
-										if (memcmp(nfn->h_source, nfn_i->h_dest, ETH_ALEN) == 0 &&
-										        memcmp(nfn->h_dest, nfn_i->h_source, ETH_ALEN) == 0 &&
-										        nfn->flags == nfn_i->flags) {
-											nfn->l2_fast_fwd = 1;
-											nfn_i->l2_fast_fwd = 1;
-										}
 									}
 #if NATFLOW_HAVE_HW_OFFLOAD
 									if (hwnat && (re_learn == 2 || IPV6H->nexthdr == IPPROTO_UDP) && !(ct->status & (IPS_DST_NAT | IPS_SRC_NAT))) {
@@ -5043,9 +4647,9 @@ fastnat_check6:
 													             nfn_i->saddr6, ntohs(nfn_i->source),
 													             nfn_i->daddr6, ntohs(nfn_i->dest));
 													if (nf->rroute[NF_FF_DIR_REPLY].outdev == nfn->outdev) {
-														nfn_i->flags |= FASTNAT_EXT_HWNAT_FLAG;
+														WRITE_ONCE(nfn_i->hw_offloaded, 1);
 													} else {
-														nfn->flags |= FASTNAT_EXT_HWNAT_FLAG;
+														WRITE_ONCE(nfn->hw_offloaded, 1);
 													}
 												} else {
 													/* mark FF_FAIL so never try FF */
@@ -5163,9 +4767,9 @@ fastnat_check6:
 												             nfn_i->saddr6, ntohs(nfn_i->source),
 												             nfn_i->daddr6, ntohs(nfn_i->dest));
 												if (nf->rroute[NF_FF_DIR_ORIGINAL].outdev == nfn->outdev) {
-													nfn_i->flags |= FASTNAT_EXT_HWNAT_FLAG;
+													WRITE_ONCE(nfn_i->hw_offloaded, 1);
 												} else {
-													nfn->flags |= FASTNAT_EXT_HWNAT_FLAG;
+													WRITE_ONCE(nfn->hw_offloaded, 1);
 												}
 											} else {
 												/* mark FF_FAIL so never try FF */
@@ -5267,8 +4871,8 @@ fastnat_check6:
 													             (int)ntohs(nfn->pppoe_sid) : -1,
 													             nfn_i->saddr6, ntohs(nfn_i->source),
 													             nfn_i->daddr6, ntohs(nfn_i->dest));
-													nfn_i->flags |= FASTNAT_EXT_HWNAT_FLAG;
-													nfn->flags |= FASTNAT_EXT_HWNAT_FLAG;
+													WRITE_ONCE(nfn_i->hw_offloaded, 1);
+													WRITE_ONCE(nfn->hw_offloaded, 1);
 												} else {
 													/* mark FF_FAIL so never try FF */
 													simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
@@ -6597,6 +6201,13 @@ int natflow_path_init(void)
 {
 	int ret = 0;
 
+	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, keepalive_jiffies) != 64);
+	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, saddr6) != 128);
+	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, nat_daddr6) +
+	             sizeof(((struct natflow_fastnat_node_t *)0)->nat_daddr6) != 192);
+	BUILD_BUG_ON(sizeof(struct natflow_fastnat_node_t) !=
+	             ALIGN(192, SMP_CACHE_BYTES));
+
 	natflow_netdev_wq = alloc_workqueue("natflow_netdev_wq", WQ_UNBOUND, 0);
 	if (natflow_netdev_wq == NULL) {
 		return -ENOMEM;
@@ -6609,7 +6220,7 @@ int natflow_path_init(void)
 #endif
 
 #ifdef CONFIG_NETFILTER_INGRESS
-	natflow_fast_nat_table = kmalloc(sizeof(natflow_fastnat_node_t) * NATFLOW_FASTNAT_TABLE_SIZE, GFP_KERNEL);
+	natflow_fast_nat_table = kcalloc(NATFLOW_FASTNAT_TABLE_SIZE, sizeof(*natflow_fast_nat_table), GFP_KERNEL);
 	if (natflow_fast_nat_table == NULL) {
 		ret = -ENOMEM;
 		goto alloc_natflow_fast_nat_table_failed;
