@@ -208,6 +208,8 @@ consumer 数据面源文件同时把单函数栈帧限制为 512 字节；该限
 make NO_DEBUG=1 EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER"
 ```
 
+`tools/build-matrix.sh` 可验证八组编译配置，包含模拟禁用 `CONFIG_NETFILTER_INGRESS` 的调试构建。该脚本会清理构建目录。
+
 为非当前运行内核构建时，主 `Makefile` 使用 `KERNELRELEASE` 选择内核目录：
 
 ```sh

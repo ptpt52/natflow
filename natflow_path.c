@@ -108,6 +108,7 @@ static inline void vline_fwd_family_flags_set(struct net_device *dev, unsigned c
 		dev->flags |= IFF_VLINE_FAMILY_IPV6;
 }
 
+#ifdef CONFIG_NETFILTER_INGRESS
 static noinline int vline_fwd_family_ipv4_enabled(const struct net_device *dev)
 {
 	return !(dev->flags & IFF_VLINE_FAMILY_IPV6);
@@ -179,6 +180,7 @@ static noinline int vline_fwd_is_non_ndisc_icmpv6(struct sk_buff *skb)
 	ipv6h = ipv6_hdr(skb);
 	return ipv6h->nexthdr == IPPROTO_ICMPV6 && !vline_fwd_is_ndisc6(skb);
 }
+#endif
 
 static inline int vline_fwd_map_update(struct net_device *in_dev,
                                        struct net_device *out_dev,
