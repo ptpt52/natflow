@@ -1659,7 +1659,7 @@ int main(void)
 cat /dev/natflow_conntrackinfo_ctl
 ```
 
-该接口输出 conntrack 文本快照，包含 L3/L4 协议、源/目的地址端口、timeout、计数、状态标记等。它支持 partial read，适合用常规 `cat` 或脚本持续读取完整快照。
+该接口输出 conntrack 文本快照，包含 L3/L4 协议、源/目的地址端口、timeout、计数、状态标记等。它支持 partial read，适合用常规 `cat` 或脚本持续读取完整快照。读到 EOF 后，在同一文件描述符上再次读取会从表头开始。
 
 写入：
 

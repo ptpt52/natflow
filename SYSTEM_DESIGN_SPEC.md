@@ -507,7 +507,7 @@ simple QoS 是首个 userinfo hotplug consumer：
 
 - 每次扫描时间片约 100ms。
 - 每个打开实例最多缓存 256 个 4096 对齐 chunk，约 1MB。
-- 未完成扫描时 read 返回 `-EAGAIN`，调用方应继续读。
+- 缓存为空且扫描未完成时 read 返回 `-EAGAIN`，调用方应继续读。返回 EOF 时重置扫描游标，同一 fd 可以重复读完整快照。零长度读取不推进扫描。
 - `kickall` 是同步全表 cleanup；大 conntrack 表上的 write 延迟随表规模增长。
   遍历期间并发新建的连接可能不在本次清理快照内。
 - 输出行长大于用户 buffer 时会 partial copy 并保留剩余数据，这是该仓库中唯一实现 partial read 的长文本接口。

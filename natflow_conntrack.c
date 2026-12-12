@@ -225,6 +225,8 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 
 	if (!user)
 		return -EBADF;
+	if (!count)
+		return 0;
 
 	ret = mutex_lock_interruptible(&user->lock);
 	if (ret != 0)
@@ -528,7 +530,7 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 			}
 
 			/* limit memory usage: 256 x 4096 = 1Mbytes */
-			if ((time_after(jiffies, end_time) || user->count >= 256) && i < hashsz) {
+			if ((time_after(jiffies, end_time) || user->count >= 256) && i + 1 < hashsz) {
 				user->next_bucket = i + 1;
 				user->status = 0;
 				break;
@@ -561,6 +563,7 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 	} else if (user->status == 0) {
 		ret = -EAGAIN;
 	} else {
+		user->next_bucket = 0;
 		user->status = 0;
 		ret = 0;
 	}
