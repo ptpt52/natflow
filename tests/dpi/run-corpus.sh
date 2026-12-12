@@ -478,11 +478,10 @@ check_case_files()
 
 wait_ready()
 {
-	ready_file=$1
-	count=0
-	while [ ! -e "$ready_file" ]; do
-		count=$((count + 1))
-		[ "$count" -le 100 ] || return 1
+	ready_count=0
+	while [ ! -e "$1" ]; do
+		ready_count=$((ready_count + 1))
+		[ "$ready_count" -le 100 ] || return 1
 		sleep 0.02
 	done
 }
