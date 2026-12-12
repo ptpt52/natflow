@@ -1478,8 +1478,7 @@ static noinline int natflow_fastnat_publish(struct nf_conn *ct, const natflow_t 
 
 	nfn->outdev = route->outdev;
 	nfn->ifindex = (u16)peer->outdev->ifindex;
-	nfn->mss = route->mtu - (ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr)) -
-	           sizeof(struct tcphdr);
+	nfn->mtu = route->mtu;
 	nfn->pppoe_sid = 0;
 	if (route->l2_head_len == ETH_HLEN + PPPOE_SES_HLEN) {
 		const struct pppoe_hdr *ph = (const void *)(route->l2_head + ETH_HLEN);
@@ -1968,7 +1967,7 @@ struct natflow_fastnat_output {
 	u8 vlan_proto;
 	u16 vlan_tci;
 	__be16 pppoe_sid;
-	u16 mss;
+	u16 mtu;
 	u8 h_dest[ETH_ALEN];
 	u8 h_source[ETH_ALEN];
 };
@@ -1982,7 +1981,7 @@ static __always_inline void natflow_fastnat_read_output(const natflow_fastnat_no
 	output->vlan_proto = nfn->vlan_proto;
 	output->vlan_tci = nfn->vlan_tci;
 	output->pppoe_sid = READ_ONCE(nfn->pppoe_sid);
-	output->mss = READ_ONCE(nfn->mss);
+	output->mtu = READ_ONCE(nfn->mtu);
 	if (!(output->flags & FASTNAT_NO_ARP) &&
 	        (!(output->flags & FASTNAT_L2_FWD) || gso)) {
 		memcpy(output->h_dest, nfn->h_dest, ETH_ALEN);
@@ -1993,11 +1992,19 @@ static __always_inline void natflow_fastnat_read_output(const natflow_fastnat_no
 static __always_inline bool natflow_fastnat_clamp_gso(struct sk_buff *skb,
         const struct natflow_fastnat_output *output)
 {
-	if (!(output->flags & FASTNAT_BRIDGE_FWD) && skb_is_gso(skb) &&
-	        unlikely(skb_shinfo(skb)->gso_size > output->mss)) {
+	unsigned int headers, mss;
+
+	if ((output->flags & FASTNAT_BRIDGE_FWD) || !skb_is_gso(skb))
+		return true;
+	headers = (output->flags & FASTNAT_L3NUM_IPV6 ? sizeof(struct ipv6hdr) :
+	           sizeof(struct iphdr)) + sizeof(struct tcphdr);
+	if (unlikely(output->mtu <= headers))
+		return false;
+	mss = output->mtu - headers;
+	if (unlikely(skb_shinfo(skb)->gso_size > mss)) {
 		if (skb_cloned(skb) && pskb_expand_head(skb, 0, 0, GFP_ATOMIC))
 			return false;
-		skb_shinfo(skb)->gso_size = output->mss;
+		skb_shinfo(skb)->gso_size = mss;
 	}
 	return true;
 }
@@ -2286,6 +2293,9 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 	if (unlikely(!output.outdev))
 		return NF_ACCEPT;
 	route = !(output.flags & FASTNAT_BRIDGE_FWD);
+	/* Leave fragmentation and PMTU feedback to the IP stack, before NAT. */
+	if (route && unlikely(skb->len > output.mtu) && !skb_is_gso(skb))
+		return NF_ACCEPT;
 	rewrite_l3 = !(output.flags & FASTNAT_L3_FWD);
 #if NATFLOW_HAVE_HW_OFFLOAD
 	if (hw_offloaded)
@@ -6037,11 +6047,12 @@ static int natflow_netdev_event(struct notifier_block *this, unsigned long event
 {
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 
+	if (event == NETDEV_CHANGEMTU)
+		natflow_update_magic(0);
 #if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
 	if (event == NETDEV_GOING_DOWN || event == NETDEV_DOWN ||
 	        event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEADDR ||
-	        event == NETDEV_CHANGEMTU || event == NETDEV_UP ||
-	        event == NETDEV_CHANGE)
+	        event == NETDEV_UP || event == NETDEV_CHANGE)
 		natflow_update_magic(0);
 #endif
 	if (event == NETDEV_UP || event == NETDEV_CHANGE) {

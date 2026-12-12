@@ -724,7 +724,7 @@ fastnat 哈希表节点，cacheline 对齐，保存：
 - `vlan_present/proto/tci`。
 - `flags` 保存地址族、TCP/UDP、bridge 和出口封装标志。`FASTNAT_L2_FWD` 允许复用 L2 头，`FASTNAT_L3_FWD` 允许复用 IP 地址和端口。`hw_offloaded` 单独记录硬件接管状态。完整 L2 头和长度保存在会话的 `rroute[]` 中。
 - 原始 tuple、NAT 后 tuple、IPv6 地址。
-- `h_dest`、`h_source`、PPPoE SID、MSS 位于前 64 字节。源、目的 MAC 分别按 `ETH_ALEN` 读写。
+- `h_dest`、`h_source`、PPPoE SID、路径 MTU 位于前 64 字节。源、目的 MAC 分别按 `ETH_ALEN` 读写。
 - `flow_bytes/packets`、`speed_bytes/packets`、硬件 offload keepalive 信息。
 - `csum_diff_addr`、`csum_diff_all`：建表预计算的 IP 地址伪首部一补数校验和差值与含端口总差值。节点字段占 192 字节，由 `BUILD_BUG_ON` 约束 64/128/192 字节边界及对齐后的大小。keepalive 通过 conntrack 关联的 fakeuser 回写用户统计。
 
@@ -890,9 +890,11 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 5. 双向 route 都已经 `OK` 且 magic 匹配。
 6. 未触发 `delay_pkts`、PMTU、TTL、QoS、ifname group、用户认证等阻断条件。
 7. 建表或重学在扫描前用 `test_and_set_bit_lock()` 尝试取得本桶的建表位。同桶已有建表者时返回 `-EAGAIN`，调用方清除本方向的检查位，后续包可以重试。取得建表位后选择首个空槽、过期槽或同地址族且同 tuple 的槽，写入原始 tuple、NAT tuple 和预计算校验和差值。使用空槽、过期槽或路径版本改变时重置采样时间和计数。同版本的有效匹配槽重学时保留采样窗口。
-8. 保存出口设备、入口 ifindex、由 MTU 派生的 MSS、MAC、VLAN/PPPoE 和 bridge/noarp 标志。地址及端口保持时允许复用 L3 头。双向 MAC 可逆且封装一致时允许复用 L2 头。
+8. 保存出口设备、入口 ifindex、路径 MTU、MAC、VLAN/PPPoE 和 bridge/noarp 标志。地址及端口保持时允许复用 L3 头。双向 MAC 可逆且封装一致时允许复用 L2 头。
 9. 写入后检查连接存活、TCP 已建立状态和用户封禁状态。检查失败时按当前方向的 tuple 查找并使匹配槽过期，供后续重试。建表位在写入和策略复核完成后用 `clear_bit_unlock()` 释放，桶满返回 `-ENOSPC` 时也释放。
 10. 尝试硬件 offload；失败则设置 fail bit，约 8 秒后重试。
+
+路由快表在改写报文前将超过缓存路径 MTU 的非 GSO 包交回协议栈。桥接不做此限制，GSO 使用路径 MTU 派生 MSS。NETDEV_CHANGEMTU 在软件和硬件配置下均推进 path magic，触发路径重学。
 
 IPv4 PMTU 检查只在 IPv4 PRE_ROUTING 中读取 `IPCB(skb)->flags` 的
 `IPSKB_FRAG_PMTU`。NETDEV ingress 早于 `ip_rcv_core()`，其 `skb->cb`

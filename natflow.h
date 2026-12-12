@@ -258,7 +258,7 @@ struct natflow_fastnat_node_t {
 	unsigned char h_dest[ETH_ALEN];
 	unsigned char h_source[ETH_ALEN];
 	__be16 pppoe_sid;
-	u16 mss;
+	u16 mtu;
 	/* Note: exactly 64 bytes above this point */
 	union {
 		unsigned long keepalive_jiffies;
