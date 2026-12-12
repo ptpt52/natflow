@@ -11,14 +11,28 @@ path = (root / "natflow_path.c").read_text()
 user = (root / "natflow_user.h").read_text()
 prod = user[user.index("struct natflow_speed {"):user.index("typedef struct fakeuser_data_t")]
 prod += path[path.index("static void natflow_speed_merge("):path.index("static int natflow_fastnat_user_policy")]
+prod += r"""
+static struct natflow_speed sampled;
+static natflow_fastnat_node_t natflow_fast_nat_table[1];
+static unsigned long settled_bytes, settled_packets;
+static void natflow_offload_keepalive(unsigned int hash, unsigned long bytes, unsigned long packets,
+                                     unsigned int *bins, unsigned int *pkts, int hw, unsigned long now)
+{
+    assert(hash == 0);
+    settled_bytes += bytes;
+    settled_packets += packets;
+    natflow_speed_merge(&sampled, now, bytes, packets, bins, pkts, hw);
+}
+"""
 prod += path[path.index("static __always_inline void natflow_fastnat_account"):
-             path.index("static noinline void natflow_fastnat_sample(")]
+             path.index("static __always_inline void natflow_fastnat_output_vlan(")]
 
 fixture = r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 typedef uint64_t u64, atomic64_t;
 typedef uint32_t u32, atomic_t;
 typedef unsigned long atomic_long_t;
@@ -39,6 +53,8 @@ typedef unsigned long atomic_long_t;
 #define ulongmindiff(a,b) (time_before(a,b) ? (b)-(a) : (a)-(b))
 #define cmpxchg atomic_long_cmpxchg
 #define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define noinline
 #define NATFLOW_FF_SAMPLE_TIME 2
 #define NATFLOW_FF_JIFFIES_REFRESH (HZ/4)
 typedef struct {
@@ -47,6 +63,31 @@ typedef struct {
 } natflow_fastnat_node_t;
 """
 cases = r"""
+static void check_idle(void)
+{
+    struct natflow_speed idle = {};
+    natflow_fastnat_node_t *slot = natflow_fast_nat_table;
+    unsigned int bytes, pkts, learn = 0;
+
+    natflow_speed_add(&idle, 4 * HZ, 400, 4);
+    natflow_speed_add(&idle, 10 * HZ, 700, 7);
+    natflow_speed_read(&idle, 16 * HZ - 1, &bytes, &pkts);
+    assert(bytes == 350 && pkts == 4);
+    natflow_speed_read(&idle, 16 * HZ, &bytes, &pkts);
+    assert(!bytes && !pkts);
+
+    /* Late settlement must not replay the rate from eight seconds ago. */
+    slot->sample_jiffies = 4 * HZ;
+    natflow_fastnat_account(slot, 4 * HZ, 0, 400);
+    natflow_fastnat_sample(slot, 12 * HZ, &learn);
+    assert(settled_bytes == 400 && settled_packets == 1);
+    natflow_fastnat_account(slot, 12 * HZ, slot->jiffies, 700);
+    natflow_fastnat_sample(slot, 16 * HZ, &learn);
+    natflow_speed_read(&sampled, 16 * HZ, &bytes, &pkts);
+    assert(bytes == 350 && pkts == 1);
+    assert(settled_bytes == 1100 && settled_packets == 2);
+}
+
 static void check(unsigned long start, u64 total, unsigned int expected)
 {
     struct natflow_speed speed = {};
@@ -80,6 +121,7 @@ int main(void)
 {
     unsigned long t = sizeof(long) > 4 ? (unsigned long)UINT32_MAX + 1UL : 100 * HZ;
     struct natflow_speed hw = {};
+    check_idle();
     check(t - HZ, 2500000000ULL, 1250000000U);
     check(t + HZ, 6250000000ULL, 3125000000U);
     check(t + 2 * HZ, 12500000000ULL, UINT32_MAX);
@@ -101,4 +143,4 @@ with tempfile.TemporaryDirectory() as tmp:
                         f"-DHZ={hz}", "-x", "c", "-", "-o", exe],
                        input=fixture + prod + cases, text=True, check=True)
         subprocess.run([exe], check=True)
-        print(f"PASS HZ={hz} speed bins, fastnat rollover, 10/25/50 Gbit/s and hardware totals")
+        print(f"PASS HZ={hz} idle bins, delayed samples, fastnat rollover, 10/25/50 Gbit/s and hardware totals")

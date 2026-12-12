@@ -611,7 +611,7 @@ struct natflow_userinfo_event_hdr {
 - `family` 是 `AF_INET` 或 `AF_INET6`；IPv4 地址放在 `ip[0..3]`，IPv6 地址使用完整 16 字节。
 - `idle_time` 是该 fakeuser 内部活动时间戳至今经过的秒数。
 - `ifname` 是以 NUL 结尾的用户侧三层入口设备名，更新规则与文本接口一致。
-- 计数字段与 `/dev/natflow_userinfo_ctl` 文本输出一致；速度字段来自 4 个 2 秒窗口，超过 8 秒无更新时为 0。字节速率按 64 位累计值计算，超过 32 位输出上限时显示 4294967295 B/s，累计字节数不受该上限影响。
+- 计数字段与 `/dev/natflow_userinfo_ctl` 文本输出一致；速度字段以 2 秒为一个窗口。为等待快表回写，读数取当前窗口之前的第二个窗口，该窗口没有流量时为 0。字节速率按 64 位累计值计算，超过 32 位输出上限时显示 4294967295 B/s，累计字节数不受该上限影响。
 
 ### OpenWrt userinfo hotplug 分发
 
@@ -660,7 +660,7 @@ struct natflow_userinfo_event_hdr {
 
 累计计数来自 64 位内核字段，可能超过 Lua number 的精确整数范围。只需转发、
 记录或比较大整数的 consumer 应保留原始十进制字符串，不要无条件调用
-`tonumber()`。速度字段来自内核的 2 秒采样窗口；超过 8 秒没有更新时为 `0`。
+`tonumber()`。速度字段使用与文本输出相同的 2 秒采样窗口。
 
 `/sbin/hotplug-call userinfo` 还会按 OpenWrt 热插拔框架设置以下通用环境：
 

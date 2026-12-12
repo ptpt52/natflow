@@ -73,6 +73,12 @@ static inline void natflow_speed_add(struct natflow_speed *speed, unsigned long 
 	atomic_add(packets, &speed->packets[bin]);
 }
 
+/* Allow one complete interval for deferred fastnat accounting. */
+static inline unsigned long natflow_speed_window_start(unsigned long now)
+{
+	return now - now % (2 * HZ) - 4 * HZ;
+}
+
 static inline void natflow_speed_read(const struct natflow_speed *speed,
                                       unsigned long now, unsigned int *bytes, unsigned int *packets)
 {
@@ -80,7 +86,9 @@ static inline void natflow_speed_read(const struct natflow_speed *speed,
 	unsigned int bin = (natflow_speed_bin(now) + 2) & 3;
 	u64 total;
 
-	if (ulongmindiff(now, last) > 8 * HZ) {
+	/* Without a writer, the same bin still holds the previous rotation. */
+	if (ulongmindiff(now, last) > 8 * HZ ||
+	        time_before(last, natflow_speed_window_start(now))) {
 		*bytes = *packets = 0;
 		return;
 	}

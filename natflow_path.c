@@ -1988,19 +1988,25 @@ static noinline void natflow_fastnat_sample(natflow_fastnat_node_t *nfn,
 {
 	unsigned long bytes, packets;
 	unsigned int speed_bytes[4], speed_packets[4];
+	unsigned long end = READ_ONCE(nfn->sample_jiffies) + NATFLOW_FF_SAMPLE_TIME * HZ;
+	bool recent = time_before(natflow_speed_window_start(now), end);
 
 	WRITE_ONCE(nfn->sample_jiffies, now);
 	bytes = nfn->flow_bytes;
 	packets = nfn->flow_packets;
 	nfn->flow_bytes = 0;
 	nfn->flow_packets = 0;
-	/* Clear this interval even if the lookup finds no associated user. */
-	memcpy(speed_bytes, nfn->speed_bytes, sizeof(speed_bytes));
-	memcpy(speed_packets, nfn->speed_packets, sizeof(speed_packets));
+	/* Always drain the counters, even if no user is found. After a long
+	 * idle period, keep the totals without replaying the old rate.
+	 */
+	if (recent) {
+		memcpy(speed_bytes, nfn->speed_bytes, sizeof(speed_bytes));
+		memcpy(speed_packets, nfn->speed_packets, sizeof(speed_packets));
+	}
 	memset(nfn->speed_bytes, 0, sizeof(nfn->speed_bytes));
 	memset(nfn->speed_packets, 0, sizeof(nfn->speed_packets));
 	natflow_offload_keepalive(nfn - natflow_fast_nat_table, bytes, packets,
-	                          speed_bytes, speed_packets, 0, now);
+	                          recent ? speed_bytes : NULL, recent ? speed_packets : NULL, 0, now);
 #if NATFLOW_HAVE_HW_OFFLOAD
 	if (bytes >= NATFLOW_FF_SAMPLE_TIME * 4*1024*1024/8) {
 		if (hwnat && !READ_ONCE(nfn->hw_offloaded))
