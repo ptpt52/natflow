@@ -17,7 +17,11 @@ helpers += user[user.index("static inline bool natflow_user_sync_token_ctrl"):
 helpers += source[source.index("static int natflow_fastnat_user_policy"):
                   source.index("static int natflow_offload_keepalive_ex")]
 
+helpers += source[source.index("static inline void natflow_fastnat_defer"):
+                  source.index("static noinline int natflow_fastnat_publish")]
+
 fixture = r"""
+#include <errno.h>
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -45,12 +49,19 @@ union addr { u32 ip, ip6[4]; struct in6_addr in6; };
 struct endpoint { union addr u3; struct { u16 all; } u; u8 l3num, protonum; };
 struct nf_conntrack_tuple { struct endpoint src, dst; };
 struct nf_conn { struct { struct nf_conntrack_tuple tuple; } tuplehash[2]; unsigned long status; };
-typedef struct { unsigned int status; u16 qos_id; } natflow_t;
+typedef struct { unsigned int status; u16 qos_id, ff_fail_second; } natflow_t;
 typedef struct { unsigned long status; int auth_status; } natflow_fakeuser_t;
 #define NF_FF_TOKEN_CTRL_BIT 5
 #define NF_FF_TOKEN_CTRL (1U << NF_FF_TOKEN_CTRL_BIT)
 #define NF_FF_ORIGINAL_CHECK_BIT 12
 #define NF_FF_REPLY_CHECK_BIT 13
+#define NF_FF_ORIGINAL_CHECK (1U << NF_FF_ORIGINAL_CHECK_BIT)
+#define NF_FF_REPLY_CHECK (1U << NF_FF_REPLY_CHECK_BIT)
+#define NF_FF_DIR_ORIGINAL 0
+#define NF_FF_FAIL_BIT 14
+#define NF_FF_FAIL (1U << NF_FF_FAIL_BIT)
+#define HZ 100
+#define unlikely(x) (x)
 #define IPS_NATFLOW_USER_TOKEN_CTRL_BIT 17
 #define simple_clear_bit(n, p) (*(p) &= ~(1U << (n)))
 #define test_bit(n, p) (!!(*(p) & (1UL << (n))))
@@ -140,8 +151,33 @@ static void run(int family, int protocol, u16 magic)
     assert(!natflow_user_sync_token_ctrl(&nf, &user));
     assert(nf.status == 0);
 }
+static void retry(void)
+{
+    const unsigned int both = NF_FF_ORIGINAL_CHECK | NF_FF_REPLY_CHECK;
+    natflow_t nf = {.status = both};
+
+    natflow_fastnat_slot_failed(&nf, 1, -EAGAIN);
+    assert(natflow_fastnat_may_publish(&nf) && nf.status == NF_FF_ORIGINAL_CHECK);
+    nf.status = both;
+    jiffies = 65534UL * HZ;
+    natflow_fastnat_slot_failed(&nf, 0, -ENOSPC);
+    jiffies += 7 * HZ;
+    assert(!natflow_fastnat_may_publish(&nf));
+    jiffies += HZ;
+    assert(natflow_fastnat_may_publish(&nf) && nf.status == NF_FF_REPLY_CHECK);
+    nf.status = both;
+    natflow_fastnat_slot_failed(&nf, 0, -ENOSPC);
+    natflow_fastnat_slot_failed(&nf, 1, -ENOSPC);
+    jiffies += 15 * HZ;
+    assert(natflow_fastnat_may_publish(&nf) && !nf.status);
+    nf.status = both;
+    natflow_fastnat_defer(&nf);
+    jiffies += 8 * HZ;
+    assert(natflow_fastnat_may_publish(&nf) && nf.status == NF_FF_REPLY_CHECK);
+}
 int main(void)
 {
+    retry();
     run(AF_INET, IPPROTO_TCP, 42); run(AF_INET6, IPPROTO_TCP, 0);
     run(AF_INET, IPPROTO_UDP, 0); run(AF_INET6, IPPROTO_UDP, 42);
     return 0;
@@ -155,4 +191,4 @@ with tempfile.TemporaryDirectory() as directory:
                         f"-DNATFLOW_FASTNAT_TABLE_WAYS={ways}", "-x", "c", "-", "-o", test],
                        input=fixture + helpers + cases, text=True, check=True)
         subprocess.run([test], check=True)
-        print(f"PASS {ways}-way IPv4/IPv6 TCP/UDP retirement, collision and slot reuse")
+        print(f"PASS {ways}-way IPv4/IPv6 TCP/UDP retirement, collision, token policy, retry and slot reuse")

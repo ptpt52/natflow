@@ -684,7 +684,7 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 - `NF_FF_ORIGINAL` / `NF_FF_REPLY`：方向标记。
 - `NF_FF_ORIGINAL_OK` / `NF_FF_REPLY_OK`：对应方向路由学习完成。
 - `NF_FF_ORIGINAL_CHECK` / `NF_FF_REPLY_CHECK`：对应方向已经检查过。
-- `NF_FF_FAIL`：fastnat/offload 失败，配合 `NF_FF_RETRY` 约 8 秒周期重试；源码没有单独的 `ORIGINAL_FAIL/REPLY_FAIL` 常量。
+- `NF_FF_FAIL`：fastnat/offload 失败，使用 `ff_fail_second` 记录失败秒数的低 16 位。按无符号差值退避约 8 秒，到期后的首个可用包重试。桶满仅清除失败方向的 CHECK，硬件失败时若双向 CHECK 仍在，则重新检查一个方向以触发下发。旧 `NF_FF_RETRY` 位保留。
 - `NF_FF_BRIDGE` / `NF_FF_ROUTE`：桥转发/路由转发判断。
 - `NF_FF_QOS_TESTED` / `NF_FF_TOKEN_CTRL`：QoS 已测试/需要 token 控制。
 - 用户限速与连接的 QoS 规则独立要求 token 控制。发布时复核限速标记，保活完成计数回写后撤销受限连接的双向快表。连接辅助转发和 POST_ROUTING 按当前用户标记及 qos_id 同步控制位，两项都解除时清除双向 CHECK 以允许重新建表。
@@ -817,7 +817,7 @@ fakeuser 不是普通用户态对象，而是特殊 conntrack：
 - `ct->ext->len` 超过 `NATCAP_MAX_OFF = 512` 不支持。
 - `natflow_session_get()` 会校验 status bit、ext、magic、ext_magic 和 offset；任何不匹配均视为无 natflow 会话。
 - `static_fixed_ext_off` 会在 `natflow_probe_ct_ext()` 中通过构造临时 conntrack 并添加所有扩展来探测；探测失败时使用默认 `256 / NATCAP_FACTOR`。
-- 编译期通过 `BUILD_BUG_ON()` 验证 L7/DPI busy/done bit、`NF_FF_BUSY_USE`，并确认 `app_id` 后的 DPI 尾部布局为 4 字节 byte counters、2 字节 packet counters、2 字节显式对齐 padding 和 4 字节自然对齐的 `dpi_automaton`。automaton 使用低 16 位编码，高 16 位保留为零。DPI 尾部共 12 字节。conntrack ext 分配长度按目标 ABI 的 `sizeof(natflow_t)` 和对齐计算，包含 `ppp[2]`。`natflow_ct_ext_layout_validate()` 在运行期校验探测得到的 `nat_key_t` 偏移和 `natflow_off`。
+- 编译期通过 `BUILD_BUG_ON()` 验证 L7/DPI busy/done bit、`NF_FF_BUSY_USE`，并确认 `app_id` 后的 DPI 尾部布局为 4 字节 byte counters、2 字节 packet counters、2 字节快表失败时间 `ff_fail_second` 和 4 字节自然对齐的 `dpi_automaton`。automaton 使用低 16 位编码，高 16 位保留为零。DPI 尾部共 12 字节。conntrack ext 分配长度按目标 ABI 的 `sizeof(natflow_t)` 和对齐计算，包含 `ppp[2]`。`natflow_ct_ext_layout_validate()` 在运行期校验探测得到的 `nat_key_t` 偏移和 `natflow_off`。
 
 AI 重建实现时必须显式处理 conntrack ext 内存布局，不能把 `natflow_t` 放进独立哈希表后声称兼容。
 

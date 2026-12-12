@@ -76,6 +76,7 @@ typedef struct natflow_route_t {
 #define NF_FF_ROUTE_BIT 16
 #define NF_FF_ROUTE (1 << NF_FF_ROUTE_BIT)
 
+/* Retired periodic retry flag. Keep the bit reserved. */
 #define NF_FF_RETRY_BIT 17
 #define NF_FF_RETRY (1 << NF_FF_RETRY_BIT)
 
@@ -116,7 +117,7 @@ typedef struct natflow_t {
 	unsigned int app_id;
 	unsigned short dpi_byte_count[NF_FF_DIR_MAX];
 	unsigned char dpi_packet_count[NF_FF_DIR_MAX];
-	unsigned char layout_pad[2];
+	unsigned short ff_fail_second;
 	unsigned int dpi_automaton;
 } natflow_t;
 

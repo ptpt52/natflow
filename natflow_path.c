@@ -1423,6 +1423,38 @@ static int natflow_offload_keepalive(unsigned int hash, unsigned long bytes, uns
 
 #include "natflow_async.h"
 
+static inline void natflow_fastnat_defer(natflow_t *nf)
+{
+	WRITE_ONCE(nf->ff_fail_second, (u16)(jiffies / HZ));
+	simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+}
+
+static inline void natflow_fastnat_slot_failed(natflow_t *nf, int dir, int err)
+{
+	if (err == -ENOSPC)
+		natflow_fastnat_defer(nf);
+	simple_clear_bit(dir == NF_FF_DIR_ORIGINAL ? NF_FF_ORIGINAL_CHECK_BIT :
+	                 NF_FF_REPLY_CHECK_BIT, &nf->status);
+}
+
+static inline bool natflow_fastnat_may_publish(natflow_t *nf)
+{
+	if (nf->status & NF_FF_TOKEN_CTRL)
+		return false;
+	if (unlikely(nf->status & NF_FF_FAIL)) {
+		/* Sparse flows can miss a fixed retry window indefinitely. */
+		if ((u16)(jiffies / HZ - READ_ONCE(nf->ff_fail_second)) < 8)
+			return false;
+		/* Hardware failure left both software slots populated. Recheck
+		 * one direction to reach offload setup without rebuilding both.
+		 */
+		if ((nf->status & NF_FF_ORIGINAL_CHECK) && (nf->status & NF_FF_REPLY_CHECK))
+			simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
+		simple_clear_bit(NF_FF_FAIL_BIT, &nf->status);
+	}
+	return true;
+}
+
 static noinline int natflow_fastnat_publish(struct nf_conn *ct, const natflow_t *nf,
         int dir, u16 path_magic, u32 *hash)
 {
@@ -2991,7 +3023,7 @@ slow_fastpath:
 	}
 
 #ifdef CONFIG_NETFILTER_INGRESS
-	if (!(nf->status & NF_FF_FAIL) && !(nf->status & NF_FF_TOKEN_CTRL)) {
+	if (natflow_fastnat_may_publish(nf)) {
 		for (d = 0; d < NF_FF_DIR_MAX; d++) {
 			if (d == NF_FF_DIR_ORIGINAL) {
 				if (!(nf->status & NF_FF_ORIGINAL_CHECK) && !simple_test_and_set_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status)) {
@@ -3006,31 +3038,10 @@ fastnat_check:
 						natflow_fastnat_node_t *nfn;
 						int slot_ret = natflow_fastnat_publish(ct, nf, d, path_magic, &hash);
 
-						if (unlikely(slot_ret == -EAGAIN)) {
-							simple_clear_bit(d == NF_FF_DIR_ORIGINAL ?
-							                 NF_FF_ORIGINAL_CHECK_BIT : NF_FF_REPLY_CHECK_BIT, &nf->status);
-							break;
-						}
-						nfn = &natflow_fast_nat_table[hash];
-						if (!slot_ret) {
-
-							switch (iph->protocol) {
-							case IPPROTO_TCP:
-								NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT ": dir=%d use hash=%d outdev=%s(vlan:%d pppoe=%d) l2_len=%d\n",
-								             DEBUG_TCP_ARG(iph, l4), d, hash, nfn->outdev->name,
-								             nfn->vlan_present ? (int)nfn->vlan_tci : -1,
-								             (nfn->flags & FASTNAT_PPPOE_FLAG) ? (int)ntohs(nfn->pppoe_sid) : -1, nf->rroute[d].l2_head_len);
+						if (unlikely(slot_ret)) {
+							natflow_fastnat_slot_failed(nf, d, slot_ret);
+							if (slot_ret == -EAGAIN)
 								break;
-							case IPPROTO_UDP:
-								NATFLOW_INFO("(PCO)" DEBUG_UDP_FMT ": dir=%d use hash=%d outdev=%s(vlan:%d pppoe=%d) l2_len=%d\n",
-								             DEBUG_UDP_ARG(iph, l4), d, hash, nfn->outdev->name,
-								             nfn->vlan_present ? (int)nfn->vlan_tci : -1,
-								             (nfn->flags & FASTNAT_PPPOE_FLAG) ? (int)ntohs(nfn->pppoe_sid) : -1, nf->rroute[d].l2_head_len);
-								break;
-							}
-						} else {
-							/* mark FF_FAIL so never try FF */
-							simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
 							switch (iph->protocol) {
 							case IPPROTO_TCP:
 								NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT ": dir=%d skip hash=%d\n", DEBUG_TCP_ARG(iph, l4), d, hash);
@@ -3039,6 +3050,22 @@ fastnat_check:
 								NATFLOW_INFO("(PCO)" DEBUG_UDP_FMT ": dir=%d skip hash=%d\n", DEBUG_UDP_ARG(iph, l4), d, hash);
 								break;
 							}
+							break;
+						}
+						nfn = &natflow_fast_nat_table[hash];
+						switch (iph->protocol) {
+						case IPPROTO_TCP:
+							NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT ": dir=%d use hash=%d outdev=%s(vlan:%d pppoe=%d) l2_len=%d\n",
+							             DEBUG_TCP_ARG(iph, l4), d, hash, nfn->outdev->name,
+							             nfn->vlan_present ? (int)nfn->vlan_tci : -1,
+							             (nfn->flags & FASTNAT_PPPOE_FLAG) ? (int)ntohs(nfn->pppoe_sid) : -1, nf->rroute[d].l2_head_len);
+							break;
+						case IPPROTO_UDP:
+							NATFLOW_INFO("(PCO)" DEBUG_UDP_FMT ": dir=%d use hash=%d outdev=%s(vlan:%d pppoe=%d) l2_len=%d\n",
+							             DEBUG_UDP_ARG(iph, l4), d, hash, nfn->outdev->name,
+							             nfn->vlan_present ? (int)nfn->vlan_tci : -1,
+							             (nfn->flags & FASTNAT_PPPOE_FLAG) ? (int)ntohs(nfn->pppoe_sid) : -1, nf->rroute[d].l2_head_len);
+							break;
 						}
 
 						if ((nf->status & NF_FF_ORIGINAL_CHECK) && (nf->status & NF_FF_REPLY_CHECK)) {
@@ -3194,8 +3221,7 @@ fastnat_check:
 													             &nfn_i->saddr, ntohs(nfn_i->source),
 													             &nfn_i->daddr, ntohs(nfn_i->dest));
 												} else {
-													/* mark FF_FAIL so never try FF */
-													simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+													natflow_fastnat_defer(nf);
 													switch (iph->protocol) {
 													case IPPROTO_TCP:
 														NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT
@@ -3315,8 +3341,7 @@ fastnat_check:
 														WRITE_ONCE(nfn->hw_offloaded, 1);
 													}
 												} else {
-													/* mark FF_FAIL so never try FF */
-													simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+													natflow_fastnat_defer(nf);
 													switch (iph->protocol) {
 													case IPPROTO_TCP:
 														NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT
@@ -3435,8 +3460,7 @@ fastnat_check:
 													WRITE_ONCE(nfn->hw_offloaded, 1);
 												}
 											} else {
-												/* mark FF_FAIL so never try FF */
-												simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+												natflow_fastnat_defer(nf);
 												switch (iph->protocol) {
 												case IPPROTO_TCP:
 													NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT
@@ -3537,8 +3561,7 @@ fastnat_check:
 													WRITE_ONCE(nfn_i->hw_offloaded, 1);
 													WRITE_ONCE(nfn->hw_offloaded, 1);
 												} else {
-													/* mark FF_FAIL so never try FF */
-													simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+													natflow_fastnat_defer(nf);
 													switch (iph->protocol) {
 													case IPPROTO_TCP:
 														NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT
@@ -3577,17 +3600,6 @@ fastnat_check:
 			}
 		} /* for (d = 0; d < NF_FF_DIR_MAX; d++) */
 		natflow_async_try(ct, nf);
-	} else {
-		/* NF_FF_FAIL: loop try FF every 8 seconds */
-		if (!(nf->status & NF_FF_RETRY)) {
-			if ( ((jiffies + (ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3.ip^ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.dst.u3.ip)) / HZ) % 8 == 0 ) {
-				simple_clear_bit(NF_FF_FAIL_BIT, &nf->status);
-				simple_set_bit(NF_FF_RETRY_BIT, &nf->status);
-			}
-		} else {
-			if ( ((jiffies + (ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3.ip^ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.dst.u3.ip)) / HZ) % 8 == 3 )
-				simple_clear_bit(NF_FF_RETRY_BIT, &nf->status);
-		}
 	}
 #endif
 
@@ -4384,7 +4396,7 @@ slow_fastpath6:
 	}
 
 #ifdef CONFIG_NETFILTER_INGRESS
-	if (!(nf->status & NF_FF_FAIL) && !(nf->status & NF_FF_TOKEN_CTRL)) {
+	if (natflow_fastnat_may_publish(nf)) {
 		for (d = 0; d < NF_FF_DIR_MAX; d++) {
 			if (d == NF_FF_DIR_ORIGINAL) {
 				if (!(nf->status & NF_FF_ORIGINAL_CHECK) && !simple_test_and_set_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status)) {
@@ -4399,31 +4411,10 @@ fastnat_check6:
 						natflow_fastnat_node_t *nfn;
 						int slot_ret = natflow_fastnat_publish(ct, nf, d, path_magic, &hash);
 
-						if (unlikely(slot_ret == -EAGAIN)) {
-							simple_clear_bit(d == NF_FF_DIR_ORIGINAL ?
-							                 NF_FF_ORIGINAL_CHECK_BIT : NF_FF_REPLY_CHECK_BIT, &nf->status);
-							break;
-						}
-						nfn = &natflow_fast_nat_table[hash];
-						if (!slot_ret) {
-
-							switch (IPV6H->nexthdr) {
-							case IPPROTO_TCP:
-								NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT6 ": dir=%d use hash=%d outdev=%s(vlan:%d pppoe=%d)\n",
-								             DEBUG_TCP_ARG6(iph, l4), d, hash, nfn->outdev->name,
-								             nfn->vlan_present ? (int)nfn->vlan_tci : -1,
-								             (nfn->flags & FASTNAT_PPPOE_FLAG) ? (int)ntohs(nfn->pppoe_sid) : -1);
+						if (unlikely(slot_ret)) {
+							natflow_fastnat_slot_failed(nf, d, slot_ret);
+							if (slot_ret == -EAGAIN)
 								break;
-							case IPPROTO_UDP:
-								NATFLOW_INFO("(PCO)" DEBUG_UDP_FMT6 ": dir=%d use hash=%d outdev=%s(vlan:%d pppoe=%d)\n",
-								             DEBUG_UDP_ARG6(iph, l4), d, hash, nfn->outdev->name,
-								             nfn->vlan_present ? (int)nfn->vlan_tci : -1,
-								             (nfn->flags & FASTNAT_PPPOE_FLAG) ? (int)ntohs(nfn->pppoe_sid) : -1);
-								break;
-							}
-						} else {
-							/* mark FF_FAIL so never try FF */
-							simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
 							switch (IPV6H->nexthdr) {
 							case IPPROTO_TCP:
 								NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT6 ": dir=%d skip hash=%d\n", DEBUG_TCP_ARG6(iph, l4), d, hash);
@@ -4432,6 +4423,22 @@ fastnat_check6:
 								NATFLOW_INFO("(PCO)" DEBUG_UDP_FMT6 ": dir=%d skip hash=%d\n", DEBUG_UDP_ARG6(iph, l4), d, hash);
 								break;
 							}
+							break;
+						}
+						nfn = &natflow_fast_nat_table[hash];
+						switch (IPV6H->nexthdr) {
+						case IPPROTO_TCP:
+							NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT6 ": dir=%d use hash=%d outdev=%s(vlan:%d pppoe=%d)\n",
+							             DEBUG_TCP_ARG6(iph, l4), d, hash, nfn->outdev->name,
+							             nfn->vlan_present ? (int)nfn->vlan_tci : -1,
+							             (nfn->flags & FASTNAT_PPPOE_FLAG) ? (int)ntohs(nfn->pppoe_sid) : -1);
+							break;
+						case IPPROTO_UDP:
+							NATFLOW_INFO("(PCO)" DEBUG_UDP_FMT6 ": dir=%d use hash=%d outdev=%s(vlan:%d pppoe=%d)\n",
+							             DEBUG_UDP_ARG6(iph, l4), d, hash, nfn->outdev->name,
+							             nfn->vlan_present ? (int)nfn->vlan_tci : -1,
+							             (nfn->flags & FASTNAT_PPPOE_FLAG) ? (int)ntohs(nfn->pppoe_sid) : -1);
+							break;
 						}
 
 						if ((nf->status & NF_FF_ORIGINAL_CHECK) && (nf->status & NF_FF_REPLY_CHECK)) {
@@ -4586,8 +4593,7 @@ fastnat_check6:
 													             nfn_i->saddr6, ntohs(nfn_i->source),
 													             nfn_i->daddr6, ntohs(nfn_i->dest));
 												} else {
-													/* mark FF_FAIL so never try FF */
-													simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+													natflow_fastnat_defer(nf);
 													switch (IPV6H->nexthdr) {
 													case IPPROTO_TCP:
 														NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT6
@@ -4707,8 +4713,7 @@ fastnat_check6:
 														WRITE_ONCE(nfn->hw_offloaded, 1);
 													}
 												} else {
-													/* mark FF_FAIL so never try FF */
-													simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+													natflow_fastnat_defer(nf);
 													switch (IPV6H->nexthdr) {
 													case IPPROTO_TCP:
 														NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT6
@@ -4827,8 +4832,7 @@ fastnat_check6:
 													WRITE_ONCE(nfn->hw_offloaded, 1);
 												}
 											} else {
-												/* mark FF_FAIL so never try FF */
-												simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+												natflow_fastnat_defer(nf);
 												switch (IPV6H->nexthdr) {
 												case IPPROTO_TCP:
 													NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT6
@@ -4929,8 +4933,7 @@ fastnat_check6:
 													WRITE_ONCE(nfn_i->hw_offloaded, 1);
 													WRITE_ONCE(nfn->hw_offloaded, 1);
 												} else {
-													/* mark FF_FAIL so never try FF */
-													simple_set_bit(NF_FF_FAIL_BIT, &nf->status);
+													natflow_fastnat_defer(nf);
 													switch (IPV6H->nexthdr) {
 													case IPPROTO_TCP:
 														NATFLOW_INFO("(PCO)" DEBUG_TCP_FMT6
@@ -4968,17 +4971,6 @@ fastnat_check6:
 				}
 			}
 		} /* for (d = 0; d < NF_FF_DIR_MAX; d++) */
-	} else {
-		/* NF_FF_FAIL: loop try FF every 8 seconds */
-		if (!(nf->status & NF_FF_RETRY)) {
-			if ( ((jiffies + (((unsigned long)ct)^NATCAP_MAGIC)) / HZ) % 8 == 0 ) {
-				simple_clear_bit(NF_FF_FAIL_BIT, &nf->status);
-				simple_set_bit(NF_FF_RETRY_BIT, &nf->status);
-			}
-		} else {
-			if ( ((jiffies + (((unsigned long)ct)^NATCAP_MAGIC)) / HZ) % 8 == 3 )
-				simple_clear_bit(NF_FF_RETRY_BIT, &nf->status);
-		}
 	}
 #endif
 
