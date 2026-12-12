@@ -41,6 +41,8 @@ extern int natflow_disabled_get(void);
 
 #define NATFLOW_PATH_MAGIC_MASK 0xffff
 extern void natflow_update_magic(int init);
+extern int natflow_path_kickall_begin(void);
+extern void natflow_path_kickall_end(void);
 
 static __always_inline __wsum natflow_csum_diff4(__be32 from, __be32 to, __wsum seed)
 {

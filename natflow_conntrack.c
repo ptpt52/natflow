@@ -40,6 +40,7 @@
 #include "natflow_control.h"
 #include "natflow_common.h"
 #include "natflow_conntrack.h"
+#include "natflow_path.h"
 
 static const int number_of_devices = 1;
 
@@ -98,7 +99,15 @@ static int conntrackinfo_apply_line(struct file *file, char *data)
 		if (!ns_capable(init_net.user_ns, CAP_NET_ADMIN))
 			return -EPERM;
 
+#ifdef CONFIG_NATFLOW_PATH
+		err = natflow_path_kickall_begin();
+		if (err)
+			return err;
+#endif
 		conntrackinfo_iterate_cleanup_net(&init_net, conntrackinfo_kickall_match, NULL);
+#ifdef CONFIG_NATFLOW_PATH
+		natflow_path_kickall_end();
+#endif
 		goto done;
 	}
 

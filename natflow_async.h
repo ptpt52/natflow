@@ -117,7 +117,7 @@ static bool natflow_async_allowed(struct nf_conn *ct, natflow_t *nf)
 {
 	u32 magic = atomic_read_acquire(&natflow_path_magic);
 
-	if (READ_ONCE(disabled) || !READ_ONCE(hwnat) || !nf ||
+	if (READ_ONCE(natflow_async_flushing) || READ_ONCE(disabled) || !READ_ONCE(hwnat) || !nf ||
 	        test_bit(IPS_DYING_BIT, &ct->status) ||
 	        (ct->status & IPS_NATFLOW_FF_STOP) ||
 	        (nf->status & (NF_FF_BUSY_USE | NF_FF_TOKEN_CTRL | NF_FF_BRIDGE)) ||

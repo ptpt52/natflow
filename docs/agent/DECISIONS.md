@@ -261,7 +261,7 @@ queue pressure 和 queue stream 也已验证。继续扩展 IPv6 extension heade
 
 ### 后果
 
-- 命令会立即中断普通连接的状态跟踪和 NAT，且在大表上可能同步执行较长时间。
+- 命令在删除连接后推进软件路径版本并等待在途处理退出。异步硬件先停止提交并排空，传统硬件依赖后续驱动保活撤销。
 - 已确认 conntrack 是清理保证；旧内核 cleanup API 可能同时把匹配的未确认
   conntrack 标记 dying。命令不清理 expectation，遍历期间并发新建而未被访问
   的连接也不属于本次清理保证。

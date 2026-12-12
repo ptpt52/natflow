@@ -566,6 +566,7 @@ unsigned int go_slowpath_if_no_qos = 0;
 #if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
 static int natflow_async_drain(bool disconnect);
 static DEFINE_MUTEX(natflow_async_control_lock);
+static bool natflow_async_flushing;
 #endif
 
 static int disabled = 1;
@@ -625,6 +626,37 @@ void natflow_update_magic(int init)
 	} else {
 		atomic_inc_return_release(&natflow_path_magic);
 	}
+}
+
+/* Run from the privileged conntrack control path, never from the iterator. */
+int natflow_path_kickall_begin(void)
+{
+#if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
+	int ret;
+
+	mutex_lock(&natflow_async_control_lock);
+	WRITE_ONCE(natflow_async_flushing, true);
+	synchronize_net();
+	ret = natflow_async_drain(false);
+	if (ret) {
+		WRITE_ONCE(natflow_async_flushing, false);
+		mutex_unlock(&natflow_async_control_lock);
+	}
+	return ret;
+#else
+	return 0;
+#endif
+}
+
+void natflow_path_kickall_end(void)
+{
+	/* Cover slots learned during the walk and wait out pre-flush readers. */
+	natflow_update_magic(0);
+	synchronize_net();
+#if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
+	WRITE_ONCE(natflow_async_flushing, false);
+	mutex_unlock(&natflow_async_control_lock);
+#endif
 }
 
 #ifdef CONFIG_NETFILTER_INGRESS

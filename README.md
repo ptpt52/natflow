@@ -1671,8 +1671,9 @@ echo 'kickall' >/dev/natflow_conntrackinfo_ctl
 conntrack 表中除 fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer
 (`IPS_NATCAP_PEER`) 之外的所有已确认连接。命令要求调用进程在 `init_net`
 所属 user namespace 中具有 `CAP_NET_ADMIN`，否则返回 `-EPERM`。这是同步且
-破坏性的操作，会立即中断被删除连接的 NAT 和状态跟踪；执行期间新建的连接
-可能不在本次遍历快照内。
+破坏性的操作。清理完成时旧软件快表已失效，后续报文可以重新建立连接和 NAT 映射。
+QCA/ZTE 异步卸载在清表前排空，排空失败时命令返回错误并保留连接。使用传统硬件卸载时，
+硬件项的实际撤销时间取决于驱动保活。执行期间新建的连接可能不在本次遍历快照内。
 
 ## 常用 ipset 名称
 

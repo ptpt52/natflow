@@ -496,6 +496,7 @@ simple QoS 是首个 userinfo hotplug consumer：
 - `kickall` 通过 conntrack core cleanup iterator 同步删除 `init_net` 中除
   fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`) 外的所有
   已确认 conntrack，数据效果等价于带上述保留 predicate 的 `conntrack -F`。
+- 启用 PATH 时，清理遍历后递增 path magic 并等待在途网络处理退出。QCA/ZTE 在遍历前暂停新提交并同步排空，失败时恢复提交并直接返回错误。传统硬件项通过保活校验路径版本。
 - 删除 predicate 只检查 conntrack 自身的 status；关联到 fakeuser 的普通业务
   conntrack 仍会删除，fakeuser 对象本身保留。
 - cleanup API 的跨内核差异由 `natflow_compat.h` 版本宏收敛：旧接口使用
