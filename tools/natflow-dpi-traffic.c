@@ -22,6 +22,14 @@
 #define TRAFFIC_ACK_TIMEOUT_SECONDS 15
 #define TRAFFIC_WAIT_STEPS 250U
 
+/* Some netinet/tcp.h versions expose TCP_REPAIR without its Linux modes. */
+#ifndef TCP_REPAIR_ON
+#define TCP_REPAIR_ON 1
+#endif
+#ifndef TCP_REPAIR_OFF
+#define TCP_REPAIR_OFF 0
+#endif
+
 #define TRAFFIC_TCP_RECV_QUEUE 1
 #define TRAFFIC_TCP_SEND_QUEUE 2
 
