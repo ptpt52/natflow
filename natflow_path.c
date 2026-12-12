@@ -920,6 +920,32 @@ static noinline natflow_fastnat_node_t *nfn_invert_get6(natflow_fastnat_node_t *
 
 #endif
 
+static void natflow_speed_merge(struct natflow_speed *speed, unsigned long now,
+                                unsigned long bytes, unsigned long packets,
+                                unsigned int *speed_bytes, unsigned int *speed_packets, int hw)
+{
+	unsigned int i;
+
+	if (speed_bytes && speed_packets) {
+		natflow_speed_advance(speed, now);
+		for (i = 0; i < 4; i++) {
+			atomic64_add(speed_bytes[i], &speed->bytes[i]);
+			atomic_add(speed_packets[i], &speed->packets[i]);
+			speed_bytes[i] = speed_packets[i] = 0;
+		}
+	} else if (hw == 2) {
+		/* Split a hardware interval once, preserving both totals. */
+		unsigned int elapsed = now % (2 * HZ);
+		u64 part = div_u64((u64)bytes * elapsed, 2 * HZ);
+		unsigned int pkts = div_u64((u64)packets * elapsed, 2 * HZ);
+
+		natflow_speed_add(speed, now, part, pkts);
+		i = (natflow_speed_bin(now) + 3) & 3;
+		atomic64_add(bytes - part, &speed->bytes[i]);
+		atomic_add(packets - pkts, &speed->packets[i]);
+	}
+}
+
 static int natflow_fastnat_user_policy(struct nf_conn *ct, natflow_t *nf,
                                        natflow_fakeuser_t *user, u16 path_magic)
 {
@@ -1084,9 +1110,6 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 			} while(0);
 			/* stats to user */
 			do {
-				unsigned int hw_speed_bytes[4] = {0, 0, 0, 0};
-				unsigned int hw_speed_packets[4] = {0, 0, 0, 0};
-				struct fakeuser_data_t *fud;
 				user = natflow_user_get(ct);
 				if (NULL == user) {
 					break;
@@ -1102,74 +1125,8 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 					atomic64_add(packets, &counter[d].packets);
 					atomic64_add(bytes, &counter[d].bytes);
 				}
-				if (hw == 2 && !speed_bytes) {
-					unsigned int i = ((unsigned int)current_jiffies/HZ/2) % 4;
-					unsigned int per_i = (unsigned int)current_jiffies % (HZ * 2);
-					speed_bytes = hw_speed_bytes;
-					speed_packets = hw_speed_packets;
-					speed_bytes[i] = bytes * per_i / (HZ * 2);
-					speed_packets[i] = packets * per_i / (HZ * 2);
-					i = (i + 3) % 4;
-					speed_bytes[i] = bytes * (HZ * 2 - per_i + 1) / (HZ * 2);
-					speed_packets[i] = packets * (HZ * 2 - per_i + 1) / (HZ * 2);
-				}
-				if (!speed_bytes) {
-					break;
-				}
-				fud = natflow_fakeuser_data(user);
-				if (d == 0) {
-					unsigned int rx_speed_jiffies = atomic_xchg(&fud->rx_speed_jiffies, (unsigned int)current_jiffies);
-					unsigned int i = ((unsigned int)current_jiffies/HZ/2) % 4;
-					unsigned int j = (rx_speed_jiffies/HZ/2) % 4;
-					int diff = 0;
-					diff_jiffies = uintmindiff(current_jiffies, rx_speed_jiffies);
-					if (diff_jiffies >= HZ * 2 * 4) {
-						for(j = 0; j < 4; j++) {
-							atomic_set(&fud->rx_speed_bytes[j], 0);
-							atomic_set(&fud->rx_speed_packets[j], 0);
-						}
-						j = i;
-					}
-					for (; j != i; ) {
-						diff++;
-						j = (j + 1) % 4;
-						atomic_set(&fud->rx_speed_bytes[j], speed_bytes[j]);
-						atomic_set(&fud->rx_speed_packets[j], speed_packets[j]);
-						speed_bytes[j] = speed_packets[j] = 0;
-					}
-					for (; diff < 4; diff++) {
-						j = (j + 1) % 4;
-						atomic_add(speed_bytes[j], &fud->rx_speed_bytes[j]);
-						atomic_add(speed_packets[j], &fud->rx_speed_packets[j]);
-						speed_bytes[j] = speed_packets[j] = 0;
-					}
-				} else {
-					unsigned int tx_speed_jiffies = atomic_xchg(&fud->tx_speed_jiffies, (unsigned int)current_jiffies);
-					unsigned int i = ((unsigned int)current_jiffies/HZ/2) % 4;
-					unsigned int j = (tx_speed_jiffies/HZ/2) % 4;
-					int diff = 0;
-					diff_jiffies = uintmindiff(current_jiffies, tx_speed_jiffies);
-					if (diff_jiffies >= HZ * 2 * 4) {
-						for(j = 0; j < 4; j++) {
-							atomic_set(&fud->tx_speed_bytes[j], 0);
-							atomic_set(&fud->tx_speed_packets[j], 0);
-						}
-						j = i;
-					}
-					for (; j != i; ) {
-						diff++;
-						j = (j + 1) % 4;
-						atomic_set(&fud->tx_speed_bytes[j], speed_bytes[j]);
-						atomic_set(&fud->tx_speed_packets[j], speed_packets[j]);
-						speed_bytes[j] = speed_packets[j] = 0;
-					}
-					for (; diff < 4; diff++) {
-						j = (j + 1) % 4;
-						atomic_add(speed_bytes[j], &fud->tx_speed_bytes[j]);
-						atomic_add(speed_packets[j], &fud->tx_speed_packets[j]);
-						speed_bytes[j] = speed_packets[j] = 0;
-					}
-				}
+				natflow_speed_merge(&natflow_fakeuser_data(user)->speed[d], current_jiffies,
+				                    bytes, packets, speed_bytes, speed_packets, hw);
 			} while (0);
 			/* Finish consuming the slot counters before making it reusable. */
 			ret = user ? natflow_fastnat_user_policy(ct, nf, user, path_magic) : 0;
@@ -1307,9 +1264,6 @@ __keepalive_ipv6_main:
 			} while(0);
 			/* stats to user */
 			do {
-				unsigned int hw_speed_bytes[4] = {0, 0, 0, 0};
-				unsigned int hw_speed_packets[4] = {0, 0, 0, 0};
-				struct fakeuser_data_t *fud;
 				user = natflow_user_get(ct);
 				if (NULL == user) {
 					break;
@@ -1325,74 +1279,8 @@ __keepalive_ipv6_main:
 					atomic64_add(packets, &counter[d].packets);
 					atomic64_add(bytes, &counter[d].bytes);
 				}
-				if (hw == 2 && !speed_bytes) {
-					unsigned int i = ((unsigned int)current_jiffies/HZ/2) % 4;
-					unsigned int per_i = (unsigned int)current_jiffies % (HZ * 2);
-					speed_bytes = hw_speed_bytes;
-					speed_packets = hw_speed_packets;
-					speed_bytes[i] = bytes * per_i / (HZ * 2);
-					speed_packets[i] = packets * per_i / (HZ * 2);
-					i = (i + 3) % 4;
-					speed_bytes[i] = bytes * (HZ * 2 - per_i + 1) / (HZ * 2);
-					speed_packets[i] = packets * (HZ * 2 - per_i + 1) / (HZ * 2);
-				}
-				if (!speed_bytes) {
-					break;
-				}
-				fud = natflow_fakeuser_data(user);
-				if (d == 0) {
-					unsigned int rx_speed_jiffies = atomic_xchg(&fud->rx_speed_jiffies, (unsigned int)current_jiffies);
-					unsigned int i = ((unsigned int)current_jiffies/HZ/2) % 4;
-					unsigned int j = (rx_speed_jiffies/HZ/2) % 4;
-					int diff = 0;
-					diff_jiffies = uintmindiff(current_jiffies, rx_speed_jiffies);
-					if (diff_jiffies >= HZ * 2 * 4) {
-						for(j = 0; j < 4; j++) {
-							atomic_set(&fud->rx_speed_bytes[j], 0);
-							atomic_set(&fud->rx_speed_packets[j], 0);
-						}
-						j = i;
-					}
-					for (; j != i; ) {
-						diff++;
-						j = (j + 1) % 4;
-						atomic_set(&fud->rx_speed_bytes[j], speed_bytes[j]);
-						atomic_set(&fud->rx_speed_packets[j], speed_packets[j]);
-						speed_bytes[j] = speed_packets[j] = 0;
-					}
-					for (; diff < 4; diff++) {
-						j = (j + 1) % 4;
-						atomic_add(speed_bytes[j], &fud->rx_speed_bytes[j]);
-						atomic_add(speed_packets[j], &fud->rx_speed_packets[j]);
-						speed_bytes[j] = speed_packets[j] = 0;
-					}
-				} else {
-					unsigned int tx_speed_jiffies = atomic_xchg(&fud->tx_speed_jiffies, (unsigned int)current_jiffies);
-					unsigned int i = ((unsigned int)current_jiffies/HZ/2) % 4;
-					unsigned int j = (tx_speed_jiffies/HZ/2) % 4;
-					int diff = 0;
-					diff_jiffies = uintmindiff(current_jiffies, tx_speed_jiffies);
-					if (diff_jiffies >= HZ * 2 * 4) {
-						for(j = 0; j < 4; j++) {
-							atomic_set(&fud->tx_speed_bytes[j], 0);
-							atomic_set(&fud->tx_speed_packets[j], 0);
-						}
-						j = i;
-					}
-					for (; j != i; ) {
-						diff++;
-						j = (j + 1) % 4;
-						atomic_set(&fud->tx_speed_bytes[j], speed_bytes[j]);
-						atomic_set(&fud->tx_speed_packets[j], speed_packets[j]);
-						speed_bytes[j] = speed_packets[j] = 0;
-					}
-					for (; diff < 4; diff++) {
-						j = (j + 1) % 4;
-						atomic_add(speed_bytes[j], &fud->tx_speed_bytes[j]);
-						atomic_add(speed_packets[j], &fud->tx_speed_packets[j]);
-						speed_bytes[j] = speed_packets[j] = 0;
-					}
-				}
+				natflow_speed_merge(&natflow_fakeuser_data(user)->speed[d], current_jiffies,
+				                    bytes, packets, speed_bytes, speed_packets, hw);
 			} while (0);
 			/* Finish consuming the slot counters before making it reusable. */
 			ret = user ? natflow_fastnat_user_policy(ct, nf, user, path_magic) : 0;
@@ -2076,7 +1964,7 @@ static __always_inline bool natflow_fastnat_clamp_gso(struct sk_buff *skb,
 static __always_inline void natflow_fastnat_account(natflow_fastnat_node_t *nfn,
         unsigned long now, unsigned long last, unsigned int bytes)
 {
-	unsigned int index = (now / HZ >> 1) & 3;
+	unsigned int index = natflow_speed_bin(now);
 
 	if (unlikely(time_after_eq(now, last + NATFLOW_FF_JIFFIES_REFRESH)))
 		cmpxchg(&nfn->jiffies, last, now);
@@ -2086,18 +1974,31 @@ static __always_inline void natflow_fastnat_account(natflow_fastnat_node_t *nfn,
 	nfn->flow_packets++;
 }
 
+static inline bool natflow_fastnat_sample_due(const natflow_fastnat_node_t *nfn, unsigned long now)
+{
+	/* Leave headroom for the final skb in the 32-bit per-slot counters. */
+	return now - READ_ONCE(nfn->sample_jiffies) >= NATFLOW_FF_SAMPLE_TIME * HZ ||
+	       nfn->flow_bytes >= (1U << 31);
+}
+
 static noinline void natflow_fastnat_sample(natflow_fastnat_node_t *nfn,
         unsigned long now, unsigned int *re_learn)
 {
 	unsigned long bytes, packets;
+	unsigned int speed_bytes[4], speed_packets[4];
 
 	WRITE_ONCE(nfn->sample_jiffies, now);
 	bytes = nfn->flow_bytes;
 	packets = nfn->flow_packets;
 	nfn->flow_bytes = 0;
 	nfn->flow_packets = 0;
+	/* Clear this interval even if the lookup finds no associated user. */
+	memcpy(speed_bytes, nfn->speed_bytes, sizeof(speed_bytes));
+	memcpy(speed_packets, nfn->speed_packets, sizeof(speed_packets));
+	memset(nfn->speed_bytes, 0, sizeof(nfn->speed_bytes));
+	memset(nfn->speed_packets, 0, sizeof(nfn->speed_packets));
 	natflow_offload_keepalive(nfn - natflow_fast_nat_table, bytes, packets,
-	                          nfn->speed_bytes, nfn->speed_packets, 0, now);
+	                          speed_bytes, speed_packets, 0, now);
 #if NATFLOW_HAVE_HW_OFFLOAD
 	if (bytes >= NATFLOW_FF_SAMPLE_TIME * 4*1024*1024/8) {
 		if (hwnat && !READ_ONCE(nfn->hw_offloaded))
@@ -2348,7 +2249,7 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 		hw_offloaded = false;
 	}
 #endif
-	if (unlikely(now - READ_ONCE(nfn->sample_jiffies) >= NATFLOW_FF_SAMPLE_TIME * HZ)) {
+	if (unlikely(natflow_fastnat_sample_due(nfn, now))) {
 		natflow_fastnat_sample(nfn, now, re_learn);
 		return NF_ACCEPT;
 	}
@@ -2930,54 +2831,12 @@ slow_fastpath:
 		natflow_user_sync_token_ctrl(nf, user);
 		fud = natflow_fakeuser_data(user);
 		if (d == 0) {
-			if (rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
+			if (rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0)
 				return NF_DROP;
-			} else {
-				/* download */
-				unsigned int rx_speed_jiffies = atomic_xchg(&fud->rx_speed_jiffies, jiffies);
-				unsigned int i = ((unsigned int)jiffies/HZ/2) % 4;
-				unsigned int j = (rx_speed_jiffies/HZ/2) % 4;
-				unsigned int diff_jiffies = uintmindiff(jiffies, rx_speed_jiffies);
-				if (diff_jiffies >= HZ * 2 * 4) {
-					for(j = 0; j < 4; j++) {
-						atomic_set(&fud->rx_speed_bytes[j], 0);
-						atomic_set(&fud->rx_speed_packets[j], 0);
-					}
-					j = i;
-				}
-				for (; j != i; ) {
-					j = (j + 1) % 4;
-					atomic_set(&fud->rx_speed_bytes[j], 0);
-					atomic_set(&fud->rx_speed_packets[j], 0);
-				}
-				atomic_inc(&fud->rx_speed_packets[j]);
-				atomic_add(skb->len, &fud->rx_speed_bytes[j]);
-			}
-		} else {
-			if (tx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
-				return NF_DROP;
-			} else {
-				/* upload */
-				unsigned int tx_speed_jiffies = atomic_xchg(&fud->tx_speed_jiffies, jiffies);
-				unsigned int i = ((unsigned int)jiffies/HZ/2) % 4;
-				unsigned int j = (tx_speed_jiffies/HZ/2) % 4;
-				unsigned int diff_jiffies = uintmindiff(jiffies, tx_speed_jiffies);
-				if (diff_jiffies >= HZ * 2 * 4) {
-					for(j = 0; j < 4; j++) {
-						atomic_set(&fud->tx_speed_bytes[j], 0);
-						atomic_set(&fud->tx_speed_packets[j], 0);
-					}
-					j = i;
-				}
-				for (; j != i; ) {
-					j = (j + 1) % 4;
-					atomic_set(&fud->tx_speed_bytes[j], 0);
-					atomic_set(&fud->tx_speed_packets[j], 0);
-				}
-				atomic_inc(&fud->tx_speed_packets[j]);
-				atomic_add(skb->len, &fud->tx_speed_bytes[j]);
-			}
+		} else if (tx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
+			return NF_DROP;
 		}
+		natflow_speed_add(&fud->speed[d], jiffies, skb->len, 1);
 
 		acct = nf_conn_acct_find(user);
 		if (acct) {
@@ -4303,54 +4162,12 @@ slow_fastpath6:
 		natflow_user_sync_token_ctrl(nf, user);
 		fud = natflow_fakeuser_data(user);
 		if (d == 0) {
-			if (rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
+			if (rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0)
 				return NF_DROP;
-			} else {
-				/* download */
-				unsigned int rx_speed_jiffies = atomic_xchg(&fud->rx_speed_jiffies, jiffies);
-				unsigned int i = ((unsigned int)jiffies/HZ/2) % 4;
-				unsigned int j = (rx_speed_jiffies/HZ/2) % 4;
-				unsigned int diff_jiffies = uintmindiff(jiffies, rx_speed_jiffies);
-				if (diff_jiffies >= HZ * 2 * 4) {
-					for(j = 0; j < 4; j++) {
-						atomic_set(&fud->rx_speed_bytes[j], 0);
-						atomic_set(&fud->rx_speed_packets[j], 0);
-					}
-					j = i;
-				}
-				for (; j != i; ) {
-					j = (j + 1) % 4;
-					atomic_set(&fud->rx_speed_bytes[j], 0);
-					atomic_set(&fud->rx_speed_packets[j], 0);
-				}
-				atomic_inc(&fud->rx_speed_packets[j]);
-				atomic_add(skb->len, &fud->rx_speed_bytes[j]);
-			}
-		} else {
-			if (tx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
-				return NF_DROP;
-			} else {
-				/* upload */
-				unsigned int tx_speed_jiffies = atomic_xchg(&fud->tx_speed_jiffies, jiffies);
-				unsigned int i = ((unsigned int)jiffies/HZ/2) % 4;
-				unsigned int j = (tx_speed_jiffies/HZ/2) % 4;
-				unsigned int diff_jiffies = uintmindiff(jiffies, tx_speed_jiffies);
-				if (diff_jiffies >= HZ * 2 * 4) {
-					for(j = 0; j < 4; j++) {
-						atomic_set(&fud->tx_speed_bytes[j], 0);
-						atomic_set(&fud->tx_speed_packets[j], 0);
-					}
-					j = i;
-				}
-				for (; j != i; ) {
-					j = (j + 1) % 4;
-					atomic_set(&fud->tx_speed_bytes[j], 0);
-					atomic_set(&fud->tx_speed_packets[j], 0);
-				}
-				atomic_inc(&fud->tx_speed_packets[j]);
-				atomic_add(skb->len, &fud->tx_speed_bytes[j]);
-			}
+		} else if (tx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
+			return NF_DROP;
 		}
+		natflow_speed_add(&fud->speed[d], jiffies, skb->len, 1);
 
 		acct = nf_conn_acct_find(user);
 		if (acct) {

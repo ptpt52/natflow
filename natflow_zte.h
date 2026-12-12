@@ -199,7 +199,7 @@ static void natflow_zte_account(struct natflow_async_backend_ticket *ticket,
 	struct nf_conn_acct *user_acct = nf_conn_acct_find(ticket->user);
 	struct fakeuser_data_t *fud = natflow_fakeuser_data(ticket->user);
 	natflow_t *nf = natflow_session_get(ticket->common.ct);
-	unsigned int now = jiffies;
+	unsigned long now = jiffies;
 	bool ppp_valid = false;
 	int d;
 
@@ -209,8 +209,6 @@ static void natflow_zte_account(struct natflow_async_backend_ticket *ticket,
 	}
 
 	for (d = 0; d < 2; d++) {
-		atomic_t *speed_time, *speed_bytes, *speed_packets;
-		unsigned int last, bin, old_bin, delta;
 		int up;
 
 		if (!stats->packets[d])
@@ -224,29 +222,7 @@ static void natflow_zte_account(struct natflow_async_backend_ticket *ticket,
 		atomic64_add(stats->packets[d], &ct_acct->counter[d].packets);
 		atomic64_add(stats->bytes[d], &user_acct->counter[up].bytes);
 		atomic64_add(stats->packets[d], &user_acct->counter[up].packets);
-		speed_time = up ? &fud->tx_speed_jiffies : &fud->rx_speed_jiffies;
-		speed_bytes = up ? fud->tx_speed_bytes : fud->rx_speed_bytes;
-		speed_packets = up ? fud->tx_speed_packets : fud->rx_speed_packets;
-		last = atomic_xchg(speed_time, now);
-		bin = now / (2 * HZ) % 4;
-		old_bin = last / (2 * HZ) % 4;
-		delta = now - last;
-		if (delta >= 8 * HZ) {
-			int i;
-
-			for (i = 0; i < 4; i++) {
-				atomic_set(&speed_bytes[i], 0);
-				atomic_set(&speed_packets[i], 0);
-			}
-		} else {
-			while (old_bin != bin) {
-				old_bin = (old_bin + 1) % 4;
-				atomic_set(&speed_bytes[old_bin], 0);
-				atomic_set(&speed_packets[old_bin], 0);
-			}
-		}
-		atomic_add(stats->bytes[d], &speed_bytes[bin]);
-		atomic_add(stats->packets[d], &speed_packets[bin]);
+		natflow_speed_add(&fud->speed[up], now, stats->bytes[d], stats->packets[d]);
 	}
 }
 

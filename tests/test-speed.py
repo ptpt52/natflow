@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Exercise production speed buckets and fastnat sampling with a synthetic clock."""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+path = (root / "natflow_path.c").read_text()
+user = (root / "natflow_user.h").read_text()
+prod = user[user.index("struct natflow_speed {"):user.index("typedef struct fakeuser_data_t")]
+prod += path[path.index("static void natflow_speed_merge("):path.index("static int natflow_fastnat_user_policy")]
+prod += path[path.index("static __always_inline void natflow_fastnat_account"):
+             path.index("static noinline void natflow_fastnat_sample(")]
+
+fixture = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef uint64_t u64, atomic64_t;
+typedef uint32_t u32, atomic_t;
+typedef unsigned long atomic_long_t;
+#define atomic_long_read(p) (*(p))
+#define atomic_long_cmpxchg(p, o, n) __sync_val_compare_and_swap(p, o, n)
+#define atomic_add(v, p) (*(p) += (v))
+#define atomic_set(p, v) (*(p) = (v))
+#define atomic_read(p) ((int)*(p))
+#define atomic64_add atomic_add
+#define atomic64_set atomic_set
+#define atomic64_read(p) (*(p))
+#define unlikely(v) (v)
+#define U32_MAX UINT32_MAX
+#define min_t(t,x,y) ((t)(x) < (t)(y) ? (t)(x) : (t)(y))
+#define div_u64(n,d) ((n)/(d))
+#define time_before(a,b) ((long)((a)-(b)) < 0)
+#define time_after_eq(a,b) (!time_before(a,b))
+#define ulongmindiff(a,b) (time_before(a,b) ? (b)-(a) : (a)-(b))
+#define cmpxchg atomic_long_cmpxchg
+#define READ_ONCE(x) (x)
+#define NATFLOW_FF_SAMPLE_TIME 2
+#define NATFLOW_FF_JIFFIES_REFRESH (HZ/4)
+typedef struct {
+    unsigned long jiffies, sample_jiffies;
+    u32 speed_bytes[4], speed_packets[4], flow_bytes, flow_packets;
+} natflow_fastnat_node_t;
+"""
+cases = r"""
+static void check(unsigned long start, u64 total, unsigned int expected)
+{
+    struct natflow_speed speed = {};
+    natflow_fastnat_node_t slot = {.sample_jiffies = start};
+    unsigned int bytes, pkts, count = 0;
+    u64 done = 0;
+    while (done < total) {
+        if (natflow_fastnat_sample_due(&slot, start)) {
+            natflow_speed_merge(&speed, start, slot.flow_bytes, slot.flow_packets,
+                                slot.speed_bytes, slot.speed_packets, 0);
+            slot.flow_bytes = slot.flow_packets = 0;
+        }
+        unsigned int n = min_t(u64, 64000, total - done);
+        natflow_fastnat_account(&slot, start, slot.jiffies, n);
+        done += n;
+        count++;
+    }
+    assert(natflow_fastnat_sample_due(&slot, start + 2 * HZ));
+    natflow_speed_merge(&speed, start + 2 * HZ, slot.flow_bytes, slot.flow_packets,
+                        slot.speed_bytes, slot.speed_packets, 0);
+    assert(speed.bytes[natflow_speed_bin(start)] == total);
+    natflow_speed_read(&speed, start + 4 * HZ, &bytes, &pkts);
+    assert(bytes == expected && pkts == (count + 1) / 2);
+    natflow_speed_read(&speed, start + 11 * HZ, &bytes, &pkts);
+    assert(!bytes && !pkts);
+    natflow_speed_add(&speed, start + 16 * HZ, 19, 3);
+    natflow_speed_read(&speed, start + 20 * HZ, &bytes, &pkts);
+    assert(bytes == 10 && pkts == 2);
+}
+int main(void)
+{
+    unsigned long t = sizeof(long) > 4 ? (unsigned long)UINT32_MAX + 1UL : 100 * HZ;
+    struct natflow_speed hw = {};
+    check(t - HZ, 2500000000ULL, 1250000000U);
+    check(t + HZ, 6250000000ULL, 3125000000U);
+    check(t + 2 * HZ, 12500000000ULL, UINT32_MAX);
+    natflow_speed_merge(&hw, t + HZ, 3000000000UL, 301, NULL, NULL, 2);
+    u64 bytes = 0;
+    unsigned int pkts = 0;
+    for (int i = 0; i < 4; i++) {
+        bytes += hw.bytes[i];
+        pkts += hw.packets[i];
+    }
+    assert(bytes == 3000000000UL && pkts == 301);
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / "speed"
+    for hz in (100, 250, 1000):
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-Wall", "-Werror", "-O2",
+                        f"-DHZ={hz}", "-x", "c", "-", "-o", exe],
+                       input=fixture + prod + cases, text=True, check=True)
+        subprocess.run([exe], check=True)
+        print(f"PASS HZ={hz} speed bins, fastnat rollover, 10/25/50 Gbit/s and hardware totals")

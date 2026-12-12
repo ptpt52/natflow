@@ -223,6 +223,14 @@ static inline bool natflow_user_matches_flow_source(const natflow_fakeuser_t *us
 	return false;
 }
 
+static void userinfo_read_speed(struct userinfo *info, const struct fakeuser_data_t *fud)
+{
+	unsigned long now = jiffies;
+
+	natflow_speed_read(&fud->speed[0], now, &info->rx_speed_bytes, &info->rx_speed_packets);
+	natflow_speed_read(&fud->speed[1], now, &info->tx_speed_bytes, &info->tx_speed_packets);
+}
+
 static inline void userinfo_event_queue(natflow_fakeuser_t *user)
 {
 	struct nf_conn_acct *acct;
@@ -261,39 +269,7 @@ static inline void userinfo_event_queue(natflow_fakeuser_t *user)
 	user_i->tx_packets = atomic64_read(&acct->counter[1].packets);
 	user_i->tx_bytes = atomic64_read(&acct->counter[1].bytes);
 
-	do {
-		unsigned int rx_speed_jiffies = atomic_read(&fud->rx_speed_jiffies);
-		unsigned int tx_speed_jiffies = atomic_read(&fud->tx_speed_jiffies);
-		int x = (jiffies/HZ/2) % 4;
-		unsigned int diff = uintmindiff(jiffies, rx_speed_jiffies);
-		if (diff > HZ * 2 * 4) {
-			user_i->rx_speed_packets = 0;
-			user_i->rx_speed_bytes = 0;
-		} else {
-			int rx_p2;
-			int rx_b2;
-			x = (x + 2) % 4;
-			rx_p2 = atomic_read(&fud->rx_speed_packets[x]) + 1;
-			rx_b2 = atomic_read(&fud->rx_speed_bytes[x]) + 1;
-			user_i->rx_speed_packets = rx_p2 / 2;
-			user_i->rx_speed_bytes = rx_b2 / 2;
-		}
-
-		x = (jiffies/HZ/2) % 4;
-		diff = uintmindiff(jiffies, tx_speed_jiffies);
-		if (diff > HZ * 2 * 4) {
-			user_i->tx_speed_packets = 0;
-			user_i->tx_speed_bytes = 0;
-		} else {
-			int tx_p2;
-			int tx_b2;
-			x = (x + 2) % 4;
-			tx_p2 = atomic_read(&fud->tx_speed_packets[x]) + 1;
-			tx_b2 = atomic_read(&fud->tx_speed_bytes[x]) + 1;
-			user_i->tx_speed_packets = tx_p2 / 2;
-			user_i->tx_speed_bytes = tx_b2 / 2;
-		}
-	} while (0);
+	userinfo_read_speed(user_i, fud);
 
 	spin_lock_bh(&userinfo_event_store.lock);
 	if (userinfo_event_store.readers == 0 ||
@@ -3358,57 +3334,17 @@ static unsigned int natflow_user_post_hook(void *priv,
 		        user->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3.ip != ct->tuplehash[CTINFO2DIR(ctinfo)].tuple.src.u3.ip) ||
 		        (ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.l3num == AF_INET6 &&
 		         memcmp(&user->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3, &ct->tuplehash[CTINFO2DIR(ctinfo)].tuple.src.u3, sizeof(union nf_inet_addr)) != 0)) {
-			if (limited && rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
+			if (limited && rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0)
 				return NF_DROP;
-			} else {
-				/* download */
-				unsigned int rx_speed_jiffies = atomic_xchg(&fud->rx_speed_jiffies, jiffies);
-				unsigned int i = ((unsigned int)jiffies/HZ/2) % 4;
-				unsigned int j = (rx_speed_jiffies/HZ/2) % 4;
-				unsigned int diff_jiffies = uintmindiff(jiffies, rx_speed_jiffies);
-				if (diff_jiffies >= HZ * 2 * 4) {
-					for(j = 0; j < 4; j++) {
-						atomic_set(&fud->rx_speed_bytes[j], 0);
-						atomic_set(&fud->rx_speed_packets[j], 0);
-					}
-					j = i;
-				}
-				for (; j != i; ) {
-					j = (j + 1) % 4;
-					atomic_set(&fud->rx_speed_bytes[j], 0);
-					atomic_set(&fud->rx_speed_packets[j], 0);
-				}
-				atomic_inc(&fud->rx_speed_packets[j]);
-				atomic_add(skb->len, &fud->rx_speed_bytes[j]);
-				atomic64_inc(&counter[0].packets);
-				atomic64_add(skb->len, &counter[0].bytes);
-			}
+			natflow_speed_add(&fud->speed[0], jiffies, skb->len, 1);
+			atomic64_inc(&counter[0].packets);
+			atomic64_add(skb->len, &counter[0].bytes);
 		} else {
-			if (limited && tx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
+			if (limited && tx_token_ctrl(skb, fud, nf, &qos_stamp) < 0)
 				return NF_DROP;
-			} else {
-				/* upload */
-				unsigned int tx_speed_jiffies = atomic_xchg(&fud->tx_speed_jiffies, jiffies);
-				unsigned int i = ((unsigned int)jiffies/HZ/2) % 4;
-				unsigned int j = (tx_speed_jiffies/HZ/2) % 4;
-				unsigned int diff_jiffies = uintmindiff(jiffies, tx_speed_jiffies);
-				if (diff_jiffies >= HZ * 2 * 4) {
-					for(j = 0; j < 4; j++) {
-						atomic_set(&fud->tx_speed_bytes[j], 0);
-						atomic_set(&fud->tx_speed_packets[j], 0);
-					}
-					j = i;
-				}
-				for (; j != i; ) {
-					j = (j + 1) % 4;
-					atomic_set(&fud->tx_speed_bytes[j], 0);
-					atomic_set(&fud->tx_speed_packets[j], 0);
-				}
-				atomic_inc(&fud->tx_speed_packets[j]);
-				atomic_add(skb->len, &fud->tx_speed_bytes[j]);
-				atomic64_inc(&counter[1].packets);
-				atomic64_add(skb->len, &counter[1].bytes);
-			}
+			natflow_speed_add(&fud->speed[1], jiffies, skb->len, 1);
+			atomic64_inc(&counter[1].packets);
+			atomic64_add(skb->len, &counter[1].bytes);
 		}
 	}
 	natflow_user_keepalive(user);
@@ -4304,39 +4240,7 @@ static ssize_t userinfo_read(struct file *file, char __user *buf,
 					user_i->tx_packets = atomic64_read(&acct->counter[1].packets);
 					user_i->tx_bytes = atomic64_read(&acct->counter[1].bytes);
 
-					do {
-						unsigned int rx_speed_jiffies = atomic_read(&fud->rx_speed_jiffies);
-						unsigned int tx_speed_jiffies = atomic_read(&fud->tx_speed_jiffies);
-						int x = (jiffies/HZ/2) % 4;
-						unsigned int diff = uintmindiff(jiffies, rx_speed_jiffies);
-						if (diff > HZ * 2 * 4) {
-							user_i->rx_speed_packets = 0;
-							user_i->rx_speed_bytes = 0;
-						} else {
-							int rx_p2;
-							int rx_b2;
-							x = (x + 2) % 4;
-							rx_p2 = atomic_read(&fud->rx_speed_packets[x]) + 1;
-							rx_b2 = atomic_read(&fud->rx_speed_bytes[x]) + 1;
-							user_i->rx_speed_packets = rx_p2 / 2;
-							user_i->rx_speed_bytes = rx_b2 / 2;
-						}
-
-						x = (jiffies/HZ/2) % 4;
-						diff = uintmindiff(jiffies, tx_speed_jiffies);
-						if (diff > HZ * 2 * 4) {
-							user_i->tx_speed_packets = 0;
-							user_i->tx_speed_bytes = 0;
-						} else {
-							int tx_p2;
-							int tx_b2;
-							x = (x + 2) % 4;
-							tx_p2 = atomic_read(&fud->tx_speed_packets[x]) + 1;
-							tx_b2 = atomic_read(&fud->tx_speed_bytes[x]) + 1;
-							user_i->tx_speed_packets = tx_p2 / 2;
-							user_i->tx_speed_bytes = tx_b2 / 2;
-						}
-					} while (0);
+					userinfo_read_speed(user_i, fud);
 					list_add_tail(&user_i->list, &user->head);
 					user->count++;
 				}

@@ -28,6 +28,67 @@ struct token_ctrl {
 	u32 schedule_generation;
 };
 
+/* Keep full-width jiffies until after division on 64-bit kernels. */
+struct natflow_speed {
+	atomic_long_t updated;
+	atomic_t packets[4];
+	atomic64_t bytes[4];
+};
+
+static inline unsigned int natflow_speed_bin(unsigned long now)
+{
+	return (now / (2 * HZ)) & 3;
+}
+
+static inline unsigned int natflow_speed_advance(struct natflow_speed *speed,
+        unsigned long now)
+{
+	unsigned long last = atomic_long_read(&speed->updated);
+	unsigned int bin = natflow_speed_bin(now);
+	unsigned int count;
+
+	/* Concurrent callbacks may have sampled jiffies in the opposite order. */
+	if (last == now || (time_before(now, last) && last - now < 8 * HZ))
+		return bin;
+	if (atomic_long_cmpxchg(&speed->updated, last, now) != last)
+		return bin;
+	count = (bin - natflow_speed_bin(last)) & 3;
+	if (now - last >= 8 * HZ || (!count && now - last >= 6 * HZ))
+		count = 4;
+	while (count) {
+		unsigned int i = (bin - --count) & 3;
+
+		atomic64_set(&speed->bytes[i], 0);
+		atomic_set(&speed->packets[i], 0);
+	}
+	return bin;
+}
+
+static inline void natflow_speed_add(struct natflow_speed *speed, unsigned long now,
+                                     u64 bytes, unsigned int packets)
+{
+	unsigned int bin = natflow_speed_advance(speed, now);
+
+	atomic64_add(bytes, &speed->bytes[bin]);
+	atomic_add(packets, &speed->packets[bin]);
+}
+
+static inline void natflow_speed_read(const struct natflow_speed *speed,
+                                      unsigned long now, unsigned int *bytes, unsigned int *packets)
+{
+	unsigned long last = atomic_long_read(&speed->updated);
+	unsigned int bin = (natflow_speed_bin(now) + 2) & 3;
+	u64 total;
+
+	if (ulongmindiff(now, last) > 8 * HZ) {
+		*bytes = *packets = 0;
+		return;
+	}
+	total = atomic64_read(&speed->bytes[bin]);
+	*bytes = min_t(u64, (total + 1) / 2, U32_MAX);
+	*packets = ((u64)(u32)atomic_read(&speed->packets[bin]) + 1) / 2;
+}
+
 typedef struct fakeuser_data_t {
 	uint32_t timestamp;
 	uint8_t macaddr[ETH_ALEN];
@@ -43,12 +104,7 @@ typedef struct fakeuser_data_t {
 	uint8_t auth_status;
 	uint16_t auth_rule_id;
 	uint16_t auth_rule_magic;
-	atomic_t rx_speed_jiffies;
-	atomic_t tx_speed_jiffies;
-	atomic_t rx_speed_bytes[4];
-	atomic_t rx_speed_packets[4];
-	atomic_t tx_speed_bytes[4];
-	atomic_t tx_speed_packets[4];
+	struct natflow_speed speed[2]; /* download, upload */
 	struct {
 		struct token_ctrl rx;
 		struct token_ctrl tx;

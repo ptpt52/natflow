@@ -559,7 +559,7 @@ echo 'set-token-ctrl <ip_or_ipv6> <rxbytes> <txbytes>' >/dev/natflow_userinfo_ct
 - `kickall` 分批清理所有用户的认证状态和统计。遇到 `EAGAIN`，在同一个 fd 重发完整命令以继续扫描。列表读取与 `kickall` 各有自己的扫描进度。一次扫描完成后，下次同类操作从表头开始。
 - `kick`、`set-status`、`set-token-ctrl` 找不到用户时返回 `-ENOENT`。
 - `set-token-ctrl` 单位是 Bytes/s；rx 或 tx 非 0 时启用该用户 token control，两者都为 0 时关闭。
-- 已加速的连接在下次有效保活时检查新增限速并退出双向快表。软件持续流量的采样周期为 2 秒。取消用户限速后，仍命中 QoS 规则的连接继续执行规则，其余连接可重新建表。
+- 已加速的连接在下次有效保活时检查新增限速并退出双向快表。软件持续流量通常每 2 秒采样，单槽累计 2 GiB 时提前结算。取消用户限速后，仍命中 QoS 规则的连接继续执行规则，其余连接可重新建表。
 
 ## `/dev/natflow_userinfo_queue`
 
@@ -609,7 +609,7 @@ struct natflow_userinfo_event_hdr {
 - `family` 是 `AF_INET` 或 `AF_INET6`；IPv4 地址放在 `ip[0..3]`，IPv6 地址使用完整 16 字节。
 - `idle_time` 是该 fakeuser 内部活动时间戳至今经过的秒数。
 - `ifname` 是以 NUL 结尾的用户侧三层入口设备名，更新规则与文本接口一致。
-- 计数字段与 `/dev/natflow_userinfo_ctl` 文本输出一致；速度字段来自 4 个 2 秒窗口，超过 8 秒无更新时为 0。
+- 计数字段与 `/dev/natflow_userinfo_ctl` 文本输出一致；速度字段来自 4 个 2 秒窗口，超过 8 秒无更新时为 0。字节速率按 64 位累计值计算，超过 32 位输出上限时显示 4294967295 B/s，累计字节数不受该上限影响。
 
 ### OpenWrt userinfo hotplug 分发
 
