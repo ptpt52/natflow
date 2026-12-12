@@ -682,13 +682,18 @@ static noinline bool natflow_fastnat_expire_tuple(const struct nf_conntrack_tupl
 	return found;
 }
 
+static void natflow_fastnat_expire_conn(struct nf_conn *ct, u16 path_magic)
+{
+	natflow_fastnat_expire_tuple(&ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple, path_magic, -1);
+	natflow_fastnat_expire_tuple(&ct->tuplehash[IP_CT_DIR_REPLY].tuple, path_magic, -1);
+}
+
 static void natflow_fastnat_block_conn(struct nf_conn *ct, natflow_t *nf, u16 path_magic)
 {
 	if (nf)
 		simple_set_bit(NF_FF_USER_USE_BIT, &nf->status);
 	clear_bit(NATFLOW_USER_BYPASS_BIT, &ct->status);
-	natflow_fastnat_expire_tuple(&ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple, path_magic, -1);
-	natflow_fastnat_expire_tuple(&ct->tuplehash[IP_CT_DIR_REPLY].tuple, path_magic, -1);
+	natflow_fastnat_expire_conn(ct, path_magic);
 }
 
 static bool natflow_pppoe_route(const natflow_route_t *route)
@@ -883,11 +888,28 @@ static noinline natflow_fastnat_node_t *nfn_invert_get6(natflow_fastnat_node_t *
 
 #endif
 
+static int natflow_fastnat_user_policy(struct nf_conn *ct, natflow_t *nf,
+                                       natflow_fakeuser_t *user, u16 path_magic)
+{
+	if (READ_ONCE(natflow_fakeuser_data(user)->auth_status) == AUTH_BLOCK) {
+		natflow_fastnat_block_conn(ct, nf, path_magic);
+		NATFLOW_INFO("keepalive user is AUTH_BLOCK\n");
+		return -1;
+	}
+	if (natflow_user_sync_token_ctrl(nf, user)) {
+		natflow_fastnat_expire_conn(ct, path_magic);
+		return -1;
+	}
+	return 0;
+}
+
 static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, unsigned long packets, unsigned int *speed_bytes, unsigned int *speed_packets, int hw, unsigned long current_jiffies, int account_netdev, struct nf_conn *expected_ct)
 {
 	struct nf_conn_acct *acct;
 	natflow_fastnat_node_t *nfn;
 	unsigned long diff_jiffies = 0;
+	natflow_fakeuser_t *user;
+	int ret;
 	unsigned short path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic)));
 
 	hash = hash % NATFLOW_FASTNAT_TABLE_SIZE;
@@ -1032,7 +1054,6 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 			do {
 				unsigned int hw_speed_bytes[4] = {0, 0, 0, 0};
 				unsigned int hw_speed_packets[4] = {0, 0, 0, 0};
-				natflow_fakeuser_t *user;
 				struct fakeuser_data_t *fud;
 				user = natflow_user_get(ct);
 				if (NULL == user) {
@@ -1117,16 +1138,11 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, 
 						speed_bytes[j] = speed_packets[j] = 0;
 					}
 				}
-				if (READ_ONCE(fud->auth_status) == AUTH_BLOCK) {
-					natflow_fastnat_block_conn(ct, nf, path_magic);
-					NATFLOW_INFO("keepalive ct[%pI4:%u->%pI4:%u] user is AUTH_BLOCK\n",
-					             &tuple.src.u3.ip, ntohs(tuple.src.u.all), &tuple.dst.u3.ip, ntohs(tuple.dst.u.all));
-					nf_ct_put(ct);
-					return -1;
-				}
 			} while (0);
+			/* Finish consuming the slot counters before making it reusable. */
+			ret = user ? natflow_fastnat_user_policy(ct, nf, user, path_magic) : 0;
 			nf_ct_put(ct);
-			return 0;
+			return ret;
 		}
 		NATFLOW_INFO("keepalive[%u] nfn[%pI4:%u->%pI4:%u] diff_jiffies=%u ct not found\n",
 		             hash, &nfn->saddr, ntohs(nfn->source), &nfn->daddr, ntohs(nfn->dest), (unsigned int)diff_jiffies);
@@ -1261,7 +1277,6 @@ __keepalive_ipv6_main:
 			do {
 				unsigned int hw_speed_bytes[4] = {0, 0, 0, 0};
 				unsigned int hw_speed_packets[4] = {0, 0, 0, 0};
-				natflow_fakeuser_t *user;
 				struct fakeuser_data_t *fud;
 				user = natflow_user_get(ct);
 				if (NULL == user) {
@@ -1346,16 +1361,11 @@ __keepalive_ipv6_main:
 						speed_bytes[j] = speed_packets[j] = 0;
 					}
 				}
-				if (READ_ONCE(fud->auth_status) == AUTH_BLOCK) {
-					natflow_fastnat_block_conn(ct, nf, path_magic);
-					NATFLOW_INFO("keepalive ct[[%pI6c]:%u->[%pI6c]:%u] user is AUTH_BLOCK\n",
-					             &tuple.src.u3.in6, ntohs(tuple.src.u.all), &tuple.dst.u3.in6, ntohs(tuple.dst.u.all));
-					nf_ct_put(ct);
-					return -1;
-				}
 			} while (0);
+			/* Finish consuming the slot counters before making it reusable. */
+			ret = user ? natflow_fastnat_user_policy(ct, nf, user, path_magic) : 0;
 			nf_ct_put(ct);
-			return 0;
+			return ret;
 		}
 		NATFLOW_INFO("keepalive[%u] nfn[%pI6.%u->%pI6.%u] diff_jiffies=%u ct not found\n",
 		             hash, nfn->saddr6, ntohs(nfn->source), nfn->daddr6, ntohs(nfn->dest), (unsigned int)diff_jiffies);
@@ -1509,8 +1519,9 @@ static noinline int natflow_fastnat_publish(struct nf_conn *ct, const natflow_t 
 	user = natflow_user_get(ct);
 	if (unlikely(nf_ct_is_dying(ct) ||
 	             (proto == FASTNAT_PROTO_TCP && READ_ONCE(ct->proto.tcp.state) != TCP_CONNTRACK_ESTABLISHED) ||
-	             (READ_ONCE(nf->status) & NF_FF_USER_USE) ||
-	             (user && READ_ONCE(natflow_fakeuser_data(user)->auth_status) == AUTH_BLOCK))) {
+	             (READ_ONCE(nf->status) & (NF_FF_USER_USE | NF_FF_TOKEN_CTRL)) ||
+	             (user && (test_bit(IPS_NATFLOW_USER_TOKEN_CTRL_BIT, &user->status) ||
+	                       READ_ONCE(natflow_fakeuser_data(user)->auth_status) == AUTH_BLOCK)))) {
 		natflow_fastnat_expire_tuple(tuple, path_magic, -1);
 		ret = -EAGAIN;
 	}
@@ -2842,6 +2853,7 @@ slow_fastpath:
 			d = 1;
 		}
 
+		natflow_user_sync_token_ctrl(nf, user);
 		fud = natflow_fakeuser_data(user);
 		if (d == 0) {
 			if (rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
@@ -4234,6 +4246,7 @@ slow_fastpath6:
 			d = 1;
 		}
 
+		natflow_user_sync_token_ctrl(nf, user);
 		fud = natflow_fakeuser_data(user);
 		if (d == 0) {
 			if (rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {

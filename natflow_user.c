@@ -2692,10 +2692,8 @@ static unsigned int natflow_user_forward_hook(void *priv,
 	nf = natflow_session_in(ct);
 
 	fud = natflow_fakeuser_data(user);
-	if (nf && !(nf->status & NF_FF_TOKEN_CTRL) && (IPS_NATFLOW_USER_TOKEN_CTRL & user->status)) {
-		/* tell FF this conn need token ctrl */
-		simple_set_bit(NF_FF_TOKEN_CTRL_BIT, &nf->status);
-	}
+	if (nf)
+		natflow_user_sync_token_ctrl(nf, user);
 	if (user->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.l3num == AF_INET) {
 		if (nf && !(nf->status & NF_FF_QOS_TESTED)) {
 			int i;
@@ -3354,11 +3352,13 @@ static unsigned int natflow_user_post_hook(void *priv,
 		struct nf_conn_counter *counter = acct->counter;
 		struct fakeuser_data_t *fud = natflow_fakeuser_data(user);
 		natflow_t *nf = natflow_session_get(ct);
+		bool limited = nf && natflow_user_sync_token_ctrl(nf, user);
+
 		if ((ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.l3num == AF_INET &&
 		        user->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3.ip != ct->tuplehash[CTINFO2DIR(ctinfo)].tuple.src.u3.ip) ||
 		        (ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.l3num == AF_INET6 &&
 		         memcmp(&user->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3, &ct->tuplehash[CTINFO2DIR(ctinfo)].tuple.src.u3, sizeof(union nf_inet_addr)) != 0)) {
-			if (nf && (nf->status & NF_FF_TOKEN_CTRL) && rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
+			if (limited && rx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
 				return NF_DROP;
 			} else {
 				/* download */
@@ -3384,7 +3384,7 @@ static unsigned int natflow_user_post_hook(void *priv,
 				atomic64_add(skb->len, &counter[0].bytes);
 			}
 		} else {
-			if (nf && (nf->status & NF_FF_TOKEN_CTRL) && tx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
+			if (limited && tx_token_ctrl(skb, fud, nf, &qos_stamp) < 0) {
 				return NF_DROP;
 			} else {
 				/* upload */

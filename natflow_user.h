@@ -58,6 +58,25 @@ typedef struct fakeuser_data_t {
 
 typedef struct nf_conn natflow_fakeuser_t;
 
+/* A rule and a per-user limit independently require the token path. */
+static inline bool natflow_user_sync_token_ctrl(natflow_t *nf, natflow_fakeuser_t *user)
+{
+	bool limited = test_bit(IPS_NATFLOW_USER_TOKEN_CTRL_BIT, &user->status) ||
+	               (nf && READ_ONCE(nf->qos_id));
+
+	if (nf && limited != !!(READ_ONCE(nf->status) & NF_FF_TOKEN_CTRL)) {
+		if (limited) {
+			simple_set_bit(NF_FF_TOKEN_CTRL_BIT, &nf->status);
+		} else {
+			/* An expired slot may already have been reused by another flow. */
+			simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
+			simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
+			simple_clear_bit(NF_FF_TOKEN_CTRL_BIT, &nf->status);
+		}
+	}
+	return limited;
+}
+
 #define NATFLOW_USERINFO_EVENT_VERSION 3
 
 struct natflow_userinfo_event_hdr {

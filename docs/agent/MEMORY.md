@@ -86,6 +86,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - `CONFIG_NATFLOW_PATH` 控制 fast path、vline/relay 和硬件 offload 相关能力。
 - `natflow_fastnat_node_t` 保留 64/128/192 字节布局。软件快表按单方向单 CPU 处理。每桶一个非阻塞建表位，从选槽前持有到写入和策略复核结束，竞争返回 `-EAGAIN`，允许该方向重试。转发和采样直接读取槽，持续转发刷新活动时间。在途读包和记账可能与槽复用重叠。独立的 `sample_jiffies` 用无符号差值每两秒触发采样。IPv4/IPv6 校验地址族，先判超时再判入口 ifindex，以便老化流迁移后重学。软件命中和软件保活接受恰好 25 秒的当前槽，保活刷新对端槽要求小于 25 秒。
 - `AUTH_BLOCK` 和 TCP 关闭处理按完整 tuple 和路径版本查找并撤销匹配槽。建表写入后复核用户和 TCP 状态。写入与失效同时发生时，两者均按各自所见的节点处理。FIN/RST 漏清时允许软件槽按最后刷新时间自然老化，后续流量或保活可续期。
+- 用户限速与 QoS 规则共用连接的 token 标记。保活在回写后使受限连接双向快表过期，取消用户限速时须保留规则约束。
 - L1 ingress 延迟 skb 可写化，纯桥且地址和端口保持时跳过 L3/L4 可写检查。克隆 GSO 钳制前解除 `skb_shinfo` 共享，软件分段逐段重建以太网头，MAC 各拷贝 `ETH_ALEN`。软件出口在所有分段就绪后按原始 skb 记一次，硬件接管在交付前记账，硬件回注沿用原记账。`NATFLOW_FF_JIFFIES_REFRESH`（`max(HZ / 4, 1)`）节流更新时间戳。
 - 2026-10-27 Qualcomm PPE 使用目标内核 `linux/qca_ppe_natflow.h` API v1/v2，Kbuild
   自动检测后由 `NATFLOW_HAVE_QCA_PPE` 编译独立客户端；不扩展 MTK fake ABI 或

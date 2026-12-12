@@ -559,6 +559,7 @@ echo 'set-token-ctrl <ip_or_ipv6> <rxbytes> <txbytes>' >/dev/natflow_userinfo_ct
 - `kickall` 分批清理所有用户的认证状态和统计。遇到 `EAGAIN`，在同一个 fd 重发完整命令以继续扫描。列表读取与 `kickall` 各有自己的扫描进度。一次扫描完成后，下次同类操作从表头开始。
 - `kick`、`set-status`、`set-token-ctrl` 找不到用户时返回 `-ENOENT`。
 - `set-token-ctrl` 单位是 Bytes/s；rx 或 tx 非 0 时启用该用户 token control，两者都为 0 时关闭。
+- 已加速的连接在下次有效保活时检查新增限速并退出双向快表。软件持续流量的采样周期为 2 秒。取消用户限速后，仍命中 QoS 规则的连接继续执行规则，其余连接可重新建表。
 
 ## `/dev/natflow_userinfo_queue`
 

@@ -11,6 +11,12 @@ source = (Path(__file__).resolve().parents[1] / "natflow_path.c").read_text()
 helpers = source[source.index("static __always_inline bool natflow_fastnat_match4"):
                  source.index("static bool natflow_pppoe_route")]
 
+user = (Path(__file__).resolve().parents[1] / "natflow_user.h").read_text()
+helpers += user[user.index("static inline bool natflow_user_sync_token_ctrl"):
+                user.index("#define NATFLOW_USERINFO_EVENT_VERSION")]
+helpers += source[source.index("static int natflow_fastnat_user_policy"):
+                  source.index("static int natflow_offload_keepalive_ex")]
+
 fixture = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -39,7 +45,18 @@ union addr { u32 ip, ip6[4]; struct in6_addr in6; };
 struct endpoint { union addr u3; struct { u16 all; } u; u8 l3num, protonum; };
 struct nf_conntrack_tuple { struct endpoint src, dst; };
 struct nf_conn { struct { struct nf_conntrack_tuple tuple; } tuplehash[2]; unsigned long status; };
-typedef struct { unsigned int status; } natflow_t;
+typedef struct { unsigned int status; u16 qos_id; } natflow_t;
+typedef struct { unsigned long status; int auth_status; } natflow_fakeuser_t;
+#define NF_FF_TOKEN_CTRL_BIT 5
+#define NF_FF_TOKEN_CTRL (1U << NF_FF_TOKEN_CTRL_BIT)
+#define NF_FF_ORIGINAL_CHECK_BIT 12
+#define NF_FF_REPLY_CHECK_BIT 13
+#define IPS_NATFLOW_USER_TOKEN_CTRL_BIT 17
+#define simple_clear_bit(n, p) (*(p) &= ~(1U << (n)))
+#define test_bit(n, p) (!!(*(p) & (1UL << (n))))
+#define natflow_fakeuser_data(u) (u)
+#define AUTH_BLOCK 6
+#define NATFLOW_INFO(...) ((void)0)
 typedef struct {
     u32 saddr, daddr, saddr6[4], daddr6[4];
     u16 magic, ifindex, source, dest;
@@ -109,6 +126,19 @@ static void run(int family, int protocol, u16 magic)
     reply->jiffies = jiffies;
     natflow_fastnat_block_conn(&ct, &nf, magic);
     assert(orig->magic != magic && reply->magic != magic);
+
+    orig->magic = reply->magic = magic;
+    nf.status = (1U << NF_FF_ORIGINAL_CHECK_BIT) | (1U << NF_FF_REPLY_CHECK_BIT);
+    natflow_fakeuser_t user = {.status = 1UL << IPS_NATFLOW_USER_TOKEN_CTRL_BIT};
+    assert(natflow_fastnat_user_policy(&ct, &nf, &user, magic) < 0);
+    assert(orig->magic != magic && reply->magic != magic);
+    assert(nf.status & NF_FF_TOKEN_CTRL);
+    user.status = 0;
+    nf.qos_id = 1;
+    assert(natflow_user_sync_token_ctrl(&nf, &user));
+    nf.qos_id = 0;
+    assert(!natflow_user_sync_token_ctrl(&nf, &user));
+    assert(nf.status == 0);
 }
 int main(void)
 {

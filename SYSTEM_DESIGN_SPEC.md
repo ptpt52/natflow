@@ -686,6 +686,7 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 - `NF_FF_FAIL`：fastnat/offload 失败，配合 `NF_FF_RETRY` 约 8 秒周期重试；源码没有单独的 `ORIGINAL_FAIL/REPLY_FAIL` 常量。
 - `NF_FF_BRIDGE` / `NF_FF_ROUTE`：桥转发/路由转发判断。
 - `NF_FF_QOS_TESTED` / `NF_FF_TOKEN_CTRL`：QoS 已测试/需要 token 控制。
+- 用户限速与连接的 QoS 规则独立要求 token 控制。发布时复核限速标记，保活完成计数回写后撤销受限连接的双向快表。连接辅助转发和 POST_ROUTING 按当前用户标记及 qos_id 同步控制位，两项都解除时清除双向 CHECK 以允许重新建表。
 - `NF_FF_FORCE_FASTNAT`：强制 fastnat 相关标记。
 - `NF_FF_USER_USE`：用户认证模块正在占用该流，fast path 必须暂停。
 - `NF_FF_L7_USE`：shared L7 parser 正在等待 HTTP/TLS/QUIC 解析、URL consumer 或 DPI host consumer terminal，fast path 必须暂停。
