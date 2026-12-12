@@ -30,8 +30,8 @@
 
 功能类任务建议按这个顺序展开：
 
-1. 在 `SYSTEM_DESIGN_SPEC.md` 找到相关模块和接口。
-2. 阅读对应 `natflow_*.c/.h` 的真实实现。
+1. 阅读对应 `natflow_*.c/.h` 和实际构建条件，定位入口和调用方。
+2. 对照[系统规格](../../SYSTEM_DESIGN_SPEC.md)的模块和接口说明。
 3. 明确是否会改变字符设备协议、sysctl、状态值、编译宏或数据面行为。
 4. 先实现最小行为，再更新文档和记忆。
 5. 如果存在兼容性破坏，必须在 `docs/agent/DECISIONS.md` 记录原因。
@@ -56,7 +56,7 @@ Bug 修复任务要优先形成可验证假设：
 - fast path 协作：user/auth、shared L7、DPI 等策略未完成前必须设置对应 busy bit，例如 `NF_FF_USER_USE`、`NF_FF_L7_USE` 或 `NF_FF_DPI_USE`，完成或确定放弃后再清理状态。
 - 资源归属：跨包 cache、skb/data buffer、crypto scratch、RCU buffer 都要明确 owner；attach/发布成功后调用方不再释放，失败路径必须释放或恢复。
 - 并发模型：控制面写共享规则时优先构造新对象，再用锁和 RCU 发布；读侧在 RCU 临界区内使用，释放旧对象前等待 grace period。
-- 输入解析：字符设备命令遵守 256 字节和换行协议；`sscanf`/手写 parser 必须有宽度和 NUL 兜底；数组下标和状态值必须先验证范围。
+- 输入解析：普通控制与队列命令上限 256 字节，DPI 控制 512 字节，均含换行；`sscanf`/手写 parser 必须有宽度和 NUL 兜底；数组下标和状态值必须先验证范围。
 - 封包返回：302/RST 等主动回复优先构造新 skb，明确 headroom/tailroom、长度、checksum、PPPoE/VLAN 情况；失败时保持原慢路径或 drop 语义清楚。
 - PPPoE/bridge：临时修改 `skb->protocol`、`network_header` 或 data 指针时必须有统一出口恢复，特别是等待更多 TLS/QUIC 数据和错误返回。
 - 兼容层：遇到内核 API 差异优先检查 `natflow_compat.h` 和现有宏分支，不按单一新内核 API 直接改写。
@@ -70,6 +70,7 @@ Bug 修复任务要优先形成可验证假设：
 2. `README.md` 面向部署和对接人员，写使用方式和限制。
 3. `SYSTEM_DESIGN_SPEC.md` 面向开发和审查，写内部流程和兼容约束。
 4. `docs/agent/` 面向智能体，写工作方法、索引和长期判断。
+5. 验证命令集中在[测试指南](../../tests/README.md)。示例应能从仓库根目录运行，注明外部依赖、设备独占和不可恢复的副作用。调整章节或移动文件时，复查[文档地图](../README.md)、相对路径和锚点。保留历史验证当时的范围。
 
 ## 任务交接
 

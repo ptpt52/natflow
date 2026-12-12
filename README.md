@@ -1,181 +1,50 @@
 # NATflow
 
-NATflow works by matching packets against a hash table to quickly determine forwarding information, performing necessary NAT and MAC modifications, and directly sending matched packets to the NIC, while unmatched packets follow the traditional slow path for processing.
+Natflow is a Linux kernel module for IPv4/IPv6 forwarding, NAT, user authentication, QoS and traffic classification. It learns forwarding state from conntrack and can offload eligible flows on supported hardware.
 
-NATflow 是一个 Linux 内核模块，用 Netfilter、conntrack、NAT、ipset、字符设备和可选硬件 NAT/WED offload 实现路由/NAT 快速转发、用户认证、QoS、URL/SNI 记录和主机访问控制。
+Natflow 从 Linux 路由、桥接和 conntrack 学习双向转发信息。后续报文在入口命中软件快表且通过检查时，可直接完成 NAT、二层封装和发包。硬件卸载需要配套内核和驱动。
 
-## Graph
-
-Fast Path with natflow:
+| 任务 | 从这里开始 |
+| --- | --- |
+| 编译、加载和启用 | [构建与安装](#build) · [快速启动](#start) · [硬件与驱动](#hardware) |
+| 配置网络 | [主开关、接口组与 vline](#path) · [LAN/WAN 区域](#zone) · [连接快照和清表](#conntrack) |
+| 管理用户 | [认证](#auth) · [状态与限速](#userinfo) · [用户事件和 OpenWrt hotplug](#userinfo-events) · [QoS](#qos) |
+| 记录与分类 | [Host ACL](#hostacl) · [URL 和 SNI](#url) · [DPI](#dpi) · [ipset 名称](#ipsets) |
+| 对接和排错 | [读写协议](#control) · [接口索引](#interfaces) · [常见问题](#troubleshooting) |
+| 开发和验收 | [实现规格](SYSTEM_DESIGN_SPEC.md) · [测试指南](tests/README.md) · [文档地图](docs/README.md) · [贡献入口](AGENTS.md) |
 
 ```mermaid
-graph TB
-    A[NIC] ==> B[nf_ingress]
-    B ==> K[natflow: Match hash table for info]
-    K --> |If not matched| C[PRE_ROUTING]
-    subgraph SlowPath
-        direction TB
-         C --> D[Routing Decision]
-        D --> E[FORWARD]
-        E --> F[POST_ROUTING]
-        D -.-> I[LOCAL_IN]
-        J[LOCAL_OUT] -.-> F
-    end
-    F --> G[nf_hook_egress]
-    G --> H[NIC]
-    K ==> |If matched| L["Modify packet (NAT & MAC)"]
-    L ==> |sends directly to NIC| H
-    A --> |ppe: hardware offload forward| H
+flowchart TD
+    RX[入口报文] --> HW{硬件已接管}
+    HW -->|是| TX[出口设备]
+    HW -->|否| FF{软件快表命中且允许直发}
+    FF -->|是| OUT[按需改写地址、端口和二层头]
+    OUT --> TX
+    FF -->|未命中、采样或回退| CT[连接跟踪和策略检查]
+    CT -->|允许直接转发| OUT
+    CT -->|需要协议栈| OS[原生路由、桥接或本机处理]
+    CT -->|拒绝| DROP[丢弃]
+    OS -.->|学习路径| FF
 ```
 
-## Documentation
-
-- [README.md](README.md): human-oriented user manual and external interface reference.
-- [SYSTEM_DESIGN_SPEC.md](SYSTEM_DESIGN_SPEC.md): implementation-oriented system design, internal state, constraints, and compatibility notes.
-- [AGENTS.md](AGENTS.md): startup instructions and guardrails for AI agents working in this repository.
-- [docs/agent/MEMORY.md](docs/agent/MEMORY.md): compressed long-term context for agent work.
-- [docs/agent/ROADMAP.md](docs/agent/ROADMAP.md): current development goals and priorities for future agent work.
-- [docs/agent/WORKFLOW.md](docs/agent/WORKFLOW.md): repository-as-agent-memory workflow and handoff protocol.
-- [docs/agent/DECISIONS.md](docs/agent/DECISIONS.md): durable AI/agent repository decisions.
-- [docs/agent/TASK_TEMPLATE.md](docs/agent/TASK_TEMPLATE.md): structured task template for future agent work.
-
-## Notes
-
-**natflow** is a versatile and high-performance network acceleration solution that provides the following key features:
-
-1. **Fastpath for High-Speed Packet Forwarding**
-   - Implements a software-based fast path for rapid packet forwarding.
-   - Works on any platform, delivering exceptional forwarding performance.
-2. **Hardware NAT (hwnat) Support**
-   - For specific platforms like **MT7621**, **MT7622**, **MT7981**, **MT7986**, and others, **natflow** provides hardware NAT support, enabling hardware-based acceleration for even higher performance.
-   - Requires kernel patches for proper integration.
-3. **User Identification and Traffic Auditing**
-   - Identifies individual IP users and monitors their traffic and speed.
-   - Provides detailed traffic auditing for user-level insights.
-4. **Traffic Control (QoS)**
-   - Enables bandwidth management and traffic shaping for users.
-   - Ensures fair usage and optimized network performance.
-5. **Internet Access Control**
-   - Allows or blocks internet access for specific users based on policies.
-6. **URL Auditing (urllogger)**
-   - Monitors and logs the domains or URLs accessed by users.
-   - Offers visibility into user browsing behavior.
-7. **Website Access Control**
-   - Matches user traffic against defined rules to restrict access to specific websites.
-
-**natflow** combines software fast path, hardware acceleration on supported platforms, and advanced user management and auditing features, making it suitable for performance-critical and policy-driven network environments.
-
-## Natflow Hardware Acceleration Overview
-
-构建 natflow 镜像时，通过构建配置排除 Netfilter flowoffload 模块。
-natflow 固定使用 conntrack bit 15（内核的 `IPS_HW_OFFLOAD` 位）作为用户策略 bypass。
-conntrack 因此也会把 bypass 软件流显示为 `HW_OFFLOAD`。在 SNAT 端口紧张时，
-内核可能跳过本可回收的 TCP TIME_WAIT 端口。
-
-### Qualcomm PPE 控制面（配套内核 API v1/v2）
-
-配套 qualcommax 内核提供 `linux/qca_ppe_natflow.h` 后，Kbuild 自动检测接口，
-并在 PPE、`CONFIG_NATFLOW_PATH`、netfilter ingress 均启用时编译客户端。
-支持 IPQ807x/IPQ60xx 同一 PPE 的两个原生有线端口间 IPv4 TCP/UDP 路由和
-单侧 NAT。API v2 增加单层 802.1Q、PPPoE 和 VLAN 上拨号；API v1 内核仍只
-接管无显式封装的连接，旧客户端也可继续使用 v1 提交接口。QinQ、802.1ad、
-IPv6、纯桥接、conntrack zone、软件 token control 以及外部设备仍走软件路径。
-此接口不改变 MTK/Airoha 的私有 netdev ABI。
-
-PPE 使用有界异步队列处理双向连接，排队与真正 READY 分开，失败回滚两方向。
-natflow 保留 conntrack 引用，验证双向软件槽位、各槽位发布代次、path generation
-和当前策略；软件 hash 不等于 PPE 的硬件索引。驱动每秒轮询活动性和真实计数，
-反馈 conntrack/fakeuser 统计及保活；bridge/VLAN 统计由 PPE 计入，避免重复。
-仅 age 变化时只能估计活动性，不能补造 bytes/packets，实际计数能力需要实机核验。
-VLAN/PPPoE 信息从实际收包学习，不保留 PPP socket 指针；每个方向带上独立
-VID/SID 和 IP MTU。后端先准备双向入口分类及会话，再下发流，避免入方向先
-建立时使用错误 VSI。硬件出口 MTU 同时受路径 IP MTU 和物理帧大小限制。
-会话、MAC、VID 或 MTU 变化会使旧请求失效；PPP/VLAN 设备事件立即撤销现存
-硬件项，待安装请求仍需通过客户端复核。重学时清除旧 VLAN 标记。
-
-测试时通过 `/dev/natflow_ctl` 写入以换行结束的 `hwnat=1`、`disabled=0`。
-`hwnat=0` 和 `disabled=1` 会先停止准入、
-等待在途提交退出，再同步排空队列、表项及回调；模块卸载在释放软件表前执行同样清理。
-改变软件路径代次、连接关闭、用户封禁或 token control 生效后，旧请求不再保活，
-后端轮询会撤销硬件项。DKMS 源码包含异步客户端及两个后端的适配头。
-
-该路径已提供主机状态测试和编译验证入口；设备启动、NAT 正确性、硬件统计和
-真实流量压力测试仍需在目标设备完成。
-
-### ZTE ZX279133 NPPT（SR1010）
-
-在 X-Wrt 的 ZTE 构建配置中分别选择 `kmod-natflow` 和
-`kmod-zte-fnoffload`。NPPT 的硬件规则由 natflow 下发。
-NPPT 客户端需要 `linux/zte_nppt_natflow.h` 的 v2 API、netfilter ingress
-和 `CONFIG_NATFLOW_PATH`。natflow 加载时绑定已加载的 `fnoffload`，
-后端缺席时走软件路径。手动加载时先加载 `fnoffload`，再加载 natflow，
-并通过 `/dev/natflow_ctl` 设置 `disabled=0` 和 `hwnat=1`。
-
-硬件转发覆盖已授权用户的有线 LAN ↔ WAN IPv4 TCP/UDP NAT。支持物理 WAN
-直接拨 PPPoE，也可在直接挂载于物理 WAN 的 macvlan 上拨号，受 WAN 硬件接收 MAC
-槽位限制。单层 802.1Q 支持添标签、剥标签和 VID 改写。PPPoE 叠加 VLAN、
-QinQ、IPv6 和受 QoS 限速的路径由软件处理。两方向各用一个硬件计数槽，最多
-512 条双向连接。包数和 IP 字节数会回填 conntrack 和用户统计，PPPoE 会话匹配时
-也会补记逻辑 PPP 接口。更新用户策略或拨号重连会使旧硬件规则退出。
-认证、用户、QoS 和 zone 的完整命令在校验通过后、应用变更前排空硬件规则。半行、空白、被拒绝的命令、`print_zone` 和数值未变的认证设置不会排空。硬件失效操作失败时，策略写入返回 `EIO`，旧策略继续生效，驱动重试删除。若一条命令分多次写入，遇到 `EIO` 后应重发完整命令。
-`disabled=1` 或 `hwnat=0` 会停止新规则准入，并通过 `EIO` 报告未排空的规则。
-
-在配套 X-Wrt 内核中，切换为 WAN 型的 RTL8372N 端口可作为第二 WAN，支持无标签
-IPoE 和 PPPoE。端口角色由防火墙 WAN 区同步。第二 WAN 线路叠加用户 VLAN 时走软件路径。
-natflow 对各端口组合使用同一套双向请求，由 ZTE 驱动根据实际端口和微码能力下表。
-支持该能力的内核可在加载 `fnoffload` 时传入 `lan_lan_offload=1`，实验启用两
-个 LAN 型端口间的无标签 IPv4 NAT。默认关闭，实机转发和统计仍待验证。两个 WAN
-型端口间的连接由软件处理。
-
-### Hardware Acceleration Support on X-WRT
-
-**Natflow** supports hardware acceleration on [X-WRT](https://github.com/x-wrt/x-wrt), providing high-performance NAT and packet forwarding capabilities.
-
-### Supported Platforms
-
-Hardware NAT (Hwnat) support:
-
-- Platforms: **MT7621**, **MT7622**, **MT7981**, **MT7986**
-- Enables efficient hardware-based NAT forwarding.
-
-Hwnat with WED support:
-
-- Platforms: **MT7622**, **MT7981**, **MT7986**
-- Combines hardware NAT acceleration with WED (Wireless Ethernet Dispatch) support to optimize both WiFi and wired traffic.
-
-### Supported Forwarding Paths
-
-Port-to-port Hwnat forwarding:
-
-- `Port --> PPE --> Port`
-- `Port <-- PPE <-- Port`
-
-WiFi-to-port Hwnat forwarding:
-
-- `WiFi --> CPU --> PPE --> Port`
-- `WiFi <-- CPU <-- PPE <-- Port`
-
-WiFi-to-port Hwnat forwarding with WED support:
-
-- `WiFi --> CPU --> PPE --> Port`
-- `WiFi <-- PPE <-- Port`
-
-## 使用手册与对外接口说明
-
-本节面向部署和对接人员。更完整的内部实现、数据结构、状态位和兼容性限制见 [SYSTEM_DESIGN_SPEC.md](SYSTEM_DESIGN_SPEC.md)。
+<a id="build"></a>
 
 ## 构建与安装
 
-常用构建：
+在仓库根目录运行以下命令。需要 C 编译器、GNU Make 和与目标内核匹配的已配置内核构建树。外部模块的依赖由目标内核提供，常用组合为软件转发、URL 记录和 Host ACL。
 
 ```sh
 make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER"
 ```
 
-只构建基础控制面时可以直接：
+基础构建包含主控制、zone、用户、QoS 和 conntrack 接口。需要 DPI 时，在同一条命令中显式添加 `CONFIG_NATFLOW_DPI`。以下两种配置按需选择。
 
 ```sh
+# 基础构建
 make
+
+# 同时启用 PATH、URLLOGGER 和 DPI
+make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NATFLOW_DPI"
 ```
 
 常用编译宏：
@@ -218,7 +87,7 @@ make KERNELRELEASE=6.6.1 EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_UR
 
 从其他目录可用 `make -C /path/to/natflow` 构建，`make -j` 的并行设置会传给 Kbuild。
 
-DKMS 入口：
+DKMS 生成的 Makefile 默认启用 PATH 和 URLLOGGER。`src_install` 会复制源码并生成配置。下列安装与卸载命令按需分别运行，需要管理员权限。
 
 ```sh
 make -f Makefile.dkms install
@@ -230,7 +99,7 @@ make -f Makefile.dkms uninstall
 ```sh
 natflow_dkms_test_dir=$(mktemp -d /tmp/natflow-dkms.XXXXXX)
 make -f Makefile.dkms src_install DKMS_DEST="$natflow_dkms_test_dir"
-make -C "$natflow_dkms_test_dir" PWD="$natflow_dkms_test_dir"
+make -C "$natflow_dkms_test_dir"
 ```
 
 加载模块时内核日志会打印 `version=<NATFLOW_VERSION>` 和 major/minor。设备节点通常由内核 device/class 机制创建；如果系统没有自动创建设备节点，请根据 `dmesg` 中打印的 major/minor 手动处理。
@@ -240,9 +109,10 @@ make -C "$natflow_dkms_test_dir" PWD="$natflow_dkms_test_dir"
 GSO 和全部 TSO 变体。更新只作用于设备 `hw_features` 中可配置的位，并由网络
 核心和驱动应用；可使用 `ethtool -k <设备名>` 检查最终生效状态。
 
-## Warning
+<details>
+<summary>Linux 4.10 以前的 ingress 兼容补丁</summary>
 
-Since `kernel < 4.10` cannot handle `NF_STOLEN` in ingress hook correctly, a kernel patch is needed:
+旧内核若未正确处理 ingress hook 的 `NF_STOLEN`，请先核对目标树是否已经回移相关修复。以下差异供适配这类内核时参考。
 
 ```diff
 diff --git a/include/linux/netfilter_ingress.h b/include/linux/netfilter_ingress.h
@@ -281,58 +151,185 @@ index f39276d1c2d7..905597547b08 100644
         return ret;
 ```
 
+</details>
+
+<a id="start"></a>
+
 ## 快速启动
 
-典型流程：
+先确认设备已有可用的路由、转发和防火墙配置。以下示例假设模块包含 PATH，LAN 接口为 `br-lan`，WAN 接口为 `pppoe-wan`。请替换为实际接口名。以下操作需要设备写权限，在已运行的系统上先读取现有配置。
 
 ```sh
-# 1. 加载模块后查看主控制面
+# 已安装模块时加载。由固件自动加载的系统可跳过此步
+modprobe natflow
 cat /dev/natflow_ctl
+cat /dev/natflow_zone_ctl
 
-# 2. 设置 zone
+# 为已有接口设置区域并立即刷新匹配
 echo 'lan_zone 1=br-lan' >/dev/natflow_zone_ctl
 echo 'wan_zone 2=pppoe-wan' >/dev/natflow_zone_ctl
 echo 'update_match' >/dev/natflow_zone_ctl
 
-# 3. 开启 fast path
+# 仅在主控制输出包含 hwnat 时，用下行选择纯软件转发
+# echo 'hwnat=0' >/dev/natflow_ctl
 echo 'disabled=0' >/dev/natflow_ctl
-
-# 4. 可选：开启用户认证/URL logger
-echo 'disabled=0' >/dev/natflow_user_ctl
-echo 1 >/proc/sys/urllogger_store/enable
+cat /dev/natflow_ctl
 ```
 
-所有写入字符设备的命令都必须以换行结束。`echo` 默认带换行，`echo -n` 不适合直接写控制命令。
+若只在本地编译了 `natflow.ko`，先加载目标内核依赖，再用 `insmod ./natflow.ko` 代替 `modprobe natflow`。检查主控制输出中独立的 `disabled=0` 配置行。它表示转发开关已打开，具体连接是否加速还取决于路径学习、策略和入口条件。
+
+| 能力 | 模块初始化时 | 开启位置 |
+| --- | --- | --- |
+| 软件快速转发 | `disabled=1` | 向 `/dev/natflow_ctl` 写 `disabled=0` |
+| 硬件卸载 | 编译了后端时 `hwnat=1`，仍受转发总开关限制 | [核实平台支持](#hardware)后向主控制写 `hwnat=1` |
+| 用户认证 | `disabled=1` | 配好 [认证规则](#auth)后向 `/dev/natflow_user_ctl` 写 `disabled=0` |
+| URL 记录与 Host ACL | `enable=0` | 向 `/proc/sys/urllogger_store/enable` 写 `1`。记录事件还需要 [reader](#url) |
+| DPI 分类 | `enable=0` | 向 `/dev/natflow_dpi_ctl` 写 `enable=1`。只观测分类计数时无需打开事件队列 |
+
+**关闭快速转发**时向 `/dev/natflow_ctl` 写 `disabled=1`。该命令不清空 conntrack。两个 `disabled` 开关独立，固件启动脚本也可能覆盖初始值。
+
+<a id="hardware"></a>
+
+## 硬件卸载与驱动
+
+构建 natflow 镜像时，通过构建配置排除 Netfilter flowoffload 模块。
+natflow 固定使用 conntrack bit 15（内核的 `IPS_HW_OFFLOAD` 位）作为用户策略 bypass。
+conntrack 因此也会把 bypass 软件流显示为 `HW_OFFLOAD`。在 SNAT 端口紧张时，
+内核可能跳过本可回收的 TCP TIME_WAIT 端口。
+
+<a id="qca"></a>
+
+### Qualcomm PPE 控制面（配套内核 API v1/v2）
+
+配套 qualcommax 内核提供 `linux/qca_ppe_natflow.h` 后，Kbuild 自动检测接口，
+并在 PPE、`CONFIG_NATFLOW_PATH`、netfilter ingress 均启用时编译客户端。
+支持 IPQ807x/IPQ60xx 同一 PPE 的两个原生有线端口间 IPv4 TCP/UDP 路由和
+单侧 NAT。API v2 增加单层 802.1Q、PPPoE 和 VLAN 上拨号；API v1 内核仍只
+接管无显式封装的连接，旧客户端也可继续使用 v1 提交接口。QinQ、802.1ad、
+IPv6、纯桥接、conntrack zone、软件 token control 以及外部设备仍走软件路径。
+此接口不改变 MTK/Airoha 的私有 netdev ABI。
+
+PPE 使用有界异步队列处理双向连接，排队与真正 READY 分开，失败回滚两方向。
+natflow 保留 conntrack 引用，验证双向软件槽位、各槽位发布代次、path generation
+和当前策略；软件 hash 不等于 PPE 的硬件索引。驱动每秒轮询活动性和真实计数，
+反馈 conntrack/fakeuser 统计及保活；bridge/VLAN 统计由 PPE 计入，避免重复。
+仅 age 变化时只能估计活动性，不能补造 bytes/packets，实际计数能力需要实机核验。
+VLAN/PPPoE 信息从实际收包学习，不保留 PPP socket 指针；每个方向带上独立
+VID/SID 和 IP MTU。后端先准备双向入口分类及会话，再下发流，避免入方向先
+建立时使用错误 VSI。硬件出口 MTU 同时受路径 IP MTU 和物理帧大小限制。
+会话、MAC、VID 或 MTU 变化会使旧请求失效；PPP/VLAN 设备事件立即撤销现存
+硬件项，待安装请求仍需通过客户端复核。重学时清除旧 VLAN 标记。
+
+测试时通过 `/dev/natflow_ctl` 写入以换行结束的 `hwnat=1`、`disabled=0`。
+`hwnat=0` 和 `disabled=1` 会先停止准入、
+等待在途提交退出，再同步排空队列、表项及回调；模块卸载在释放软件表前执行同样清理。
+改变软件路径代次、连接关闭、用户封禁或 token control 生效后，旧请求不再保活，
+后端轮询会撤销硬件项。DKMS 源码包含异步客户端及两个后端的适配头。
+
+设备启动、NAT 正确性、硬件统计和压力测试需在带配套内核与驱动的目标设备上验证。
+
+<a id="zte"></a>
+
+### ZTE ZX279133 NPPT（SR1010）
+
+在 X-Wrt 的 ZTE 构建配置中分别选择 `kmod-natflow` 和
+`kmod-zte-fnoffload`。NPPT 的硬件规则由 natflow 下发。
+NPPT 客户端需要 `linux/zte_nppt_natflow.h` 的 v2 API、netfilter ingress
+和 `CONFIG_NATFLOW_PATH`。natflow 加载时绑定已加载的 `fnoffload`，
+后端缺席时走软件路径。手动加载时先加载 `fnoffload`，再加载 natflow，
+并通过 `/dev/natflow_ctl` 设置 `disabled=0` 和 `hwnat=1`。
+
+硬件转发覆盖已授权用户的有线 LAN ↔ WAN IPv4 TCP/UDP NAT。支持物理 WAN
+直接拨 PPPoE，也可在直接挂载于物理 WAN 的 macvlan 上拨号，受 WAN 硬件接收 MAC
+槽位限制。单层 802.1Q 支持添标签、剥标签和 VID 改写。PPPoE 叠加 VLAN、
+QinQ、IPv6 和受 QoS 限速的路径由软件处理。两方向各用一个硬件计数槽，最多
+512 条双向连接。包数和 IP 字节数会回填 conntrack 和用户统计，PPPoE 会话匹配时
+也会补记逻辑 PPP 接口。更新用户策略或拨号重连会使旧硬件规则退出。
+认证、用户、QoS 和 zone 的完整命令在校验通过后、应用变更前排空硬件规则。半行、空白、被拒绝的命令、`print_zone` 和数值未变的认证设置不会排空。硬件失效操作失败时，策略写入返回 `EIO`，旧策略继续生效，驱动重试删除。若一条命令分多次写入，遇到 `EIO` 后应重发完整命令。
+`disabled=1` 或 `hwnat=0` 会停止新规则准入，并通过 `EIO` 报告未排空的规则。
+
+在配套 X-Wrt 内核中，切换为 WAN 型的 RTL8372N 端口可作为第二 WAN，支持无标签
+IPoE 和 PPPoE。端口角色由防火墙 WAN 区同步。第二 WAN 线路叠加用户 VLAN 时走软件路径。
+natflow 对各端口组合使用同一套双向请求，由 ZTE 驱动根据实际端口和微码能力下表。
+支持该能力的内核可在加载 `fnoffload` 时传入 `lan_lan_offload=1`，实验启用两
+个 LAN 型端口间的无标签 IPv4 NAT。默认关闭，实机转发和统计仍待验证。两个 WAN
+型端口间的连接由软件处理。
+
+### MediaTek 与 Airoha
+
+[X-Wrt](https://github.com/x-wrt/x-wrt) 配套内核通过私有接口支持硬件转发。表容量、回注索引和无线能力取决于目标内核的补丁与驱动。软件快表命中和硬件成功下发应分别观测。
+
+| 平台或路径 | 适用条件 |
+| --- | --- |
+| MediaTek 有线 PPE | 包括 MT7621、MT7622、MT7981、MT7986 等配套平台。有线端口间流量可直接经 PPE 转发 |
+| MediaTek 无线 | MT7622、MT7981、MT7986 等平台需配套 WED。普通外部设备路径包含 CPU，支持 WED 的路径可由 PPE 直接送往无线设备 |
+| Airoha | AN7563 PPE 的 SRAM 哈希与 AN758x NPU 无线开关依赖不同的内核宏，见[构建规格](SYSTEM_DESIGN_SPEC.md#build) |
+
+硬件控制和统计口径见[主控制设备](#path)。更多限制见[实现规格](SYSTEM_DESIGN_SPEC.md#offload)。
+
+<a id="control"></a>
 
 ## 公共控制协议
 
-这些字符设备大多采用相同的控制协议：
+### 命令如何生效
 
-- 单行命令最大 `256` 字节（包括结尾换行）；DPI 控制设备保留 `512` 字节上限。
-- 一条命令必须以 `\n` 结束。
-- `cat /dev/*_ctl` 通常会输出 usage 和可重放配置。
-- 未识别命令多数情况下只写内核日志并返回已消费字节；三个 `natflow_*_queue` 的写接口只接受 `cache=N`，未识别命令返回 `-EINVAL`。
-- `natflow_userinfo_ctl` 支持 partial read，用户 buffer 小于单条记录时会分多次读取完成。三个 `natflow_*_queue` 不会拆分单条记录；用户 buffer 小于单条记录时返回 `-EINVAL`，buffer 足够时一次 `read()` 可返回多条完整记录。
-- `/dev/natflow_userinfo_queue`、`/dev/natflow_urllogger_queue` 和 `/dev/natflow_dpi_queue` 都只允许一个 reader。长期采集程序应以 `O_RDWR` 打开并保持 fd，写入 `cache=N\n` 设置最多缓存 N 条事件后才会缓存新事件；写入 `cache=0\n` 会关闭缓存并清空未读事件。
-- 普通 `*_ctl` 设备和三个事件队列按每次 `open` 保存半行，关闭时丢弃。同一 open 经 `dup`/`fork` 共享的 fd 使用同一缓冲，单次写入串行，多次写入组成的命令仍需调用方串行。
-- `write()` 可能只消费前导空白或一行，应按返回长度继续写剩余字节；`EAGAIN` 重试完整命令。跨多条命令的配置重载不是事务，生产脚本仍应串行整个重载过程。
+- 普通控制设备和队列每行最多 **256 字节**，`/dev/natflow_dpi_ctl` 最多 **512 字节**，都包含结尾的换行符。`echo` 默认加换行。达到上限仍没有换行时返回 `EINVAL`，丢弃该行。
+- 每次 `open` 独立保存未完成的行，关闭时丢弃。`dup` 和 `fork` 共享同一份缓冲。一次 `write()` 至多执行一条命令，也可能只消费前导空白。正返回值表示已消费的字节数，继续写剩余部分。
+- 命令执行报错后该行已丢弃。分批操作若返回 `EAGAIN`，在同一 fd 上重发完整命令。多条命令的重载由调用方串行，途中失败时前面的修改可能已生效。
+- 普通控制设备可能忽略未知命令并返回已消费长度，写完请读回相关状态。DPI 控制设备和三个事件队列会对未知命令返回 `EINVAL`。队列只接受 `cache=N`，N 为十进制无符号整数。
+
+### 读取时如何处理返回值
+
+| 对象 | `read()` 返回 0 | 缓冲区和重试 |
+| --- | --- | --- |
+| 配置与状态 | 本次输出读完 | 重新打开可查看最新值。输出可能包含说明、计数等只读信息 |
+| 用户和连接快照 | 本轮遍历完成 | 支持短读。返回 `EAGAIN` 时用同一个 fd 继续读。扫描期间连接仍可能变化 |
+| 三个事件队列 | 暂无可读事件 | 保留 fd 并继续等待。一批可含多条完整记录，首条放不下时返回 `EINVAL` |
+
+<a id="queues"></a>
+
+### 如何持续读取事件
+
+1. 每个队列各自只允许一个打开者，以 `O_RDWR` 打开。第二次打开会返回 `EBUSY`。打开时队列为空，默认不缓存。
+2. 在同一个文件描述符上写入 `cache=N\n`，N 是要缓存的最大记录数。先开启缓存再产生测试流量。队列满时新事件会丢失。
+3. 用 `poll()`、`select()` 或 `epoll` 等待可读，循环 `read()` 到返回 0 后继续等待。URL 队列需要[定时重查](#url)。按每条记录的 `version`、`header_len` 和 `record_len` 校验并解析整批数据。
+4. 写入 `cache=0\n` 或关闭最后一个引用会清空未读事件并关闭缓存。因此单独用 `echo` 设置后再用 `cat` 打开无法持续采集。
+
+| 队列 | 当前格式 | 读取程序 |
+| --- | --- | --- |
+| [用户事件](#userinfo-events) | v3，固定 102 字节 | [userinfo-reader.c](docs/examples/userinfo-reader.c) |
+| [URL/SNI](#url) | v2，62 字节头加 host 和 URI | [urllogger-reader.c](docs/examples/urllogger-reader.c) |
+| [DPI](#dpi) | v3，固定 78 字节 | [natflow-dpi-reader.c](tools/natflow-dpi-reader.c) |
+
+<a id="interfaces"></a>
 
 ## 对外接口总览
 
-| 接口 | 类型 | 用途 |
+| 接口 | 构建条件 | 用途 |
 | --- | --- | --- |
-| `/dev/natflow_ctl` | char device | 全局 fast path、debug、HWNAT、ifname group、vline/relay。 |
-| `/dev/natflow_zone_ctl` | char device | LAN/WAN zone 配置和刷新。 |
-| `/dev/natflow_user_ctl` | char device | 认证规则、认证开关、portal 重定向和 bypass ipset。 |
-| `/dev/natflow_userinfo_ctl` | char device | 用户状态读取、踢用户、设置认证状态、单用户限速。 |
-| `/dev/natflow_userinfo_queue` | char device | 认证二进制事件队列，只允许一个 reader，默认不缓存，空读返回 0，支持 `poll()`。 |
-| `/dev/natflow_qos_ctl` | char device | 全局 QoS 规则和 `tc_classid_mode`。 |
-| `/dev/hostacl_ctl` | char device | Host ACL 规则和默认动作。 |
-| `/dev/natflow_urllogger_queue` | char device | URL/SNI/ACL 命中二进制事件队列，只允许一个 reader，默认不缓存。 |
-| `/dev/natflow_dpi_ctl` | char device | DPI enable 状态、固定 catalog 信息、统计和事件清理。 |
-| `/dev/natflow_dpi_queue` | char device | DPI 二进制事件队列，只允许一个 reader，默认不缓存，当前输出 domain/fixed-protocol match v3 固定头事件、original tuple 和 evidence direction。 |
-| `/dev/natflow_conntrackinfo_ctl` | char device | conntrack 文本快照。 |
-| `/proc/sys/urllogger_store/*` | sysctl | URL logger 开关、合并窗口和当前队列条数。 |
+| [`/dev/natflow_ctl`](#path) | 基础，转发命令依赖 PATH | 版本、日志、软件和硬件转发、接口组、vline/relay |
+| [`/dev/natflow_zone_ctl`](#zone) | 基础 | LAN/WAN 区域配置和刷新 |
+| [`/dev/natflow_user_ctl`](#auth) | 基础 | 认证规则、开关、portal 重定向和旁路名单 |
+| [`/dev/natflow_userinfo_ctl`](#userinfo) | 基础 | 用户快照、认证状态、单用户限速、踢用户 |
+| [`/dev/natflow_userinfo_queue`](#userinfo-events) | 基础 | 用户认证和来源变化事件 |
+| [`/dev/natflow_qos_ctl`](#qos) | 基础 | 全局 QoS 规则、缓存延迟和 classid 模式 |
+| [`/dev/natflow_conntrackinfo_ctl`](#conntrack) | 基础 | 连接快照和连接清理 |
+| [`/dev/hostacl_ctl`](#hostacl) | URLLOGGER | 主机访问规则和默认动作 |
+| [`/dev/natflow_urllogger_queue`](#url) | URLLOGGER | URL、SNI 和 ACL 事件 |
+| [`/proc/sys/urllogger_store/*`](#url) | URLLOGGER | URL 与 Host ACL 开关、合并窗口、队列条数 |
+| [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、固定目录信息、计数、事件清理 |
+| [`/dev/natflow_dpi_queue`](#dpi) | DPI | 应用和协议匹配事件 |
+
+**同名命令的作用范围**
+
+| 命令 | 写入设备 | 影响 |
+| --- | --- | --- |
+| `update_magic` | `/dev/natflow_ctl` | 作废已有转发路径，触发重新学习 |
+| `update_magic` | `/dev/natflow_user_ctl` | 更新认证规则版本 |
+| `kickall` | `/dev/natflow_userinfo_ctl` | 分批清理用户认证状态和统计 |
+| `kickall` | `/dev/natflow_conntrackinfo_ctl` | 同步清理普通连接，影响现有 NAT 和转发 |
+
+<a id="path"></a>
 
 ## `/dev/natflow_ctl`
 
@@ -352,7 +349,7 @@ cat /dev/natflow_ctl
 | `hwnat_wed_disabled=0/1` | MTK WED 或配套 Airoha NPU 平台的无线硬件 offload 开关；0 允许各自支持的无线硬件路径，非零强制软件 extdev。 |
 | `delay_pkts=<n>` | fastnat 建立前延迟若干包。 |
 | `go_slowpath_if_no_qos=0/1` | 无 QoS 命中时是否走慢路径。 |
-| `ifname_group_type=<n>` | 接口组过滤模式。 |
+| `ifname_group_type=<n>` | 0 不过滤，1 仅允许双向路径都在组内的连接，2 排除双向路径都在组内的连接。 |
 | `ifname_group_clear` | 清空接口组标记。 |
 | `ifname_group_add=<ifname>` | 把接口加入接口组。 |
 | `list_net_device` | 把当前 netdev 信息打印到内核日志。 |
@@ -376,7 +373,7 @@ path magic，强制软件连接重学；旧硬件规则由后续 keepalive 撤�
 接口（如 `pppoe-wan`）的 RX/TX。接口由慢路径的 PPP 入口及 IP POST_ROUTING
 出口学习，不按名字或 IP 地址猜测。补账时按已学到的 ifindex 重新查找当前
 `init_net` PPP 接口；找不到、接口不可用或没有可写统计资源时只跳过该项，
-不会阻塞软件或硬件 fast path。软件按现有约两秒采样回写，硬件按后端
+不会阻塞软件或硬件 fast path。软件按约 2 秒或单槽累计 2 GiB 采样回写，硬件按后端
 keepalive 回写，Qualcomm 的 bridge/VLAN 统计开关不屏蔽这项 PPP 补账。仅补
 绕过 PPP 层的流量，纯桥接 PPPoE 和仍经过逻辑 PPP 设备的转发不重复补记。
 采样/慢快路径直接转发的当前包独立补账；若它已经过原生 PPP 接收，则跳过该
@@ -448,6 +445,8 @@ echo 'vline_apply' >/dev/natflow_ctl
 - `vline_add=br-lan,<wan-dev>,ipv6` 只处理 IPv6 虚拟桥接；IPv4 仍应按原 NAT/路由路径处理。
 - `vline_apply` 前两端设备必须已存在；WAN 设备名变化时需要重新下发配置。
 
+<a id="zone"></a>
+
 ## `/dev/natflow_zone_ctl`
 
 读取：
@@ -456,7 +455,7 @@ echo 'vline_apply' >/dev/natflow_ctl
 cat /dev/natflow_zone_ctl
 ```
 
-命令：
+以下命令按需选用。`clean` 会清空区域配置。
 
 ```sh
 echo 'lan_zone <id>=<if_name>' >/dev/natflow_zone_ctl
@@ -473,6 +472,8 @@ echo 'clean' >/dev/natflow_zone_ctl
 - `<if_name>` 支持用 `+` 做前缀匹配，例如 `eth+`。
 - `update_match` 会刷新当前所有 netdev 的 zone 标记。
 - 当前实现中 `clean` 只清规则；为了让已有设备的缓存标记失效，清理后应执行一次 `update_match`。
+
+<a id="auth"></a>
 
 ## `/dev/natflow_user_ctl`
 
@@ -491,7 +492,7 @@ cat /dev/natflow_user_ctl
 | `update_magic` | 递增认证规则代际，使用户重新匹配规则。 |
 | `dst_bypasslist_name=<ipset>` | 设置目的地址 bypass ipset；空值清除。 |
 | `src_bypasslist_name=<ipset>` | 设置源地址 bypass ipset；空值清除。 |
-| `auth id=<id>,szone=<zone>,type=<web|auto>,sipgrp=<ipset>[,ipwhite=<ipset>][,macwhite=<ipset>]` | 添加认证规则。 |
+| `auth id=<id>,szone=<zone>,type=<type>,sipgrp=<ipset>[,ipwhite=<ipset>][,macwhite=<ipset>]` | 添加认证规则。`type` 取 `web` 或 `auto`。 |
 | `redirect_ip=<a.b.c.d>` | 设置 portal/redirect 目的 IPv4。 |
 | `redirect_ip6=<ipv6_addr>` | 设置 portal/redirect 目的 IPv6。如果未设置（默认为 `::`），IPv6 重定向请求将回滚使用 `redirect_ip` 提供的 IPv4 地址作为目标。 |
 | `no_flow_timeout=<seconds>` | 设置无流量用户超时。 |
@@ -530,6 +531,8 @@ cat /dev/natflow_user_ctl
 | `AUTH_TYPE_AUTO` | 1 |
 | `AUTH_TYPE_WEB` | 2 |
 
+<a id="userinfo"></a>
+
 ## `/dev/natflow_userinfo_ctl`
 
 读取当前用户：
@@ -544,7 +547,7 @@ cat /dev/natflow_userinfo_ctl
 ip_or_ipv6,mac,auth_type,auth_status,rule_id,idle_time,rx_pkts:rx_bytes,tx_pkts:tx_bytes,rx_speed_pkts:rx_speed_bytes,tx_speed_pkts:tx_speed_bytes,ifname
 ```
 
-命令：
+按需选择单条命令。只处理一个用户时使用 `kick <ip_or_ipv6>`，`kickall` 会影响全部用户。
 
 ```sh
 echo 'kickall' >/dev/natflow_userinfo_ctl
@@ -563,20 +566,11 @@ echo 'set-token-ctrl <ip_or_ipv6> <rxbytes> <txbytes>' >/dev/natflow_userinfo_ct
 - `set-token-ctrl` 单位是 Bytes/s；rx 或 tx 非 0 时启用该用户 token control，两者都为 0 时关闭。
 - 已加速的连接在下次有效保活时检查新增限速并退出双向快表。软件持续流量通常每 2 秒采样，单槽累计 2 GiB 时提前结算。取消用户限速后，仍命中 QoS 规则的连接继续执行规则，其余连接可重新建表。
 
+<a id="userinfo-events"></a>
+
 ## `/dev/natflow_userinfo_queue`
 
-读取方式：
-
-用户态应以 `O_RDWR` 打开并保持 fd，先向同一个 fd 写入 `cache=N\n` 设置最多缓存 N 条事件，再使用 `poll()`、`select()` 或 `epoll` 等待可读后循环 `read()` 固定头事件；如果读缓冲能容纳多条固定头，单次 `read()` 会尽量返回多条完整事件。不要用 `cat` 作为长期采集程序。
-
-行为：
-
-- 队列为空时 `read()` 返回 0；`poll()` 在有事件时返回 readable。
-- `read()` 不返回半条事件；用户 buffer 小于 `sizeof(struct natflow_userinfo_event_hdr)` 时返回 `-EINVAL`。
-- 同一时间只允许一个 reader，第二个打开会返回 `-EBUSY`。
-- 默认不缓存；reader 打开时会清空残留事件，事件只在 reader 已打开且写入正数 `cache=N\n` 后入队，队列满时丢弃新事件。
-- 写入 `cache=0\n` 会关闭缓存并清空未读事件；reader 关闭时也会清空未读事件。
-- 写接口只接受 `cache=N`，N 为十进制无符号整数；未知命令返回 `-EINVAL`。
+认证状态或用户来源变化时可收到用户事件。按[事件读取流程](#queues)打开队列，读缓冲建议使用 102 字节的整数倍。要获取完整用户列表，请读[用户快照](#userinfo)。
 
 固定头为：
 
@@ -606,7 +600,7 @@ struct natflow_userinfo_event_hdr {
 
 字段说明：
 
-- `version=3`，`header_len=record_len=sizeof(struct natflow_userinfo_event_hdr)`。
+- `version=3`，`header_len=record_len=102`。
 - 除地址字节数组外，整数按内核本机端序输出；用户态 reader 与内核运行在同一机器时直接按结构体读取即可。
 - `family` 是 `AF_INET` 或 `AF_INET6`；IPv4 地址放在 `ip[0..3]`，IPv6 地址使用完整 16 字节。
 - `idle_time` 是该 fakeuser 内部活动时间戳至今经过的秒数。
@@ -615,7 +609,7 @@ struct natflow_userinfo_event_hdr {
 
 ### OpenWrt userinfo hotplug 分发
 
-`natflow-auth` 安装并启动 `natflow-userinfo-eventd`。它是
+以下约定来自 OpenWrt 配套软件包，相关用户态程序由软件包提供。`natflow-auth` 安装并启动 `natflow-userinfo-eventd`。它是
 `/dev/natflow_userinfo_queue` 的唯一 reader：先用 `O_RDWR` 打开队列并设置
 `cache=256`，再同步调用 `/sbin/hotplug-call userinfo`。其他功能应安装
 `/etc/hotplug.d/userinfo/` 消费脚本，不得直接打开队列。
@@ -741,181 +735,14 @@ config qos_simple 'aabbccddeeff'
 存在 `mac` 时，userinfo 事件的 MAC 必须匹配；如果同时存在 `user`，MAC 和 IP/CIDR
 条件都必须匹配。没有 `mac` 的旧规则保持按 IP 的兼容行为。
 
-C 读者样例：
+[用户事件读取示例](docs/examples/userinfo-reader.c)在同一个文件描述符上设置 `cache=256`、等待可读并分批解析记录。编译后在有设备读写权限的终端运行。
 
-```c
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <inttypes.h>
-#include <poll.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#define USERINFO_QUEUE "/dev/natflow_userinfo_queue"
-
-struct natflow_userinfo_event_hdr {
-	uint16_t version;
-	uint16_t header_len;
-	uint16_t record_len;
-	uint16_t family;
-	uint32_t idle_time;
-	uint8_t ip[16];
-	uint8_t mac[6];
-	uint8_t auth_type;
-	uint8_t auth_status;
-	uint16_t auth_rule_id;
-	uint64_t rx_packets;
-	uint64_t rx_bytes;
-	uint64_t tx_packets;
-	uint64_t tx_bytes;
-	uint32_t rx_speed_packets;
-	uint32_t rx_speed_bytes;
-	uint32_t tx_speed_packets;
-	uint32_t tx_speed_bytes;
-	uint8_t ifname[16];
-} __attribute__((packed));
-
-#define CACHE_LIMIT 256
-
-static int set_cache_limit(int fd)
-{
-	char cmd[32];
-	int cmd_len = snprintf(cmd, sizeof(cmd), "cache=%u\n", CACHE_LIMIT);
-	ssize_t len;
-
-	if (cmd_len < 0 || (size_t)cmd_len >= sizeof(cmd)) {
-		fprintf(stderr, "invalid cache command\n");
-		return -1;
-	}
-	len = write(fd, cmd, cmd_len);
-	if (len < 0) {
-		perror("write cache limit");
-		return -1;
-	}
-	if (len != cmd_len) {
-		fprintf(stderr, "short write cache limit\n");
-		return -1;
-	}
-	return 0;
-}
-
-static int wait_queue_readable(int fd, int timeout_ms)
-{
-	for (;;) {
-		struct pollfd pfd = {
-			.fd = fd,
-			.events = POLLIN | POLLRDNORM,
-		};
-		int ret = poll(&pfd, 1, timeout_ms);
-
-		if (ret < 0) {
-			if (errno == EINTR)
-				continue;
-			perror("poll");
-			return -1;
-		}
-		if (ret == 0)
-			return 0;
-		if (pfd.revents & POLLNVAL) {
-			fprintf(stderr, "poll: invalid queue fd\n");
-			return -1;
-		}
-		if (pfd.revents & (POLLERR | POLLHUP)) {
-			fprintf(stderr, "poll: queue error revents=0x%x\n",
-				pfd.revents);
-			return -1;
-		}
-		if (pfd.revents & (POLLIN | POLLRDNORM))
-			return 1;
-	}
-}
-
-int main(void)
-{
-	int fd = open(USERINFO_QUEUE, O_RDWR | O_CLOEXEC);
-	if (fd < 0) {
-		perror("open " USERINFO_QUEUE);
-		return 1;
-	}
-	if (set_cache_limit(fd) != 0) {
-		close(fd);
-		return 1;
-	}
-
-	for (;;) {
-		int ready = wait_queue_readable(fd, -1);
-
-		if (ready < 0)
-			break;
-		if (ready == 0)
-			continue;
-
-		for (;;) {
-			struct natflow_userinfo_event_hdr events[32];
-			size_t i;
-			size_t event_count;
-			ssize_t len = read(fd, events, sizeof(events));
-
-			if (len < 0) {
-				if (errno == EINTR)
-					continue;
-				perror("read");
-				close(fd);
-				return 1;
-			}
-			if (len == 0)
-				break;
-			if ((size_t)len % sizeof(events[0]) != 0) {
-				fprintf(stderr, "skip partial userinfo batch: %zd\n", len);
-				continue;
-			}
-			event_count = (size_t)len / sizeof(events[0]);
-
-			for (i = 0; i < event_count; i++) {
-				const struct natflow_userinfo_event_hdr *ev = &events[i];
-				char ip[INET6_ADDRSTRLEN];
-
-				if (ev->version != 3 ||
-				    ev->header_len != sizeof(*ev) ||
-				    ev->record_len != sizeof(*ev)) {
-					fprintf(stderr, "skip unsupported userinfo event\n");
-					continue;
-				}
-
-				if (ev->family == AF_INET6) {
-					if (!inet_ntop(AF_INET6, ev->ip, ip, sizeof(ip)))
-						snprintf(ip, sizeof(ip), "?");
-				} else if (ev->family == AF_INET) {
-					if (!inet_ntop(AF_INET, ev->ip, ip, sizeof(ip)))
-						snprintf(ip, sizeof(ip), "?");
-				} else {
-					snprintf(ip, sizeof(ip), "family-%u", ev->family);
-				}
-
-				printf("%s %02x:%02x:%02x:%02x:%02x:%02x "
-				       "auth=0x%x status=0x%x rule=%u idle=%u "
-				       "rx=%" PRIu64 ":%" PRIu64 " tx=%" PRIu64 ":%" PRIu64 " "
-				       "rx_speed=%u:%u tx_speed=%u:%u ifname=%.*s\n",
-				       ip,
-				       ev->mac[0], ev->mac[1], ev->mac[2],
-				       ev->mac[3], ev->mac[4], ev->mac[5],
-				       ev->auth_type, ev->auth_status, ev->auth_rule_id,
-				       ev->idle_time, ev->rx_packets, ev->rx_bytes,
-				       ev->tx_packets, ev->tx_bytes,
-				       ev->rx_speed_packets, ev->rx_speed_bytes,
-				       ev->tx_speed_packets, ev->tx_speed_bytes,
-				       (int)sizeof(ev->ifname), (const char *)ev->ifname);
-			}
-		}
-	}
-
-	close(fd);
-	return 1;
-}
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -o userinfo-reader docs/examples/userinfo-reader.c
+./userinfo-reader
 ```
+
+<a id="qos"></a>
 
 ## `/dev/natflow_qos_ctl`
 
@@ -925,7 +752,7 @@ int main(void)
 cat /dev/natflow_qos_ctl
 ```
 
-命令：
+以下是独立命令。`clear` 清空组规则，`tc_classid_mode=1` 把命中组的包交给外部 tc 限速。
 
 ```sh
 echo 'clear' >/dev/natflow_qos_ctl
@@ -989,7 +816,9 @@ echo 'add user=192.168.1.0/24,user_port=,remote=,remote_port=,proto=tcp,rxbytes=
 echo 'add user=2001:db8::/64,user_port=,remote=2001:4860:4860::8888,remote_port=443,proto=tcp,rxbytes=1310720,txbytes=655360' >/dev/natflow_qos_ctl
 ```
 
-`tc_classid_mode=1` 时，匹配到的 `qos_id` 会写入 `skb->mark`，可配合 `tc filter fw` 使用。
+`tc_classid_mode=1` 且 `qos_id` 非零时，当前包跳过组和用户的令牌检查，直接设置 `skb->mark`，可配合 `tc filter fw` 使用。下载标记为 `2 × qos_id − 1`，上传为 `2 × qos_id`。例如第一条规则的下载标记为 1、上传为 2。只配置用户限速、未命中组规则的连接仍走用户限速。
+
+<a id="hostacl"></a>
 
 ## `/dev/hostacl_ctl`
 
@@ -999,12 +828,12 @@ echo 'add user=2001:db8::/64,user_port=,remote=2001:4860:4860::8888,remote_port=
 cat /dev/hostacl_ctl
 ```
 
-命令：
+按需选择命令。`clear` 会清空规则。`acl_action_default` 使用动作名称，`add acl` 中的 `<act>` 使用下表的数字。
 
 ```sh
 echo 'clear' >/dev/hostacl_ctl
 echo 'acl_action_default=accept' >/dev/hostacl_ctl
-echo 'redirect_url=http://1.1.1.1/blocked.html' >/dev/hostacl_ctl
+echo 'redirect_url=http://192.0.2.1/blocked.html' >/dev/hostacl_ctl
 echo 'add acl=<id>,<act>,<host>' >/dev/hostacl_ctl
 ```
 
@@ -1025,8 +854,11 @@ echo 'add acl=<id>,<act>,<host>' >/dev/hostacl_ctl
 - ACL 槽位范围是 `0..31`。
 - 同一槽位可追加多个 host。
 - 可选 ipset 过滤集合名：`host_acl_rule<id>_ipv4`、`host_acl_rule<id>_ipv6`、`host_acl_rule<id>_mac`。
+- 筛选源地址时，当前地址族的 IP 集合和 MAC 集合任一命中即可继续匹配 host。两种集合均不存在时只匹配 host。
 - Host ACL 依赖 URL logger 解析，排障时先开启 `/proc/sys/urllogger_store/enable`。
 - Host ACL 使用解析出的最小 host 视图执行；即使 URL store 记录分配失败，也会尽量执行 ACL 动作，但不会生成对应 `/dev/natflow_urllogger_queue` 记录。
+
+<a id="url"></a>
 
 ## URL logger
 
@@ -1042,14 +874,14 @@ sysctl：
 开启流程：
 
 ```sh
-# 1. 先启动并保持下面的 reader 程序
+# 1. 先启动并保持本节末尾的 urllogger-reader
 # 2. 再启用 URL logger/Host ACL
 echo 1 >/proc/sys/urllogger_store/enable
 ```
 
-`/dev/natflow_urllogger_queue` 只允许一个 reader，第二个 reader 打开会返回 `-EBUSY`。没有 reader 或 reader 未写入正数 `cache=N\n` 时，URL/SNI record 直接丢弃，不缓存到 URL store；reader 打开时 cache 默认为 0 并会先清空残留记录，写入 `cache=N\n` 后最多缓存 N 条新记录，队列满时丢弃新记录；写入 `cache=0\n` 或关闭 fd 会关闭缓存并清空未读记录。`read()` 在没有可读记录时返回 0；因为 `timestamp_freq` 同时是相同 URL 合并窗口和读出前的最小老化秒数，用户态应以 `O_RDWR` 打开并保持 fd，先写入 `cache=N\n`，再使用 `poll()`、`select()` 或 `epoll` 等待可读后读取。不要用 `cat /dev/natflow_urllogger_queue` 做长期采集；空队列会让 `cat` 退出，后续记录会因没有 reader 或未开启缓存而被丢弃。
+按[事件读取流程](#queues)采集。URL 在 `timestamp_freq` 窗口内合并，达到最小老化时间后才能读出。单纯时间到期不会主动唤醒等待中的线程。低流量时，使用无限期 `poll()` 可能一直等不到最后一条记录。示例每秒重新检查一次可读性。
 
-如果用户 buffer 能容纳多条版本化二进制记录，单次 `read()` 会按 `record_len` 拼接返回多条完整记录；不会返回半条记录。如果同一个 fd 上 `read()` 返回 0，表示当前没有已老化到可读状态的记录；reader 应继续保持 fd 打开并重新进入 `poll()` 等待，而不是关闭后反复重开。使用无限期 `poll()` 时需要注意：已有记录只会在新记录入队或清理事件发生时唤醒；如果业务依赖 `timestamp_freq` 到期后立刻读出，应在用户态给 `poll()` 设置不大于 `timestamp_freq` 的超时并定期重试。
+一次读取可返回多条变长记录。逐条按 `record_len` 前进，不能用固定头大小做步长。
 
 固定头为：
 
@@ -1076,7 +908,7 @@ struct natflow_urllogger_event_hdr {
 
 字段说明：
 
-- `version=2`，`header_len=sizeof(struct natflow_urllogger_event_hdr)`，`record_len` 是固定头加 payload 的总长度。
+- `version=2`，`header_len=62`，`record_len` 是固定头加 payload 的总长度。
 - 除地址字节数组外，整数按内核本机端序输出；用户态 reader 与内核运行在同一机器时直接按结构体读取即可。
 - `family` 是 `AF_INET` 或 `AF_INET6`；IPv4 地址放在 `sip[0..3]`、`dip[0..3]`，IPv6 地址使用完整 16 字节。
 - `timestamp` 是基于系统 uptime 的秒数，不是 Unix epoch。
@@ -1086,205 +918,18 @@ struct natflow_urllogger_event_hdr {
 - `acl_action`：0=`record/accept`，1=`drop`，2=`reset`，3=`redirect`。
 - payload 紧跟固定头，长度为 `record_len - header_len`，内容是 `host + uri`，不带结尾 `NUL`；`host_len` 给出 host 部分长度，剩余部分是 HTTP URI。TLS/QUIC 记录通常只有 host，没有 URI。
 
-C 读者样例：
+[URL 事件读取示例](docs/examples/urllogger-reader.c)在同一个文件描述符上设置 `cache=256`、等待可读并分批解析记录。编译后在有设备读写权限的终端运行。
 
-```c
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#define URLLOGGER_QUEUE "/dev/natflow_urllogger_queue"
-#define READ_BUF_LEN 65536
-
-struct natflow_urllogger_event_hdr {
-	uint16_t version;
-	uint16_t header_len;
-	uint16_t record_len;
-	uint16_t family;
-	uint32_t timestamp;
-	uint16_t sport;
-	uint16_t dport;
-	uint8_t sip[16];
-	uint8_t dip[16];
-	uint8_t mac[6];
-	uint16_t hits;
-	uint16_t host_len;
-	uint8_t method;
-	uint8_t source;
-	uint8_t acl_idx;
-	uint8_t acl_action;
-} __attribute__((packed));
-
-#define CACHE_LIMIT 256
-
-static int set_cache_limit(int fd)
-{
-	char cmd[32];
-	int cmd_len = snprintf(cmd, sizeof(cmd), "cache=%u\n", CACHE_LIMIT);
-	ssize_t len;
-
-	if (cmd_len < 0 || (size_t)cmd_len >= sizeof(cmd)) {
-		fprintf(stderr, "invalid cache command\n");
-		return -1;
-	}
-	len = write(fd, cmd, cmd_len);
-	if (len < 0) {
-		perror("write cache limit");
-		return -1;
-	}
-	if (len != cmd_len) {
-		fprintf(stderr, "short write cache limit\n");
-		return -1;
-	}
-	return 0;
-}
-
-static int wait_queue_readable(int fd, int timeout_ms)
-{
-	for (;;) {
-		struct pollfd pfd = {
-			.fd = fd,
-			.events = POLLIN | POLLRDNORM,
-		};
-		int ret = poll(&pfd, 1, timeout_ms);
-
-		if (ret < 0) {
-			if (errno == EINTR)
-				continue;
-			perror("poll");
-			return -1;
-		}
-		if (ret == 0)
-			return 0;
-		if (pfd.revents & POLLNVAL) {
-			fprintf(stderr, "poll: invalid queue fd\n");
-			return -1;
-		}
-		if (pfd.revents & (POLLERR | POLLHUP)) {
-			fprintf(stderr, "poll: queue error revents=0x%x\n",
-				pfd.revents);
-			return -1;
-		}
-		if (pfd.revents & (POLLIN | POLLRDNORM))
-			return 1;
-	}
-}
-
-static const char *source_name(uint8_t source)
-{
-	switch (source) {
-	case 1: return "HTTP";
-	case 2: return "HTTPS";
-	case 3: return "QUIC";
-	default: return "UNKNOWN";
-	}
-}
-
-int main(void)
-{
-	int fd = open(URLLOGGER_QUEUE, O_RDWR | O_CLOEXEC);
-	if (fd < 0) {
-		perror("open " URLLOGGER_QUEUE);
-		return 1;
-	}
-	if (set_cache_limit(fd) != 0) {
-		close(fd);
-		return 1;
-	}
-
-	for (;;) {
-		int ready = wait_queue_readable(fd, 1000);
-
-		if (ready < 0)
-			break;
-		if (ready == 0)
-			continue;
-
-		for (;;) {
-			unsigned char buf[READ_BUF_LEN];
-			size_t off = 0;
-			ssize_t len = read(fd, buf, sizeof(buf));
-
-			if (len < 0) {
-				if (errno == EINTR)
-					continue;
-				perror("read");
-				close(fd);
-				return 1;
-			}
-			if (len == 0)
-				break;
-
-			while (off < (size_t)len) {
-				struct natflow_urllogger_event_hdr *h;
-				char sip[INET6_ADDRSTRLEN];
-				char dip[INET6_ADDRSTRLEN];
-				unsigned char *payload;
-				unsigned int payload_len;
-				unsigned int host_len;
-				size_t remaining = (size_t)len - off;
-
-				if (remaining < sizeof(*h)) {
-					fprintf(stderr, "skip partial urllogger tail: %zu\n",
-						remaining);
-					break;
-				}
-
-				h = (struct natflow_urllogger_event_hdr *)(buf + off);
-				if (h->version != 2 || h->header_len < sizeof(*h) ||
-				    h->record_len < h->header_len ||
-				    h->record_len > remaining) {
-					fprintf(stderr, "skip unsupported urllogger event\n");
-					break;
-				}
-
-				payload = buf + off + h->header_len;
-				payload_len = h->record_len - h->header_len;
-				host_len = h->host_len <= payload_len ? h->host_len : payload_len;
-
-				if (h->family == AF_INET6) {
-					if (!inet_ntop(AF_INET6, h->sip, sip, sizeof(sip)))
-						snprintf(sip, sizeof(sip), "?");
-					if (!inet_ntop(AF_INET6, h->dip, dip, sizeof(dip)))
-						snprintf(dip, sizeof(dip), "?");
-				} else if (h->family == AF_INET) {
-					if (!inet_ntop(AF_INET, h->sip, sip, sizeof(sip)))
-						snprintf(sip, sizeof(sip), "?");
-					if (!inet_ntop(AF_INET, h->dip, dip, sizeof(dip)))
-						snprintf(dip, sizeof(dip), "?");
-				} else {
-					snprintf(sip, sizeof(sip), "family-%u", h->family);
-					snprintf(dip, sizeof(dip), "family-%u", h->family);
-				}
-
-				printf("%u %02x:%02x:%02x:%02x:%02x:%02x %s:%u -> %s:%u "
-				       "hits=%u method=%u source=%s acl=%u/%u host=%.*s uri=%.*s\n",
-				       h->timestamp,
-				       h->mac[0], h->mac[1], h->mac[2],
-				       h->mac[3], h->mac[4], h->mac[5],
-				       sip, h->sport, dip, h->dport, h->hits, h->method,
-				       source_name(h->source), h->acl_idx, h->acl_action,
-				       (int)host_len, (char *)payload,
-				       (int)(payload_len - host_len), (char *)(payload + host_len));
-				off += h->record_len;
-			}
-		}
-	}
-
-	close(fd);
-	return 1;
-}
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogger-reader.c
+./urllogger-reader
 ```
 
-关闭缓存并清空未读记录时，对长期 reader 已打开的同一个 `O_RDWR` fd 写入 `cache=0\n`，例如 `write(fd, "cache=0\n", 8)`。
+示例按字节转义 host 和 URI 中的控制字符、非 ASCII 字节和反斜杠。接入结构化日志时还应按目标格式编码。
 
-## DPI static application classifier and native protocol machines
+<a id="dpi"></a>
+
+## DPI 应用与协议分类
 
 需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 19 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。`enable=1` 会直接激活 DPI host/packet consumer 并运行全部内置分类器，不需要任何运行时规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时直接写固定 `app_id` 和 category；钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可由 nDPI 来源的直接 payload 签名终态。`/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中：URL 失败不会关闭 DPI，DPI packet 结束不会关闭仍在等待 Host/SNI 的 DPI domain，DPI domain 完成也不会影响 URL；当前 active consumer 全部完成后才释放 fast path，并设置 `IPS_NATFLOW_L7_HANDLED` 作为后续包的 L7_SKIP 快速短路 hint。
 
@@ -1299,7 +944,11 @@ tuple。TCP SYN、ACK 等零 payload 包不会提前终态，LOCAL_OUT 应答当
 
 运行时 `enable=0` 只改变后续数据包看到的 DPI consumer，不扫描或清理已经标记为 L7 处理中的连接，也不会重新武装已经设置 L7_SKIP 的连接。已标记连接可以由后续数据包自然完成，也可以保留原 L7 状态直到 conntrack 生命周期结束；配置切换不保证立即释放这些既有连接的 fast path gate。
 
-原生协议机器未命中时会在 `natflow_t` 尾部保存 8 字节有效瞬态双向预算 context，并设置 `NF_FF_DPI_USE`；`app_id` 仍是唯一分类结果。context 的 16 位 automaton 编码存放在自然对齐的 32 位 `dpi_automaton` 中，高 16 位保留为零；discovery 阶段低 8 位保存 machine-class mask，RDP、SOCKS 或 WhatsApp 认领后原子保存 machine/state。为满足 32 位原子操作对齐，尾部实际占用 12 字节，但复用了原有结尾 padding，`natflow_t` 和 conntrack 扩展分配长度不变。源码没有 detector metadata 或 detector 数组：固定 dispatcher 按编译期顺序直接调用对应 parser/机器分支。同一 conntrack 的 packet machine、automaton、双向预算和 app/context 终态由 conntrack lock 串行；任何固定 app 终态都会在同一临界区清除 context 并写 DPI packet done，避免终态后重新武装 owner bit。当前每方向硬限制最多观察 4 个 payload 包，不设置时间 deadline。若 conntrack acct 扩展存在，双向累计包数超过 256 时会清除仍活跃的 DPI context 并写 packet done；第 256 包仍允许等待，第 257 包触发兜底。conntrack accounting 实现随 `CONFIG_NF_CONNTRACK` 内建，不存在 `CONFIG_NF_CONNTRACK_ACCT` 编译开关，但是否给新连接挂 acct 扩展由运行时 `net.netfilter.nf_conntrack_acct` 控制；OpenWrt 默认设为 `1`。管理员关闭 accounting 或连接创建时未获得 acct 扩展时，所需方向始终没有 payload 的 context 仍可保留到 conntrack 生命周期结束。
+原生协议识别需要等待后续报文时，连接会设置 `NF_FF_DPI_USE`。`app_id` 是唯一分类结果。等待期间的状态和并发约束见[固定 DPI 状态机设计](DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。
+
+- 每个方向最多检查 4 个带 payload 的包。没有按秒计的识别超时。
+- 连接带有 conntrack accounting 扩展时，双向累计包数超过 256 会结束等待。第 256 包仍可等待，第 257 包触发兜底。
+- `net.netfilter.nf_conntrack_acct` 控制新连接是否分配该扩展。已有连接缺少扩展且所需方向一直没有 payload 时，等待状态可能保留到连接结束。
 
 reply 方向只进入 DPI packet consumer；URL logger、Host ACL、HTTP/TLS/QUIC host 和 DNS QNAME domain 仍只处理 original。DNS reply 必须通过 response header 和第一问结构校验，其他原生协议机器也必须匹配 payload 证据，端口不会直接产生分类。
 
@@ -1309,16 +958,20 @@ TCP 只有 DPI packet consumer 时，为 App HTTP 输入最多 pull 512 字节�
 
 当前 DPI 仍是 audit-only：不执行 drop/reset/QoS，不覆盖 Host ACL、认证或 conntrack drop 结果；未命中、禁用、无对应 parser 或无法创建 natflow session 时 fail-open。L7 shared hook 在解析前会统一调用 `natflow_session_in()` 确保 URL/DPI 共享同一个 `natflow_t.status` 终态存储；若 confirmed、内存或布局限制导致 session 不存在，则跳过本次 L7 解析，不输出无状态 DPI match event，也不写入 `app_id`。protocol-only 命中要求 `app_id=0`，用于避免每包重复事件。
 
-控制：
+### 启用和观测
 
 ```sh
+echo 'enable=1' >/dev/natflow_dpi_ctl
 cat /dev/natflow_dpi_ctl
-echo enable=1 >/dev/natflow_dpi_ctl
-echo enable=0 >/dev/natflow_dpi_ctl
-echo events_clear >/dev/natflow_dpi_ctl
 ```
 
-规则说明：
+| 写入 `/dev/natflow_dpi_ctl` | 作用 |
+| --- | --- |
+| `enable=1` 或 `enable` | 启用内置分类器 |
+| `enable=0` 或 `disable` | 停止后续分类 |
+| `events_clear` | 清空事件和计数，恢复原开关状态。已清数据无法还原 |
+
+### 结果和统计
 
 - `events_clear` 会临时暂停 DPI producer、等待在途 Netfilter hook 退出，再清空 `/dev/natflow_dpi_queue` 中已排队事件并把全部 match、event、domain、packet、context 和 `proto_*` shadow counters 归零，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内经过的包不做 DPI，命令返回后旧 producer 不会再写入新统计，但持续流量可能立即产生新的计数和事件。
 - `rules_begin`、`domain ...`、`proto ...`、`rules_commit`、`rules_abort` 和 `rules_clear` 已全部删除，写入返回 `-EINVAL`。
@@ -1334,19 +987,12 @@ echo events_clear >/dev/natflow_dpi_ctl
 - B 级原生协议机器仍为 audit-only：除原有文本、数据库和 Microsoft 协议外，NTP、SNMP、RADIUS、LDAP 和 CoAP 使用任一端点端口加结构/长度证据；TFTP RRQ/WRQ 需要端点 69，严格 OACK 支持动态 TID；NFS 使用 RPC record/program/version，不限制端口。强结构 network/NFS parser 先于 WireGuard/uTP，避免合法 RPC 或基础协议被较弱的 uTP 头抢先分类。BER length 拒绝 indefinite、超过 4 字节、非最短编码和越界。SOCKS4/5 必须先看到 original negotiation，再由 reply 的固定应答终态，claimed 后只运行 SOCKS machine。RDP 仍要求 original request 与 reply confirm 两个事实汇合。新增协议复用现有 TEXT/BINARY machine class，不扩大 context。
 - nDPI payload App 机器在任一方向识别：钉钉 TCP 固定前缀、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP magic、Spotify TCP/双端 57621 UDP、Zoom 任一端点 8801..8810 的 UDP SFU 前缀；WhatsApp TCP 的新前缀可在同一方向的既有 4 包预算内连续匹配，首段至少需要 2 个匹配字节才认领 machine，旧前缀单包终态。它们不新增 detector 表，也不扩大 `natflow_t` 的 8 字节 context。
 - `cat /dev/natflow_dpi_ctl` 中，`matches`/`matches_*` 统计全部分类终态，不依赖 queue reader；`events`/`events_*` 只统计成功入队，`events_suppressed` 表示没有 reader 或 `cache=0`，`events_lost` 表示分配失败或队列已满。稳定采样区间内应满足 `matches = events + events_suppressed + events_lost`；新的并发 producer 在 match 计数和最终入队结果之间仍允许短暂不一致，`events_clear` 返回后不会混入复位前 producer 的延迟结果。
-- `domain_lookups`/`domain_matches` 统计 hostname 静态/迁移期规则查找和产生应用终态的命中；`dns_app_intents` 统计 QNAME 命中静态应用域名但未写 resident app 的次数；`packet_inspect_original/reply` 按实际进入有界 App/协议 parser 的 packet 计数，每包最多增加一次，不按机器数量累加；`packet_match_original/reply` 统计直接 App/协议证据方向。
+- `domain_lookups`/`domain_matches` 统计 静态域名查找和产生应用终态的命中；`dns_app_intents` 统计 QNAME 命中静态应用域名但未写 resident app 的次数；`packet_inspect_original/reply` 按实际进入有界 App/协议 parser 的 packet 计数，每包最多增加一次，不按机器数量累加；`packet_match_original/reply` 统计直接 App/协议证据方向。
 - `context_armed` 和各 `context_cleared_*` 记录 bounded context 的累计状态转换；`context_cleared_acct_limit` 表示 acct 双向包数首次超过 256 时清除了活跃 context，`events_clear` 会把它复位。`context_aborted` 表示 L7 强制终态清理。conntrack 自然销毁不会回调 DPI，因此这些累计值不能相减推导当前活跃 context 数。`proto_no_session` 和 `proto_app_exists` 解释原生协议机器未产生新分类结果的原因；固定映射不存在 `proto_no_rule`。
 
 可运行 `tools/natflow-dpi-ctl-smoke.sh` 验证 enable、catalog、`events_clear`、未知命令以及全部已删除规则命令。脚本会清空事件统计并临时切换 enable，退出时恢复原 enable 状态。
 
-`/dev/natflow_dpi_queue` 使用版本化二进制记录，只允许一个 reader，第二个 reader 打开会返回 `-EBUSY`。没有 reader 或 reader 未写入正数 `cache=N\n` 时，match event 直接丢弃，不分配、不缓存，也不增加 `events_lost`；reader 打开时 cache 默认为 0 并会先清空残留事件，写入 `cache=N\n` 后最多缓存 N 条新事件，队列满、溢出或分配失败会丢弃新事件并增加 `events_lost`；写入 `cache=0\n` 或关闭 fd 会关闭缓存并清空未读事件。当前 record 是 v3 固定头，包含规则命中摘要、original direction tuple 和实际证据方向；`read()` 在队列为空时返回 0，用户 buffer 小于固定头时返回 `-EINVAL`，`poll()` 在有事件时返回 readable。
-
-读者用法：
-
-- 用户态应以 `O_RDWR` 先打开并保持 `/dev/natflow_dpi_queue` fd，写入正数 `cache=N\n` 后再启用 DPI 或开始采集流量；fd 关闭或 cache 关闭期间产生的 match event 会被直接丢弃。
-- 不建议用 `cat /dev/natflow_dpi_queue` 做长期采集；如果打开时队列为空，`read()` 会返回 0，`cat` 会退出，后续事件又会因没有 reader 或未开启缓存而被丢弃。
-- 推荐使用 `poll()`、`select()` 或 `epoll` 等待 fd 可读；可读后用足够大的 buffer 读取记录。单次 `read()` 可返回多条 `sizeof(struct natflow_dpi_event_hdr)` 固定头事件，不返回半条事件。
-- 如果同一个 fd 上 `read()` 返回 0，表示当前队列已空；reader 应继续保持 fd 打开并重新进入 `poll()` 等待，而不是关闭后反复重开。
+按[事件读取流程](#queues)先开启 `/dev/natflow_dpi_queue` 的缓存，再启用 DPI 或产生测试流量。未开启缓存时的匹配只增加匹配和抑制计数，不会补发。v3 记录包含固定分类结果、连接原始方向的地址和端口，以及实际证据方向。
 
 固定头为：
 
@@ -1409,249 +1055,11 @@ cc -std=c11 -O2 -Wall -Wextra -Werror \
 
 queue smoke 打开设备时会按 ABI 清空残留事件并独占 reader；不要与生产 reader 同时运行。`-w` 模式运行前应启用 DPI，并在等待窗口内生成内置分类器可识别的流量。
 
-原生协议机器黑盒 corpus 入口为 `tests/dpi/run-corpus.sh`。它在 root namespace 中建立两个 network namespace，让 TCP/UDP fixture 经过真实 FORWARD hook，并对 queue event 的 original tuple、source、`app_id`、`rule_id` 和 `evidence_dir` 做断言。runner 要求 root 权限、`ip`、对应 family 的 `iptables`/`ip6tables`、C 编译器和已加载的 DPI 模块；临时 FORWARD 规则带 conntrack state match，确保所选地址族不依赖系统已有 NAT/firewall 或 natflow path 开关获得 conntrack。它会临时修改对应 forwarding、FORWARD 规则、DPI enable 和事件统计，只能用于隔离测试环境。最终 PASS 仅在 DPI 状态、FORWARD 规则、namespace/veth 和 forwarding 清理结果均核验通过后输出。样本格式和清理边界见 `tests/dpi/README.md`。
+[DPI 测试说明](tests/dpi/README.md)包含双栈语料、直连和 REDIRECT 到本机的 DNS、包数边界、队列压力与并发读取的运行方法。网络测试会修改转发、防火墙和 DPI 状态并清空历史计数，请在隔离环境运行。仅检查样本格式可用 `tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases`。
 
-本机 DNS-only hook 的 IPv4 直连与 REDIRECT 真机回归入口为：
+事件解析请直接参考 [DPI reader](tools/natflow-dpi-reader.c) 和 [共享事件头](tools/natflow-dpi-event.h)。工具与内核头变动时应一起检查布局和字节序。
 
-```sh
-sudo tests/dpi/run-local-dns.sh
-```
-
-`--ipv6` 使用两个 IPv6 `/64`、`ip6tables` 和 IPv6 forwarding 运行同一批 fixture，并验证 event 中完整 16 字节 original tuple；它覆盖基础 IPv6 TCP/UDP，DPI 不解析 IPv6 extension header：
-
-```sh
-sudo tests/dpi/run-corpus.sh --ipv6 tests/dpi/cases/*.cases
-```
-
-`--packet-limit` 模式验证包数兜底及零负载路径。它临时把 `net.netfilter.nf_conntrack_acct` 设为 `1`，使用两个独立 UDP flow 分别断言同一 flow 的第 256 包不会清理、第 257 包触发清理，再通过 TCP repair/raw ACK 构造保持连接打开的纯 ACK 流，确认零负载 TCP 包能触发兜底但不会进入 payload parser；退出时恢复原 sysctl、DPI 和网络状态。该模式当前只支持 IPv4，并要求 root 具有 network namespace、`CAP_NET_ADMIN` 和 `CAP_NET_RAW` 能力：
-
-```sh
-sudo tests/dpi/run-corpus.sh --packet-limit
-```
-
-同一 runner 的 `--queue-pressure [cache [generated]]` 模式用于 queue 满载和并发 producer 回归，默认以 cache=8 并发生成 32 条独立 STUN 流。测试期间单一 reader 不读取事件，注入完成后断言只保留 8 条合法 v3 event，并核对 `matches=32`、`events=8`、`events_lost=24`、`events_suppressed=0` 及 STUN 分项。该模式同样要求隔离测试环境：
-
-```sh
-sudo tests/dpi/run-corpus.sh --queue-pressure
-sudo tests/dpi/run-corpus.sh --queue-pressure 16 64
-```
-
-`--queue-stream [cache [generated [parallel]]]` 模式让单一 reader 在 producer 分批并发注入期间持续执行 `poll()` 和批量 `read()`，默认 cache=64、总流量 128、每批并发 16。每个测试端口必须恰好读到一次，结束后 queue 必须为空，并要求 `matches=events=128`、`events_lost=events_suppressed=0`：
-
-```sh
-sudo tests/dpi/run-corpus.sh --queue-stream
-sudo tests/dpi/run-corpus.sh --queue-stream 64 128 16
-```
-
-下面代码保留为接口示例；实际测试优先使用上述维护版本。
-
-```c
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <inttypes.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <unistd.h>
-
-#define DPI_QUEUE "/dev/natflow_dpi_queue"
-
-struct natflow_dpi_event_hdr {
-	uint16_t version;
-	uint16_t header_len;
-	uint16_t record_len;
-	uint16_t family;
-	uint64_t timestamp;
-	uint8_t l4proto;
-	uint8_t tuple_dir;
-	uint8_t evidence_dir;
-	uint8_t reserved;
-	uint16_t reason;
-	uint16_t sport;
-	uint16_t dport;
-	uint8_t sip[16];
-	uint8_t dip[16];
-	uint32_t generation;
-	uint32_t app_id;
-	uint32_t category_id;
-	uint32_t rule_id;
-	uint32_t flags;
-} __attribute__((packed));
-
-#define CACHE_LIMIT 256
-
-static int set_cache_limit(int fd)
-{
-	char cmd[32];
-	int cmd_len = snprintf(cmd, sizeof(cmd), "cache=%u\n", CACHE_LIMIT);
-	ssize_t len;
-
-	if (cmd_len < 0 || (size_t)cmd_len >= sizeof(cmd)) {
-		fprintf(stderr, "invalid cache command\n");
-		return -1;
-	}
-	len = write(fd, cmd, cmd_len);
-	if (len < 0) {
-		perror("write cache limit");
-		return -1;
-	}
-	if (len != cmd_len) {
-		fprintf(stderr, "short write cache limit\n");
-		return -1;
-	}
-	return 0;
-}
-
-static int wait_queue_readable(int fd, int timeout_ms)
-{
-	for (;;) {
-		struct pollfd pfd = {
-			.fd = fd,
-			.events = POLLIN | POLLRDNORM,
-		};
-		int ret = poll(&pfd, 1, timeout_ms);
-
-		if (ret < 0) {
-			if (errno == EINTR)
-				continue;
-			perror("poll");
-			return -1;
-		}
-		if (ret == 0)
-			return 0;
-		if (pfd.revents & POLLNVAL) {
-			fprintf(stderr, "poll: invalid queue fd\n");
-			return -1;
-		}
-		if (pfd.revents & (POLLERR | POLLHUP)) {
-			fprintf(stderr, "poll: queue error revents=0x%x\n",
-				pfd.revents);
-			return -1;
-		}
-		if (pfd.revents & (POLLIN | POLLRDNORM))
-			return 1;
-	}
-}
-
-static const char *source_name(uint32_t source)
-{
-	switch (source) {
-	case 1: return "HTTP";
-	case 2: return "TLS";
-	case 3: return "QUIC";
-	case 4: return "DNS";
-	case 5: return "SSH";
-	case 6: return "WireGuard";
-	case 7: return "STUN";
-	case 8: return "TURN";
-	case 9: return "BitTorrent";
-	default: return "UNKNOWN";
-	}
-}
-
-static const char *l4proto_name(uint8_t proto)
-{
-	switch (proto) {
-	case IPPROTO_TCP: return "tcp";
-	case IPPROTO_UDP: return "udp";
-	default: return "l4";
-	}
-}
-
-static const char *addr_text(uint16_t family, const uint8_t addr[16],
-			     char *buf, size_t len)
-{
-	const void *src = NULL;
-	int af = 0;
-
-	if (family == AF_INET) {
-		af = AF_INET;
-		src = addr;
-	} else if (family == AF_INET6) {
-		af = AF_INET6;
-		src = addr;
-	} else {
-		snprintf(buf, len, "family-%u", family);
-		return buf;
-	}
-
-	if (!inet_ntop(af, src, buf, len))
-		snprintf(buf, len, "?");
-	return buf;
-}
-
-int main(void)
-{
-	int fd = open(DPI_QUEUE, O_RDWR | O_CLOEXEC);
-	if (fd < 0) {
-		perror("open " DPI_QUEUE);
-		return 1;
-	}
-	if (set_cache_limit(fd) != 0) {
-		close(fd);
-		return 1;
-	}
-
-	for (;;) {
-		int ready = wait_queue_readable(fd, -1);
-
-		if (ready < 0)
-			break;
-		if (ready == 0)
-			continue;
-
-		for (;;) {
-			struct natflow_dpi_event_hdr events[32];
-			size_t event_count;
-			size_t i;
-			ssize_t len = read(fd, events, sizeof(events));
-
-			if (len < 0) {
-				if (errno == EINTR)
-					continue;
-				perror("read");
-				close(fd);
-				return 1;
-			}
-			if (len == 0)
-				break;
-			if ((size_t)len % sizeof(events[0]) != 0) {
-				fprintf(stderr, "skip partial dpi batch: %zd\n", len);
-				continue;
-			}
-			event_count = (size_t)len / sizeof(events[0]);
-			for (i = 0; i < event_count; i++) {
-				const struct natflow_dpi_event_hdr *ev = &events[i];
-				char sip[INET6_ADDRSTRLEN];
-				char dip[INET6_ADDRSTRLEN];
-
-				if (ev->version != 3 ||
-				    ev->header_len != sizeof(*ev) ||
-				    ev->record_len != sizeof(*ev)) {
-					fprintf(stderr, "skip unsupported dpi event\n");
-					continue;
-				}
-
-				printf("ts=%" PRIu64 " generation=%u app=%u rule=%u "
-				       "reason=%u source=%s category=%u "
-				       "tuple=%s %s:%u -> %s:%u tuple_dir=%u evidence_dir=%u\n",
-				       ev->timestamp, ev->generation, ev->app_id,
-				       ev->rule_id, ev->reason, source_name(ev->flags),
-				       ev->category_id, l4proto_name(ev->l4proto),
-				       addr_text(ev->family, ev->sip, sip, sizeof(sip)),
-				       ev->sport,
-				       addr_text(ev->family, ev->dip, dip, sizeof(dip)),
-				       ev->dport, ev->tuple_dir, ev->evidence_dir);
-			}
-		}
-	}
-
-	close(fd);
-	return 1;
-}
-```
+<a id="conntrack"></a>
 
 ## `/dev/natflow_conntrackinfo_ctl`
 
@@ -1661,9 +1069,9 @@ int main(void)
 cat /dev/natflow_conntrackinfo_ctl
 ```
 
-该接口输出 conntrack 文本快照，包含 L3/L4 协议、源/目的地址端口、timeout、计数、状态标记等。它支持 partial read，适合用常规 `cat` 或脚本持续读取完整快照。读到 EOF 后，在同一文件描述符上再次读取会从表头开始。
+该接口按批输出 L3/L4 协议、地址端口、timeout、计数和状态标记。支持短读，零长度读取不推进游标。大表扫描若返回 `EAGAIN`，采集程序应在同一 fd 上继续读取，普通 `cat` 可能提前退出。读到 EOF 后再次读取会从表头开始。
 
-写入：
+**以下命令会中断现有连接，可能断开远程管理会话。**
 
 ```sh
 echo 'kickall' >/dev/natflow_conntrackinfo_ctl
@@ -1676,6 +1084,8 @@ conntrack 表中除 fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer
 破坏性的操作。清理完成时旧软件快表已失效，后续报文可以重新建立连接和 NAT 映射。
 QCA/ZTE 异步卸载在清表前排空，排空失败时命令返回错误并保留连接。使用传统硬件卸载时，
 硬件项的实际撤销时间取决于驱动保活。执行期间新建的连接可能不在本次遍历快照内。
+
+<a id="ipsets"></a>
 
 ## 常用 ipset 名称
 
@@ -1692,14 +1102,21 @@ QCA/ZTE 异步卸载在清表前排空，排空失败时命令返回错误并保
 | `vline_filter_dst_netport`、`vline_filter_dst`、`vline_filter_src`、`vline_filter_src_mac` | IPv4 vline 过滤。 |
 | `vline_filter6_dst_netport`、`vline_filter6_dst`、`vline_filter6_src`、`vline_filter_src_mac` | IPv6 vline 过滤。 |
 
+<a id="troubleshooting"></a>
+
 ## 排障建议
 
-1. 先确认模块是否加载、设备节点是否存在：`ls -l /dev/*natflow* /dev/*info* /dev/*acl*`。
-2. 写命令无效时，确认命令带换行，且没有超过 256 字节。
-3. 快表桶满的方向会退避约 8 秒并在后续报文到达时重试。若 fast path 持续不生效，检查 `disabled=0`、zone 是否刷新、`debug` 日志、conntrack 是否存在。路由快表将超出路径 MTU 的非 GSO 包交回协议栈，接口 MTU 变化会触发路径重学。PMTU 日志中的 `FRAG=1` 表示 IPv4 PRE_ROUTING 的有效 `IPSKB_FRAG_PMTU` 标志，`FRAG=0` 表示该检查未命中；它不是 IP 头的 DF 位，NETDEV ingress 不读取该控制块标志。
-4. URL/Host ACL 不生效时，确认 `echo 1 >/proc/sys/urllogger_store/enable`，并让 reader 以 `O_RDWR` 打开 `/dev/natflow_urllogger_queue` 后写入正数 `cache=N`，再看队列是否输出目标 host。
-5. QoS 不生效时，先 `cat /dev/natflow_qos_ctl` 确认规则已加载，再检查是否已有连接缓存了旧规则；生产变更建议配合重新建连或刷新相关连接状态。
-6. 老内核如果不能正确处理 ingress hook 的 `NF_STOLEN`，需要内核侧补丁；详细实现约束见 `SYSTEM_DESIGN_SPEC.md`。
+| 现象 | 先检查什么 |
+| --- | --- |
+| 找不到设备或开关 | 对照[构建条件](#interfaces)检查编译宏，再核对加载日志中的版本和设备号。`natflow_ctl` 存在不代表已经编译 PATH |
+| 写入成功但配置没变 | 确认目标 fd、换行、短写和[命令上限](#control)，读回生效值。检查同名命令是否写错设备 |
+| 流量未加速 | 检查 PATH 开关、zone 匹配、双向 conntrack、接口组、认证、限速及 L7 等待状态。桶满的连接退避约 8 秒后，靠后续符合条件的报文重试 |
+| 只在大包时回退 | 路由快表将超过缓存路径 MTU 的非 GSO 包交回协议栈，接口 MTU 变化会触发重学。日志中的 `FRAG=1` 指 IPv4 PRE_ROUTING 的 `IPSKB_FRAG_PMTU`，与 IP 头 DF 位不同 |
+| 认证或限速调整后有延迟 | 新增用户限速由有效保活复核。解除限速后仍需检查连接是否命中 QoS 规则。变更规则时用新连接复核 |
+| 速度字段更新晚 | 读数取当前 2 秒窗口之前的第二个窗口。累计值和当前瞬时速率不能直接比较 |
+| URL 无输出 | 检查 `enable`、reader 是否独占、`cache` 和 `timestamp_freq`。Host ACL 与记录共用开关，执行 ACL 无需启动 reader |
+| DPI 有匹配但队列为空 | 比较 `matches`、`events`、`events_suppressed` 和 `events_lost`，区分分类成功、未开启缓存和丢失 |
+| 连接显示 `HW_OFFLOAD` | 先核对[状态位复用](#hardware)和驱动计数。单凭这个标记无法确认硬件已接管 |
 
 ## Donate
 

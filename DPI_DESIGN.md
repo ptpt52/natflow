@@ -1,17 +1,15 @@
-# Natflow 统一 L7 与 DPI 设计
+# 统一 L7 与 DPI 原始设计（历史草案）
 
-状态：Draft v7 shared-L7 基线；分类器部分已由硬编码设计修订
+> **阅读范围**　本文保留 2026-08-15 的 Draft v7 设计脉络，供追溯共享解析、预算和接口取舍。章节中的“当前”和“计划”以该草案阶段为准。实现和部署请使用下表中的入口。
 
-更新时间：2026-08-15
+| 要核实的内容 | 当前依据 |
+| --- | --- |
+| hook、共享解析和方向 | [系统规格第 15 节](SYSTEM_DESIGN_SPEC.md#l7) · [natflow_l7.c](natflow_l7.c) |
+| 固定目录、状态机与并发 | [固定分类器设计](DPI_HARDCODED_STATE_MACHINE_DESIGN.md) · [natflow_dpi.c](natflow_dpi.c) |
+| 控制命令、事件字段 | [DPI 手册](README.md#dpi) · [v3 事件头](tools/natflow-dpi-event.h) |
+| 改动审查与运行验证 | [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md) · [语料和测试模式](tests/dpi/README.md) |
 
-分类器修订：`DPI_HARDCODED_STATE_MACHINE_DESIGN.md` 和 ADR-0009 已取代本文
-关于用户 proto rule、用户 app 映射和通用规则扩展的目标。当前 protocol detector
-在 DPI enabled 时全部可用，命中后直接提交固定 app/category；本文的 shared L7、
-方向预算、owner bit 和 legacy URL/HostACL 合同仍有效。YouTube、Netflix 和
-Telegram 静态域名应用已由 HTTP Host、TLS/QUIC SNI 驱动；domain/proto 用户
-ruleset、RCU 发布对象和规则控制 ABI 已全部移除。
-
-实现状态：本文描述目标架构。当前源码使用 `NF_FF_L7_USE` 和 `NF_FF_DPI_USE` 协调 shared L7 与 `natflow_t` 尾部的有界 DPI 瞬态上下文；`app_id` 仍是唯一分类结果。packet view 携带 conntrack direction、当前 packet `sport/dport` 和方向感知的 client/server port。reply 包只准入 DPI packet consumer，URL、Host ACL、HTTP/TLS/QUIC host 和 DNS QNAME domain 保持 original-only；DNS response 与 payload detector 可作为 reply 协议证据。
+**重要差异**　ADR-0009 确定使用固定应用目录。第 11、12 节中涉及动态规则和事件草案的内容不适用于当前模块。当前 DPI 只分类和记录，应用拦截或按应用限速仍属设想。完整 L7 运行在 FORWARD，另有面向本机的 LOCAL_IN DNS 查询入口。
 
 ## 1. 总体结论
 
@@ -47,7 +45,7 @@ natflow_l7 core
 | `natflow_dpi.c/.h` | DPI enable/disable、rule snapshot、classifier、event ring、`app_id` 发布和 `/dev/natflow_dpi_*` ABI。 |
 | `natflow_l7_det_*.c` | 编译期内置的小型 detector，按协议逐个引入。 |
 
-## 2. 当前源码事实
+## 2. 草案阶段的源码基线
 
 统一设计必须从当前源码出发，而不是从目标接口假设出发：
 
@@ -469,7 +467,7 @@ confidence 是稳定证据等级，不是概率：
 
 reason 描述观察为什么结束，不直接表示连接动作。
 
-## 11. DPI ruleset
+## 11. DPI ruleset（已移除）
 
 > 历史设计：本节关于 app/domain/proto 用户规则、RCU snapshot 和规则规模的内容
 > 已被 ADR-0009 废弃。当前实现已删除全部运行时 ruleset；保留本节只用于解释
@@ -508,7 +506,9 @@ HTTP URI 继续由 legacy URL logger 输出，但不进入 MVP DPI classifier。
 6. 已设置 L7_SKIP 的终态连接不会因 commit 重新武装；仍在自然解析路径中的连接若再次分类，读取当时发布的 active ruleset，不保证继续使用 arm 时 generation。
 7. accounting 覆盖 current、retired 和 staging snapshot。
 
-## 12. 用户态 ABI
+## 12. 用户态 ABI（历史草案）
+
+> 当前只支持开关和 `events_clear`。旧规则命令会返回 `-EINVAL`。请按[当前命令表](README.md#dpi)编写程序。
 
 ### 12.1 `/dev/natflow_dpi_ctl`
 
@@ -668,7 +668,7 @@ M3 若需要缓存 policy generation，必须另立持久状态设计；MVP flow
 - runtime 关闭 URL consumer、关闭 DPI、rules clear 或 rules commit 都只改变后续 active consumer mask，不枚举、不退出、不清理已经标记的连接。
 - 已标记连接可以继续自然终态，也可以一直保留原 owner/done 状态直到 conntrack 生命周期结束；这是接受的配置语义，不要求控制面主动回收。
 
-## 18. 分阶段实施
+## 18. 分阶段实施（原始计划）
 
 ### M0：统一 L7 core 与 legacy 回归
 

@@ -22,6 +22,8 @@ Natflow 是一个 Linux 内核模块，围绕 Netfilter、conntrack、NAT、ipse
 
 ## 记忆地图
 
+[文档地图](docs/README.md)按任务索引使用手册、实现规格与历史设计。[测试指南](tests/README.md)列出无需 root 的回归、构建矩阵和隔离设备验收方法。
+
 | 路径 | 角色 |
 | --- | --- |
 | `natflow_*.c`、`natflow_*.h` | 当前实现，任何结论都要回到源码确认。 |

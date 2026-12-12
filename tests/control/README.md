@@ -1,6 +1,8 @@
 # 控制输入与配置并发回归
 
-宿主机输入解析回归：
+[验证指南](../README.md) · [设备控制协议](../../README.md#control) · [内核写入实现](../../natflow_control.h)
+
+## 宿主机回归
 
 ```sh
 sh tests/control/run.sh

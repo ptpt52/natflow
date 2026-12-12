@@ -1,24 +1,35 @@
 # DPI Corpus
 
+[All tests](../README.md) · [DPI controls](../../README.md#dpi) · [Event ABI](../../tools/natflow-dpi-event.h)
+
+## Check fixtures without root
+
+From the repository root, validate the case files without loading a module or changing networking. This checks fixture syntax only.
+
+```sh
+tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
+```
+
+## Run the forwarding tests on an isolated host
+
 `run-corpus.sh` creates two network namespaces and routes IPv4 or IPv6 traffic
 through the root namespace so the loaded natflow `FORWARD` hook sees each
 fixture. It enables the compiled-in protocol catalog, opens the DPI queue
 before injection, and checks the v3 event against the fixed catalog revision,
 `app_id`, category, `rule_id=0`, original tuple and expected evidence direction.
 
-The runner is destructive to the DPI test state: it clears event counters and
-temporarily changes DPI enable. It also
-inserts two interface-specific firewall rules and temporarily
+**The runner clears event counters and queued events.** Cleanup cannot recover them. The runner temporarily changes DPI enable, inserts two interface-specific firewall rules and temporarily
 enables forwarding for the selected address family. Before reporting the final
 PASS, cleanup restores and verifies the DPI enable value, forwarding value,
 firewall-rule removal, namespace and
 veth removal, and temporary-directory removal. Signal and failure exits
 attempt the same cleanup and report any failed postcondition as `CLEANUP FAIL`.
 
-Run as root on a disposable test host with the DPI-enabled module loaded:
+Use a disposable Linux host with `CONFIG_NATFLOW_DPI` loaded, exclusive access to the queue, a C compiler, `awk`, `ip` with network namespace support, and `iptables` or `ip6tables` for the selected family. Run one file or the full IPv4 suite as root.
 
 ```sh
-tests/dpi/run-corpus.sh tests/dpi/cases/dns-ssh.cases
+sudo tests/dpi/run-corpus.sh tests/dpi/cases/dns-ssh.cases
+sudo tests/dpi/run-corpus.sh tests/dpi/cases/*.cases
 ```
 
 The interface-specific firewall rules include a conntrack state match so the
@@ -34,7 +45,9 @@ sudo tests/dpi/run-corpus.sh --ipv6 tests/dpi/cases/*.cases
 IPv6 mode uses documentation-prefix addresses, `ip6tables`, and the IPv6
 forwarding sysctl. It verifies the full 16-byte original tuple in each event.
 
-Locally terminated DNS has a separate IPv4 integration test:
+## Local DNS and packet limits
+
+Locally terminated DNS has a separate IPv4 integration test.
 
 ```sh
 sudo tests/dpi/run-local-dns.sh
@@ -63,11 +76,7 @@ produce an event or increment either payload-inspection counter. TCP ACK
 injection requires `CAP_NET_ADMIN` for TCP repair and `CAP_NET_RAW` for its raw
 IPv4 socket.
 
-Fixture files can be checked without root, a loaded module, or network setup:
-
-```sh
-tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
-```
+## Queue pressure and streaming
 
 Queue-full accounting and concurrent producer traffic can be tested with:
 
@@ -98,10 +107,12 @@ once, the queue must be empty afterward, and ctl must report
 `matches=events=generated` with zero suppressed or lost events. The cache must
 cover at least one parallel batch.
 
-Case files use seven pipe-separated fields:
+## Case format
+
+Each non-comment record has seven required fields and an optional eighth field for the source port.
 
 ```text
-name|proto|tcp-or-udp|original-or-reply-or-either|server-port|payload|positive-or-negative
+name|proto|tcp-or-udp|original-or-reply-or-either|server-port|payload|positive-or-negative[|source_port]
 ```
 
 Every case uses a new connection. Positive cases require the expected source,
@@ -120,7 +131,7 @@ QQ/OICQ, and iQIYI native application cases. The second batch adds 36 common
 application hostname/payload cases and 37 NTP, SNMP, RADIUS, TFTP, LDAP, NFS,
 SOCKS, and CoAP cases.
 
-Current fixtures:
+## Fixture coverage
 
 - `cases/domain-apps.cases`: static application exact/suffix matching, hostname
   normalization, root/subdomain acceptance, label-boundary negatives, and

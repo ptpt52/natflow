@@ -1,25 +1,33 @@
 # Natflow 系统设计与规格限制文档
 
-生成日期：2026-07-10
-扫描范围：当前仓库的源码、头文件、Makefile、DKMS 配置、现有 Markdown 文档（含 DPI 设计）和仓库实际文件清单。
-目标读者：内核开发者、运维集成者、代码审查者，以及需要依据本规格重建实现的 AI/自动化工具。
+本文按实现说明接口、数据结构、处理顺序和兼容约束，供内核开发和审查使用。部署命令见[使用手册](README.md)，当前验证方法见[测试指南](tests/README.md)。出现差异时以目标版本源码及对应内核配置为准。
 
-本文是根据仓库当前实现反向整理的系统规格。若本文和代码冲突，以当前源码为准；若要用 AI 生成对应实现，必须同时满足本文的接口、状态位、数据流和限制条件。
+| 查阅任务 | 相关章节 |
+| --- | --- |
+| 组件、构建和加载 | [仓库结构](#components) · [编译选项](#build) · [初始化和退出](#lifecycle) |
+| 控制与观测 | [读写协议](#control) · [设备](#devices) · [sysctl](#sysctl) · [ipset](#ipsets) |
+| 会话和转发 | [结构与标志](#state) · [conntrack 扩展](#extensions) · [软件快表](#fastnat) · [硬件卸载](#offload) |
+| 策略与识别 | [认证](#auth) · [QoS](#qos) · [共享 L7 和 ACL](#l7) · [DPI](#dpi) |
+| 接入网络栈 | [zone](#zone) · [vline](#vline) · [hook 顺序](#hooks) · [设备事件](#notifiers) |
+| 复核变更 | [已知限制](#limits) · [兼容约束](#contracts) · [验证清单](#validation) |
 
 ## 1. 项目定位
 
 Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfilter、conntrack、NAT、ipset、网络设备 notifier 和字符设备控制接口实现以下能力：
 
 - 软件快速转发：在慢路径完成路由、NAT、桥转发和 conntrack 学习后，将可加速流写入 fastnat 哈希表，后续包可在 ingress/pre-routing 中直接改写二三层头并发往出口设备。
-- 可选硬件 NAT/WED 卸载：在 MTK/Ralink 相关内核配置存在时，将 fastnat 流继续下发到硬件 offload。
+- 可选硬件 NAT/WED 卸载：配套内核可通过 MTK/Airoha 的设备接口或 Qualcomm PPE、ZTE NPPT 的异步接口接管符合条件的流。
 - 用户识别和认证控制：用“fakeuser conntrack”表示用户，跟踪 IP/MAC、认证状态、认证规则、流量统计和事件。
 - QoS/限速：按用户、端口、远端地址、协议匹配 QoS 规则，并基于 token bucket 或 `skb->mark` 输出 classid。
 - URL/SNI 记录和主机访问控制：解析 HTTP Host/URI、TCP TLS SNI 和 QUIC Initial SNI，记录访问日志，按 host 规则和 ipset 执行动作。
+- DPI 分类：共享 L7 解析结果并运行内置状态机，输出固定应用 ID、分类计数与事件。分类结果用于观测，不直接下发拦截或限速策略。
 - Zone 标记：按接口名或接口名前缀把设备标记为 LAN/WAN zone，供认证和策略判断使用。
 - vline/relay：在 `CONFIG_NETFILTER_INGRESS` 场景下，把指定设备之间建立 L2/L3 直通或 relay 关系。
 - 观测接口：输出 conntrack、用户、URL、host ACL、zone、核心配置等状态。
 
 模块不是一个用户态守护进程。当前仓库没有完整的 authd/web server 实现；内核模块只提供底层用户态接口、事件和网络策略执行点。
+
+<a id="components"></a>
 
 ## 2. 仓库结构
 
@@ -31,10 +39,13 @@ Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfil
 | `natflow_l7.c/.h` | 编译源码/头 | L7 hook 生命周期和共享 feature core；当前持有 URL/DPI shared hook ops、内核 hook 签名兼容包装、PPPoE normalize/restore、基础 conntrack 过滤、TCP HTTP/TLS producer、QUIC UDP producer、TCP TLS SNI cache、QUIC cache/crypto、DPI packet consumer 调度和注册/注销流程，并提供 packet view、host/URI normalize、host view contract、HTTP Host、TLS SNI、QUIC Initial/CRYPTO/SNI 和 DNS QNAME parser。packet view 由 L7 producer 填充 L3/L4/payload 指针、payload 长度和已线性化的有界 payload 窗口。 |
 | `natflow_dpi.c/.h` | 编译源码/头 | DPI 控制/事件接口，提供默认关闭的 `/dev/natflow_dpi_ctl`、19 个固定应用、DNS QNAME 查询意图、26 个固定原生协议状态机、固定 app/category catalog、L7 packet-view consumer、`app_id` 写入、source counters 和 `/dev/natflow_dpi_queue` match 事件。 |
 | `natflow_path.c/.h` | 编译源码/头 | fast path、route 学习、fastnat 表、vline/relay、设备 notifier、硬件 offload。 |
-| `natflow_user.c/.h` | 编译源码/头 | 用户 fakeuser、认证、QoS、用户事件、用户信息控制设备。 |
+| `natflow_user.c/.h` | 编译源码/头 | fakeuser、认证、QoS 规则和预约、用户事件、用户信息与速率窗口。 |
+| `natflow_qos.c/.h` | 编译源码/头 | 延迟发送、每 CPU 队列、资源额度、设备和 CPU 生命周期。 |
+| `natflow_control.h` | 公共头 | 控制行暂存、短写、写锁和 seq_file 辅助函数。 |
+| `natflow_async.h`、`natflow_qca.h`、`natflow_zte.h` | 后端头 | 异步请求、槽位归属、保活、撤销与后端适配。 |
 | `natflow_urllogger.c/.h` | 编译源码/头 | Legacy URL consumer；通过 `natflow_urllogger_consume_host_view()` 消费 L7 host view，驱动 URL record、Host ACL、DPI classify 和 ACL 回复策略，保留 URL/SNI 记录、URL store、Host ACL、302/RST 动作和 sysctl 资源。 |
 | `natflow_zone.c/.h` | 编译源码/头 | LAN/WAN zone 控制、设备 zone 标记、zone notifier。 |
-| `natflow_conntrack.c/.h` | 编译源码/头 | `/dev/natflow_conntrackinfo_ctl` conntrack dump。 |
+| `natflow_conntrack.c/.h` | 编译源码/头 | `/dev/natflow_conntrackinfo_ctl` 分批读取和过滤清表。 |
 | `natflow_compat.h` | 公共头 | 大量内核版本和 API 兼容宏。 |
 | `Makefile` | 构建入口 | 编译 `natflow.o`，对象始终包含所有 `.o`，功能由 C 宏决定。 |
 | `Makefile.dkms`、`dkms.conf` | DKMS 入口 | 安装到 `/usr/src/natflow-<version>` 并通过 DKMS build/install。 |
@@ -42,14 +53,11 @@ Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfil
 | `SYSTEM_DESIGN_SPEC.md` | 文档 | 面向开发、审查和自动化重建的系统设计规格。 |
 | `DPI_DESIGN.md` | 文档 | 统一 L7 core 的历史基线；分类器目标已由 `DPI_HARDCODED_STATE_MACHINE_DESIGN.md` 和 ADR-0009 修订。当前源码实现 L7 feature core、19 个固定应用、26 个固定原生协议状态机、match event producer、source counters 和固定 `app_id` 写入。 |
 
-### 2.1 当前扫描基线
+### 2.1 如何确认构建输入
 
-本次重新扫描基于当前工作区实际文件和 Git 跟踪文件：
+[Makefile](Makefile) 的 `natflow-y` 确定参与链接的对象，[Makefile.dkms](Makefile.dkms) 的 `src_install` 单独列出需要分发的源码和头文件。增加公共头文件时两条构建路径都要验证。索引、备份和 Kbuild 生成文件不参与源文件清单。用户态示例在 [docs/examples](docs/examples)，测试与工具的依赖见[测试指南](tests/README.md)。
 
-- 仓库包含 C 源码 9 个、头文件 10 个，以及多个 Markdown 文档（包括系统规格、DPI 设计和智能体记忆）、Makefile、DKMS 配置和 `.gitignore`。
-- 当前实际目录中没有 `natflow_path.c.orig`、`cscope.files`、`cscope.out`、`natflow.mod.c` 等历史备份、索引或构建生成文件；`.gitignore` 仍会忽略 `*.orig`、`cscope.*` 和 `*.mod.c`，因此未来若这些文件重新出现，应先判断是否为生成物或临时备份，不能加入 DKMS 源码复制清单。
-- `SYSTEM_DESIGN_SPEC.md` 本身是规格产物，参与 Git 跟踪，但不是内核模块构建输入。
-- 仓库中不再保留 `portal/` 设计草案文档；当前源码仍只提供内核模块接口，没有 authd/web server 实现。
+<a id="build"></a>
 
 ## 3. 构建规格
 
@@ -57,11 +65,11 @@ Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfil
 
 主 Makefile：
 
-- 生成内核模块 `natflow.o`。
-- `natflow-y` 包含 `natflow_main.o natflow_common.o natflow_l7.o natflow_dpi.o natflow_path.o natflow_user.o natflow_zone.o natflow_urllogger.o natflow_conntrack.o`。
+- Kbuild 先链接 `natflow.o`，生成可加载模块 `natflow.ko`。
+- `natflow-y` 包含 `natflow_main.o natflow_common.o natflow_l7.o natflow_dpi.o natflow_path.o natflow_user.o natflow_qos.o natflow_zone.o natflow_urllogger.o natflow_conntrack.o`。
 - `ccflags-y` 接收调用方的 `EXTRA_CFLAGS`，再追加 `-Wall -Werror -Wno-stringop-overread`。定义 `NO_DEBUG` 时通过 `ccflags-y` 追加 `-Wno-unused -Os -DNO_DEBUG`，关闭 `NATFLOW_DEBUG/INFO/WARN/ERROR/FIXME` 宏输出。构建矩阵通过预包含 `tests/no-ingress.h` 检查缺少 ingress 时的调试构建，vline 报文处理辅助函数和调用方共用 ingress 编译条件。矩阵同时检查 `full-no-debug` 的实际编译命令包含 `-DNO_DEBUG` 和 `-Os`。
 - 运行时全局日志级别可通过 `debug=<u>` 掩码控制（包含 `debug_ratelimited` 等位）。
-- `KERNELDIR` 默认 `/lib/modules/$(uname -r)/build`，通过 `$(MAKE) -C $(KERNELDIR) M=$(CURDIR)` 编译。`CURDIR` 支持从其他目录调用 `make -C`，递归 recipe 保留 make jobserver。
+- `KERNELDIR` 默认 `/lib/modules/$(KERNELRELEASE)/build`，`KERNELRELEASE` 未指定时取 `uname -r`，通过 `$(MAKE) -C $(KERNELDIR) M=$(CURDIR)` 编译。`CURDIR` 支持从其他目录调用 `make -C`，递归 recipe 保留 make jobserver。
 
 DKMS Makefile：
 
@@ -161,7 +169,9 @@ Natflow 分为控制面、策略面、数据面和观测面。
 - `natflow_userinfo_queue` 输出认证二进制事件，默认不缓存，reader 写入正数 `cache=N` 后最多缓存 N 条，空队列 `read()` 返回 0，并支持 `poll()`。
 - `natflow_urllogger_queue` 输出 URL/SNI 二进制事件，默认不缓存，reader 写入正数 `cache=N` 后最多缓存 N 条。
 - `natflow_dpi_queue` 输出 DPI match 二进制事件，默认不缓存，reader 写入正数 `cache=N` 后最多缓存 N 条。
-- 各控制设备读接口可输出可重放配置。
+- 部分控制设备读出配置和说明，连接与用户设备输出快照，DPI 输出目录信息和运行计数。
+
+<a id="lifecycle"></a>
 
 ## 5. 初始化和退出顺序
 
@@ -176,13 +186,13 @@ Natflow 分为控制面、策略面、数据面和观测面。
 7. 初始化 conntrackinfo：`conntrackinfo_init()`。
 8. 若 `CONFIG_NATFLOW_PATH`，初始化 path：`natflow_path_init()`。
 9. 若 `CONFIG_NATFLOW_URLLOGGER`，初始化 urllogger 设备、Host ACL 和 sysctl：`natflow_urllogger_init()`。
-10. 若 `CONFIG_NATFLOW_DPI`，初始化 DPI 控制/事件和规则接口：`natflow_dpi_init()`。
+10. 若 `CONFIG_NATFLOW_DPI`，初始化 DPI 固定目录、控制和事件接口：`natflow_dpi_init()`。
 11. 若 `CONFIG_NATFLOW_URLLOGGER || CONFIG_NATFLOW_DPI`，初始化 L7 hook 生命周期：`natflow_l7_init()`。
 
 退出顺序反向执行：
 
 1. L7 hook lifecycle 退出。
-2. DPI 控制/事件和规则接口退出。
+2. DPI 控制和事件接口退出。
 3. URL logger 退出。
 4. path 退出。
 5. conntrackinfo 退出。
@@ -200,9 +210,11 @@ Natflow 分为控制面、策略面、数据面和观测面。
 - L7 hook lifecycle 在 URL logger 资源初始化之后初始化 TCP TLS SNI cache、QUIC cache，并尝试初始化 QUIC crypto ctx；QUIC crypto 初始化失败只告警并禁用 QUIC hostname parser，不导致 URL logger 或 L7 初始化失败。随后注册 shared L7 hook ops；hook 签名兼容包装由 L7 持有，数据面中 TCP HTTP/TLS 和 UDP/443 QUIC 都由 L7 producer 解析后 fan-out 到当前 active consumer。退出时先注销 hook、释放 QUIC crypto/cache 和 TCP TLS SNI cache，再释放 URL logger 资源。
 - 退出 path 时先 `disabled=1`，再注销 hooks/notifier、同步 RCU、停止硬件 offload、释放表。
 
+<a id="control"></a>
+
 ## 6. 公共控制协议
 
-除 `natflow_conntrackinfo_ctl` 的长读逻辑外，大多数字符设备写入均采用同一协议：
+控制设备和事件队列的写入共用 [natflow_control.h](natflow_control.h)。快照读取和队列读取另有各自的边界。
 
 - 单条命令最长 `MAX_IOCTL_LEN = 256` 字节，包括换行；DPI control 保留 `NATFLOW_DPI_CTL_MAX_LINE = 512`。
 - 普通 `*_ctl` 命令必须以换行 `\n` 结束，否则暂存在本次 open 的 `natflow_ctl_input` 中；关闭后丢弃，不允许跨 open 拼接。
@@ -222,7 +234,7 @@ AI 重建时必须保留换行结束、上述长度上限、per-open 半行状�
 | `-EACCES` | `copy_from_user()` 失败。 |
 | `-EPERM` | `conntrackinfo_ctl kickall` 调用者缺少 `init_net` 的 `CAP_NET_ADMIN`。 |
 | `-EFAULT` | `copy_to_user()` 失败。 |
-| `-EINVAL` | 控制行超过 256 字节、命令字段格式非法、queue read buffer 小于单条记录。 |
+| `-EINVAL` | 控制行超过该设备的上限（256 或 512 字节）、字段格式非法或首条队列记录放不下。 |
 | `-ENOMEM` | 规则、per-open 缓冲、skb 或工作队列分配失败。 |
 | `-ENOENT` | 用户控制命令找不到指定 fakeuser。 |
 | `-ENODEV` | vline/relay 应用时找不到配置的 endpoint 设备。 |
@@ -232,9 +244,11 @@ AI 重建时必须保留换行结束、上述长度上限、per-open 半行状�
 
 读接口分为三类：
 
-- `seq_file` 配置接口：`natflow_ctl`、`natflow_zone_ctl`、`natflow_user_ctl`、`natflow_qos_ctl`、`hostacl_ctl`。
+- `seq_file` 配置接口：`natflow_ctl`、`natflow_zone_ctl`、`natflow_user_ctl`、`natflow_qos_ctl`、`hostacl_ctl`、`natflow_dpi_ctl`。
 - 支持 partial read 的流接口：`natflow_conntrackinfo_ctl` 和 `natflow_userinfo_ctl`，都使用 per-open residual buffer 把一条长记录分多次 copy 到用户 buffer。
 - 不支持 partial record 的接口：三个 `natflow_*_queue` 不拆分单条二进制记录，用户 buffer 小于单条记录时返回 `-EINVAL`，buffer 足够时一次 `read()` 可返回多条完整记录。
+
+<a id="devices"></a>
 
 ## 7. 字符设备规格
 
@@ -245,7 +259,7 @@ AI 重建时必须保留换行结束、上述长度上限、per-open 半行状�
 - `Version: <NATFLOW_VERSION>`。
 - 使用说明。
 - `debug=<value>`。
-- 若启用 path：`disabled`、`hwnat`、`hwnat_wed_disabled`、`delay_pkts`、`go_slowpath_if_no_qos`、`ifname_group_type`。
+- 启用 PATH 时输出 `disabled`、`delay_pkts`、`go_slowpath_if_no_qos` 和 `ifname_group_type`。`hwnat` 依赖硬件后端，`hwnat_wed_disabled` 还受无线接口宏限制。
 - 当前 ifname group 和 vline/relay 配置的可重放命令。
 
 默认值：
@@ -370,7 +384,7 @@ AI 重建时必须保留换行结束、上述长度上限、per-open 半行状�
 - token 速率保存为 `bytes / HZ`；若 `rxbytes` 或 `txbytes` 小于 `HZ`，`tokens_per_jiffy` 会变成 0，实际限速行为可能不符合预期。
 - `rxbytes/txbytes` 字段未提供时规则仍可能被加入，速率默认为 0；匹配后 token 控制函数会因 `tokens_per_jiffy == 0` 放行。
 
-`tc_classid_mode=1` 时不消耗 token，而是对 rx/tx 分别设置 `skb->mark = qos_id * 2 - 1` 和 `qos_id * 2`。其他包由 `buffer_ms` 选择缓存调度或旧 token bucket 丢弃/放行。
+`tc_classid_mode=1` 且连接的 `qos_id` 非零时，rx/tx 分别设置 `skb->mark = qos_id * 2 - 1` 和 `qos_id * 2`，跳过组和用户的令牌检查。其余包按 `buffer_ms` 和内核支持情况使用缓存调度或旧 token bucket。
 
 ### 7.5 `/dev/natflow_userinfo_ctl`
 
@@ -506,11 +520,11 @@ simple QoS 是首个 userinfo hotplug consumer：
 性能限制：
 
 - 每次扫描时间片约 100ms。
-- 每个打开实例最多缓存 256 个 4096 对齐 chunk，约 1MB。
+- 每个打开实例以 256 个约 4 KiB 的块为分批阈值，扫描在桶边界暂停。同一桶内的剩余条目可能使缓存超过该阈值。
 - 缓存为空且扫描未完成时 read 返回 `-EAGAIN`，调用方应继续读。返回 EOF 时重置扫描游标，同一 fd 可以重复读完整快照。零长度读取不推进扫描。
 - `kickall` 是同步全表 cleanup；大 conntrack 表上的 write 延迟随表规模增长。
   遍历期间并发新建的连接可能不在本次清理快照内。
-- 输出行长大于用户 buffer 时会 partial copy 并保留剩余数据，这是该仓库中唯一实现 partial read 的长文本接口。
+- 输出行长大于用户 buffer 时会 partial copy 并保留剩余数据，用户列表同样支持按 open 暂存未读部分。
 
 ### 7.8 `/dev/natflow_urllogger_queue`
 
@@ -600,7 +614,20 @@ struct natflow_urllogger_event_hdr {
 - `host_acl_rule<id>_ipv6`
 - `host_acl_rule<id>_mac`
 
-如果某条 host 规则的 IP 和 MAC ipset 都不存在，host 命中即可应用；如果对应 set 存在，则必须 set 测试命中才应用。
+对当前地址族的源 IP 和源 MAC 集合执行或匹配。任一命中，或两次查询均返回 `-EINVAL` 时，继续匹配该槽的 host。若存在集合但均未命中，跳过该槽。
+
+### 7.10 DPI 控制与事件
+
+`CONFIG_NATFLOW_DPI` 独立注册下列设备。控制命令与事件定义分别见 [natflow_dpi.c](natflow_dpi.c) 和 [natflow_dpi.h](natflow_dpi.h)。
+
+| 设备 | 写入 | 读取 |
+| --- | --- | --- |
+| `/dev/natflow_dpi_ctl` | `enable=1` 或 `enable`，`enable=0` 或 `disable`，`events_clear` | 开关、目录修订号、条目数与统计，按 seq_file 输出 |
+| `/dev/natflow_dpi_queue` | `cache=N` | v3 固定 78 字节记录，连接身份取 original tuple，`evidence_dir` 单独记录证据方向 |
+
+DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂停生产、等待在途 hook 退出、清队和清计数，再恢复开关状态。已写入连接的 `app_id` 保留。分类路径及计数口径见[第 15.4 节](#dpi)。
+
+<a id="sysctl"></a>
 
 ## 8. Sysctl 规格
 
@@ -615,7 +642,9 @@ struct natflow_urllogger_event_hdr {
 | `timestamp_freq` | 10 | 相同 URL 合并时间窗口，也是读出前的最小老化秒数。 |
 | `tuple_type` | 0 | URL 记录使用的 conntrack tuple 方向。0=dir0 src/dst；1=dir0 src/dir1 src；2=dir1 dst/dir1 src。 |
 
-`enable=0` 时 URL consumer 不记录 URL event、不执行 Host ACL；shared L7 hook 仍可按 DPI 规则激活 DPI domain 或 packet consumer。
+URL 日志的 `enable=0` 关闭 URL 事件和 Host ACL。共享 L7 hook 仍可根据独立的 DPI 开关处理域名和报文分类。
+
+<a id="ipsets"></a>
 
 ## 9. ipset 契约
 
@@ -650,6 +679,8 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 | `vline_filter_dst_netport`、`vline_filter_dst`、`vline_filter_src`、`vline_filter_src_mac` | IPv4 vline 过滤。 |
 | `vline_filter6_dst_netport`、`vline_filter6_dst`、`vline_filter6_src`、`vline_filter_src_mac` | IPv6 vline 过滤。 |
 | `host_acl_rule<id>_ipv4/ipv6/mac` | host ACL 规则附加过滤。 |
+
+<a id="state"></a>
 
 ## 10. 核心数据结构
 
@@ -801,6 +832,8 @@ fakeuser 不是普通用户态对象，而是特殊 conntrack：
 同一时间窗口内相同 tuple/dport/data/flags/method 会合并，超过内存/数量限制时驱逐最老记录。
 `timestamp` 使用 `(jiffies - INITIAL_JIFFIES) / HZ`，不是 Unix epoch；用户态若要转换为墙钟时间，需要结合系统 uptime。
 
+<a id="extensions"></a>
+
 ## 11. conntrack 扩展和会话初始化
 
 `natflow_session_init()` 在未确认 conntrack 上挂载 natflow 会话扩展：
@@ -843,6 +876,8 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 - IPv6 分支只按固定 IPv6 header 后的 TCP/UDP 头计算，不解析 extension header。
 - 非 TCP/UDP 返回失败或跳过，因此 fast path 建表和命中都围绕 TCP/UDP。
 
+<a id="fastnat"></a>
+
 ## 12. fast path 算法
 
 ### 12.1 学习阶段
@@ -855,6 +890,16 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 学习会跳过不适合 fast path 的设备或协议，例如不运行/无 carrier、bridge/ovs/bond/macvlan、部分 PPP/PPPoE 或无法可靠构造 L2 头的路径。
 
 ### 12.2 命中阶段
+
+下表区分槽位活动时间、统计采样和建表失败时间。它们由报文驱动，空闲流不会由这三项检查启动定时发包或建表。
+
+| 触发条件 | 处理 | 观察边界 |
+| --- | --- | --- |
+| 已发布槽位命中 | 准备好出口后按约四分之一秒间隔刷新活动时间 | 当前方向软件命中允许恰好 25 秒，刷新对端要求年龄小于 25 秒。其他元组需等空槽或年龄超过 30 秒 |
+| 距上次采样满 2 秒，或单向槽累计已达 2 GiB | 下一次有效命中先提取并清空旧计数，再回写累计量和有效速率，当前包交给依赖 conntrack 的路径 | 不为每包查找用户。有效保活会复核用户封禁和限速 |
+| 同桶建表竞争 `-EAGAIN` | 清失败方向的 CHECK | 后续符合条件的包可重试，不因竞争启动桶满退避 |
+| 桶满 `-ENOSPC` | 只清失败方向的 CHECK，连接进入退避 | 以整秒计数差达 8 为门槛。持续流量通常等约 7～8 秒，稀疏流等下一个符合条件的包 |
+| 硬件下发失败且两方向已检查 | 退避到期后重新开放一个方向检查 | 保留已有软件转发能力，硬件是否下发仍受平台和策略约束 |
 
 `natflow_path_pre_ct_in_hook()` 在 NETDEV ingress 处理软件 fastnat 命中：
 
@@ -922,6 +967,8 @@ hash 约束：
 - 发生冲突时最多使用有限备用 slot；不能动态扩容。
 - `AUTH_BLOCK` 按 conntrack 的两个 tuple 分别查找，校验地址族、协议、地址、端口和路径版本后，直接使匹配槽过期。失效时同时写入上一版本的 path magic 和过期时间，以便后续仅刷新时间戳的保活仍能识别失效路径。
 - TCP FIN/RST 的关闭处理在调用 conntrack 前保留找到的连接引用和入口信息，随后尝试撤销对应流的槽。关闭包直接回退 conntrack 时，允许遗留的软件槽自然老化。距该槽最后一次刷新超过 25 秒时，软件查表回退 conntrack，超过 30 秒后其他流可以复用该槽。后续流量或保活仍可能刷新时间戳。
+
+<a id="offload"></a>
 
 ### 12.4 硬件 offload
 
@@ -1104,6 +1151,8 @@ Airoha AN7563 使用与 MTK patch 相同的 fake HWNAT ABI，但由 Airoha PPE V
 
 硬件 offload 是可选增强；软件 fast path 必须在没有硬件能力时仍可工作。
 
+<a id="auth"></a>
+
 ## 13. 用户认证算法
 
 ### 13.1 PRE_ROUTING
@@ -1149,6 +1198,8 @@ Airoha AN7563 使用与 MTK patch 相同的 fake HWNAT ABI，但由 Airoha PPE V
 3. 执行用户级 token ctrl 或 QoS token ctrl。
 4. 使用 `IPS_NATFLOW_SKIP_BRIDGE` 避免 bridge 与非 bridge hook 双计数。
 
+<a id="qos"></a>
+
 ## 14. QoS 算法
 
 规则数组、数量、classid mode、buffer_ms、generation 和规则速率组成不可变 `qos_conf`，写端在 `qos_conf_lock` 下复制/修改/发布，等待 RCU grace period 后回收旧配置。匹配在 Netfilter RCU 中使用单份快照；rx/tx token 入口显式持有 RCU 读锁。seq start/stop 用配置 mutex 保证当前迭代期间配置不变。写锁顺序是 per-open input mutex → 对应配置 mutex；数据面不取配置 mutex。
@@ -1177,10 +1228,7 @@ token bucket：
 - tokens 不足时根据 elapsed jiffies 补充，补充窗口有上限。
 - 返回负值表示超过速率，包会被丢弃。
 
-classid 模式：
-
-- 不丢包。
-- 只写 `skb->mark`，交给 tc 处理。
+classid 模式下，`qos_id` 非零的流量写入方向标记后直接返回，由 tc 处理。没有组 ID 的包仍受用户限速约束。
 
 缓存调度（`natflow_qos.c/.h`，Linux >=4.14，默认 `buffer_ms=100`）：
 
@@ -1259,6 +1307,8 @@ classid 模式：
   后续 hook 或设备仍可能丢包。dropped 只计缓存调度的准入/入队/清理丢包。
   原用户流量统计在预约准入时更新，不是
   网卡完成发送统计；异步入队失败等后续丢包可能已经计入用户流量。
+
+<a id="l7"></a>
 
 ## 15. Shared L7、URL logger 和 host ACL 算法
 
@@ -1359,7 +1409,9 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - `reset`/2：TCP 路径发送/改写 RST 并设置 drop 状态；UDP/QUIC 路径没有 RST 等价实现，按非 record 动作丢弃。
 - `redirect`/3：若为 HTTP GET/POST 请求则返回 302 重定向到配置的 `redirect_url`（可通过 `redirect_url=...` 写入 /dev/hostacl_ctl）；对于 HTTPS 或 QUIC 则退化为 TCP Reset 或 Drop 丢弃。
 
-### 15.4 DPI 静态应用分类与固定 protocol MVP
+<a id="dpi"></a>
+
+### 15.4 DPI 静态应用分类与协议识别
 
 `CONFIG_NATFLOW_DPI` 当前启用默认关闭的控制面、19 个固定应用、DNS QNAME 查询意图分类、A/B 级固定原生协议状态机、固定 app/category catalog、source counters 和 match event 队列：
 
@@ -1387,9 +1439,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - `tests/dpi/run-corpus.sh` 是原生协议机器黑盒 corpus 入口：默认使用两个 IPv4 network namespace，`--ipv6` 使用两个 IPv6 `/64`，让 fixture 经过 root namespace 的 FORWARD hook并断言固定 catalog revision、app/category、`rule_id=0` 和 evidence direction。`--packet-limit` 临时启用并恢复 conntrack accounting，断言 UDP 同 flow 第 256/257 包边界、counter reset 和纯 TCP ACK 生命周期路径。测试修改 forwarding、iptables/ip6tables、DPI enable 和事件统计，只适用于隔离测试环境；不再有空 ruleset 前置条件。
 - 当前不会执行 drop/reset/QoS，不覆盖认证、Host ACL 或 conntrack drop 结果；未命中、禁用、无 parser、无法创建 session 或事件队列丢失都 fail-open。
 
-### 15.5 DPI 方向识别目标合同
-
-以下方向合同已完成首期实现：
+### 15.5 DPI 方向与终态
 
 - packet view 增加明确的 conntrack direction，并提供方向感知的 client/server port 语义。original/reply 仍以 original tuple 作为稳定连接身份，reply packet 的服务端口来自当前 `sport`，不能继续按 `dport` 解释。
 - 原生协议机器的方向约束直接编码在固定 dispatcher 分支中，不存在运行时或编译期 detector metadata。文本 TCP original 可识别 FTP/SMTP/POP3/IMAP/SIP/RTSP，reply 只识别 SIP/RTSP；UDP 文本只识别 SIP。数据库 original 只识别 RESP/PostgreSQL，reply 只识别 MySQL；二进制 original 识别 RDP/SMB/MQTT，reply 识别 RDP/SMB。
@@ -1397,8 +1447,10 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - 单包原生机器直接从 parser 结果返回 `PENDING` 或 `TERMINAL`；等待 reply、任一方向后续证据或跨包事实时使用 `natflow_t` 尾部 8 字节 context，并设置 `NF_FF_DPI_USE`。当前 RDP、SOCKS 和 WhatsApp 持久认领 compact automaton machine/state。
 - context 存续期间允许 `NF_FF_L7_USE | NF_FF_DPI_USE` 同时设置：L7 bit 保证 shared hook 继续提供 packet view，DPI bit 表示 context owner。arm/terminal 写入顺序不能产生两个 busy bit 都未设置而 context 仍活跃的 fast-path 窗口。
 - 初始 payload hard limit 为 original/reply 各 4 个 payload 包，不设置 wall-clock deadline。任一原生机器命中、全部 active machine class 因 FIN/RST 或 packet/byte budget 终态，或 acct 存在且双向连接包数超过 256 后，设置 packet done；已有非 0 `app_id` 时以 `APP_EXISTS` 终态。
-- runtime enable、rules commit/clear 不枚举、不 drain、不清理已标记连接或 active context；已设置 L7_SKIP 的连接不重新武装。
+- 运行时切换 URL 或 DPI 开关不枚举已有连接，也不清理活跃上下文。已设置 L7_SKIP 的连接不重新武装。
 - `app_id` 继续是唯一分类结果；packet/byte counter 和存放于对齐 32 位 word 低半部的 16 位 discovery/claimed automaton 编码是 `natflow_t` 内瞬态 context。所需方向始终没有 payload时，accounting 开启且 acct 扩展存在的连接会在第 257 包终态；accounting 关闭或 acct 缺失时，context 仍可保留到 conntrack 生命周期结束。
+
+<a id="zone"></a>
 
 ## 16. Zone 设计
 
@@ -1415,6 +1467,8 @@ zone 元数据编码在 `net_device->name[IFNAMSIZ - 1]` 的隐藏字节：
 - 修改 `dev->name[IFNAMSIZ - 1]` 是强假设：依赖内核设备名数组尾部未用于可见字符串。
 - zone 规则列表不做同类型去重；后添加的同类型规则可能与前面规则接口匹配重叠，匹配函数按链表顺序应用。不同类型不能复用同一个 zone id。
 - 设备 `NETDEV_UP` 时重新匹配当前设备。
+
+<a id="vline"></a>
 
 ## 17. vline/relay 设计
 
@@ -1501,6 +1555,8 @@ plain vline：
 - 对 LAN 侧且目标属于 outdev 非 link-local prefix 的包会回路由路径。
 - 非 ND ICMPv6 可触发 conntrack。
 
+<a id="hooks"></a>
+
 ## 18. Netfilter hook 规格
 
 user hooks：
@@ -1536,6 +1592,8 @@ shared L7 hooks：
 - DNS-only LOCAL_IN 在相同优先级只解析发往本机的 original TCP/UDP 53 query；服务端口取 conntrack original tuple，支持 DNAT/REDIRECT 后当前目的端口不再是 53 的情况。
 - user POST 做统计/限速，path POST 后置判断桥接或路由，并更新 MTU 和逻辑 PPP 出口。
 
+<a id="notifiers"></a>
+
 ## 19. 设备 notifier 行为
 
 zone notifier：
@@ -1543,6 +1601,8 @@ zone notifier：
 - `NETDEV_UP` 时刷新该设备 zone。
 
 path notifier：
+
+- `NETDEV_CHANGEMTU` 在启用 PATH 时推进全局路径版本，后续流量重新学习出口 MTU。该动作也影响其他设备的已有快表。
 
 - `NETDEV_UP`：
   - 对合格设备排队执行 feature 更新；工作项在 notifier 返回后，按 ethtool
@@ -1566,6 +1626,8 @@ path notifier：
   - work 分配或排队失败时在 notifier 内执行 `synchronize_net()`；安全性不依赖临时分配成功。
 
 不适合 ingress hook 的设备包括 loopback、bridge、ovs、bond、macvlan 等；rawip 有例外路径。
+
+<a id="limits"></a>
 
 ## 20. 已知限制和风险
 
@@ -1615,6 +1677,8 @@ path notifier：
 - URL/host 解析不能作为强安全 WAF，只能作为流量审计/粗粒度访问控制。
 - fast path 绕过大量慢路径检查，因此任何策略模块在未完成处理前必须设置对应 busy bit，例如 `NF_FF_USER_USE`、`NF_FF_L7_USE` 或 `NF_FF_DPI_USE`。
 
+<a id="contracts"></a>
+
 ## 21. AI 可重建实现契约
 
 若 AI 根据本文生成实现，必须满足以下 MUST/SHOULD 条款。
@@ -1624,7 +1688,7 @@ path notifier：
 - MUST 生成一个 Linux 内核模块 `natflow`，而不是用户态代理。
 - MUST 保留 `NATFLOW_VERSION`，默认当前版本为 `1.0.1`。
 - MUST 提供本文列出的字符设备和命令。
-- MUST 实现 256 字节换行命令协议。
+- MUST 保留普通控制和队列 256 字节、DPI 控制 512 字节的含换行上限与短写语义。
 - MUST 通过 netfilter hooks 接入 IPv4、IPv6 和 bridge 路径。
 - MUST 通过 conntrack 扩展保存 `natflow_t`，并可从普通 conntrack 找回。
 - MUST 使用 `NATCAP_MAGIC`/`nat_key_t` 兼容当前 NATCAP/NATflow 共享扩展布局。
@@ -1636,6 +1700,8 @@ path notifier：
 
 - MUST 先通过慢路径学习双向 route，再建立 fastnat 节点。
 - MUST 在 fast path 命中时校验 magic、tuple、协议、入口 ifindex 和超时。
+- MUST 在 NAT 和 TTL 改写前对路由非 GSO 包检查缓存路径 MTU。超限时回退，桥接不套用该限制。
+- MUST 保留每方向独立的失败重试资格、时间或字节阈值触发的采样，以及受限连接双向退出快表的行为。
 - MUST 正确更新 IPv4 header checksum、TCP/UDP pseudo checksum、NAT 地址/端口、TTL/hop-limit。
 - MUST 保留 UDP checksum 0 和 `CSUM_MANGLED_0` 的处理语义。
 - MUST 支持 VLAN、PPPoE、桥转发和路由转发区分。
@@ -1649,7 +1715,7 @@ path notifier：
 - MUST 支持 HTTP 302、TCP RST、DNS/DHCP bypass、HTTPS DNAT 重定向。
 - MUST 支持用户事件队列空读返回 0，并通过 `poll()` 等待可读。
 - MUST 支持用户级 token ctrl 和 QoS 规则级 token ctrl。
-- MUST 支持 `tc_classid_mode` 只标记不丢包。
+- MUST 在 `tc_classid_mode` 开启且 `qos_id` 非零时写入方向标记并跳过本模块的令牌检查。
 
 ### 21.4 MUST：URL logger
 
@@ -1673,18 +1739,22 @@ path notifier：
 - SHOULD 为 fastnat hash 冲突、URL parser、QoS CIDR、认证状态机、vline NOARP/ND 路径增加测试。
 - SHOULD 评估是否需要支持非 DNS Host 值、IDNA U-label 转换或 IPv6 literal Host；这些都会改变现有行为或 ABI。
 
+<a id="validation"></a>
+
 ## 22. 推荐验证清单
+
+[测试指南](tests/README.md)列出宿主机检查、八组构建、DKMS 源码构建和隔离设备测试。下列项目用于选择覆盖范围，未自动运行的目标机检查需单独记录结果。
 
 构建验证：
 
 - `make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER"`。
-- `make -f Makefile.dkms src_install DKMS_DEST=<临时目录>` 后执行 `make -C <临时目录> PWD=<临时目录>`，验证打包源码能独立构建；不要求写入 `/usr/src` 或执行系统 DKMS 安装。
+- `make -f Makefile.dkms src_install DKMS_DEST=<临时目录>` 后执行 `make -C <临时目录>`，验证打包源码能独立构建；不要求写入 `/usr/src` 或执行系统 DKMS 安装。
 - 至少在目标内核上验证 `CONFIG_NF_NAT`、conntrack、ipset、bridge netfilter、ingress hook 能力。
 
 接口验证：
 
-- 每个 `/dev/*_ctl` 写入合法命令、无换行半命令、超过 256 字节命令。
-- 读接口能输出可重放配置。
+- 验证普通控制与队列的 256 字节边界、DPI 控制的 512 字节边界、无换行写入、短写和错误后的完整重发。
+- 分别核对配置回读、列表的同 fd 重读和队列的整条记录读取。
 - 小 buffer 读取行为符合当前代码或明确变更。
 
 数据面验证：
@@ -1703,8 +1773,3 @@ path notifier：
 - QoS token 限速和 `tc_classid_mode`。
 - host ACL accept/drop/reset，结合 ipset 过滤。
 - vline/relay IPv4 ARP/DHCP 和 IPv6 ND/NOARP。
-
-## 23. 当前仓库状态提示
-
-- 当前只保留两份 Markdown 文档：`README.md` 面向使用者和外部接口对接，本文面向实现、审查和自动化重建。
-- 当前 Git 工作区的源码和文档清单不包含历史 `.orig`、cscope 索引或 `natflow.mod.c`；后续审阅时若看到这类文件，应按生成物/备份文件处理，不能自动纳入构建规格或 DKMS 源码复制清单。

@@ -1,0 +1,103 @@
+# Natflow 验证指南
+
+以下命令从仓库根目录运行。先按改动选择检查，记录源码版本、内核、编译开关和实际运行的项目。宿主机测试、模块构建、加载后的行为和硬件转发分别验收。
+
+<a id="host"></a>
+
+## 宿主机回归
+
+无需 root 或加载模块。准备 Python 3、C 编译器、pthread 及 ASan/UBSan 运行库。控制和 QoS 脚本通过 `sh` 调用，测试产物留在脚本打印的临时目录中。
+
+```sh
+git diff --check
+sh tests/control/run.sh
+sh tests/qos/run.sh
+python3 tests/test-fastnat-expiry.py
+python3 tests/test-speed.py
+python3 tests/test-ppp-accounting.py
+python3 tests/test-user-keepalive.py
+tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
+```
+
+| 入口 | 主要断言 |
+| --- | --- |
+| [control](control/README.md) | 256/512 字节边界、半行隔离、短写、并发和重试 |
+| [qos](qos/README.md) | 预约、额度、入队 CPU、热插拔和设备生命周期 |
+| [fastnat-expiry](test-fastnat-expiry.py) | 2/4 路桶、双栈退出快表、碰撞、槽复用、限速与失败重试 |
+| [speed](test-speed.py) | HZ 为 100、250、1000 时的窗口、延迟回写和 10/25/50 Gbit/s 等效字节数 |
+| [ppp-accounting](test-ppp-accounting.py) | 逻辑 PPP 接口、方向、桥接、接口复用和旧回调 |
+| [user-keepalive](test-user-keepalive.py) | 模拟时钟和用户连接存活期 |
+| [DPI 语料检查](dpi/README.md) | `--check` 校验 fixture 格式，不注入网络流量，不断言内核分类结果 |
+
+上述 C 模型从生产代码提取函数并替换部分内核设施。它们无法证明真实并发顺序、驱动行为或吞吐。
+
+### 可选的 OpenWrt Lua 测试
+
+[test-userinfo.lua](test-userinfo.lua) 依赖配套软件包提供的 `files/natflow-userinfo.lua`。已有 `<包目录>/src/tests/` 布局时，使用带完整路径的脚本名。独立检出可按下例临时组装目录，将 `NATFLOW_PACKAGE` 设为实际包目录。
+
+```sh
+(
+    set -eu
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    ln -s "$PWD" "$tmp/src"
+    ln -s "$(cd "$NATFLOW_PACKAGE" && pwd)/files" "$tmp/files"
+    lua5.1 "$tmp/src/tests/test-userinfo.lua"
+)
+```
+
+<a id="readers"></a>
+
+## 编译事件读取示例
+
+编译无需加载模块。运行时各自独占对应设备，已有采集程序时不要再启动第二个 reader。
+
+```sh
+out=$(mktemp -d)
+for file in docs/examples/*-reader.c tools/natflow-dpi-reader.c tools/natflow-dpi-queue-smoke.c; do
+    cc -std=c11 -O2 -Wall -Wextra -Werror -o "$out/$(basename "$file" .c)" "$file" || exit 1
+done
+```
+
+记录长度、版本和开关分别见[事件读取协议](../README.md#control)。URL 记录存在老化时间，空读返回 0 时保持 fd 打开。
+
+<a id="build"></a>
+
+## 内核构建
+
+需要匹配的内核构建树。交叉编译时按目标设置 `KERNELDIR`、`ARCH` 和 `CROSS_COMPILE`。矩阵在每组前和脚本退出时执行 `make clean`，不要与同目录的其他构建并行。
+
+```sh
+./tools/build-matrix.sh
+```
+
+[构建脚本](../tools/build-matrix.sh)覆盖基础、URLLOGGER、DPI、PATH+DPI、URLLOGGER+DPI、完整配置、完整配置模拟无 ingress、完整配置 `NO_DEBUG=1` 共八组。无 ingress 通过[预包含头](no-ingress.h)取消宏定义，无法代替在原生无 ingress 内核上加载。最后一组还检查 `-DNO_DEBUG` 和 `-Os` 生效。
+
+修改构建输入、公共头或兼容层时，另行验证 DKMS **打包后的源码**能独立编译。下例不安装模块。
+
+```sh
+dkms_src=$(mktemp -d)
+make -f Makefile.dkms src_install DKMS_DEST="$dkms_src"
+make -C "$dkms_src"
+```
+
+<a id="forwarding"></a>
+
+## 隔离环境中的转发验收
+
+仅在可恢复的测试设备或虚拟机中执行。准备客户端、运行待测模块的路由器和服务端，先记录原配置及管理路径。用独立管理链路操作清表和接口变更。两端同时观察收发，分别跑 IPv4 和 IPv6。测试软件转发时核实 `disabled=0`，支持硬件卸载的目标还应关闭 `hwnat` 并确认旧硬件流已退出。
+
+| 场景 | 操作与观察 | 验收条件 |
+| --- | --- | --- |
+| 存量连接限速 | 同一用户持续发送 UDP 回显，建立加速后设置 `set-token-ctrl <IP> 0 4000`，再增加第二条流，最后将两方向都置 0 | 下一次有效保活后观察两流的**合计**速率。解除后无其他 QoS 约束的连接可重新建表。另测命中规则时的约束保留 |
+| 路径 MTU | 固定出口 MTU 1280，另测建立加速后从 1500 降至 1280。用 1400 字节 UDP 负载，IPv4 设置 DF | 超限报文交回协议栈。允许 ICMP 反馈时检查客户端学到的 PMTU。另测允许 IPv4 分片、桥接和 TCP GSO |
+| 连接清表 | 建立使用 NAT 的双向流，确认连接存在。暂停发包，用 [conntrack 控制设备](../README.md#conntrack) 清表，再单发一个包 | 旧记录消失。允许重新建连的包重新经过 conntrack/NAT。只比较外部端口无法判定是否复用了旧路径 |
+| 桶满恢复 | 在独立测试构建中模拟单向及双向 `-ENOSPC`，随后恢复可用槽 | 约 8 秒后由后续合格报文触发重试。对比同桶竞争 `-EAGAIN`，后者不触发桶满退避 |
+| 速率采样 | 稳定流量下跨多个 2 秒窗口读取，停止发送后再恢复 | 对齐读取的历史窗口，检查无旧速率重复出现，过期增量仍进入累计统计 |
+| 大表快照 | 保持连接集合稳定，跨越一个扫描批次。用小缓冲区读到 EOF，同一 fd 再读，再重新打开 | 三轮记录集合一致。`EAGAIN` 时继续读。同一连接只比较稳定标识，忽略超时和计数变化 |
+
+[控制更新](control/README.md)、[QoS 续发](qos/README.md)和 [DPI 网络回归](dpi/README.md)另有前置条件。DPI 脚本会清空事件和统计，恢复开关无法找回此前的记录。硬件接管需要检查后端实际表项、命中及回写，驱动回调和端口计数应互相印证。
+
+## 性能对比
+
+固定测试两端、设备固件、CPU 频率、队列与中断分配、卸载开关、MTU 和流数，记录基线与候选提交。分别比较单向、双向、大小包和多流。先在相同接收速率下比较每核 CPU、softirq、丢包和延迟，再测最大可持续吞吐。预热和采样时间保持一致，覆盖多个保活周期。记录实际 PPS 和 GSO/GRO 状态，避免把限速策略生效或聚合粒度的改变误判为转发开销。

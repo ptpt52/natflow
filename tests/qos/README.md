@@ -1,5 +1,9 @@
 # QoS 缓存验证
 
+[验证指南](../README.md) · [QoS 配置](../../README.md#qos) · [调度与队列](../../SYSTEM_DESIGN_SPEC.md#qos)
+
+## 宿主机回归
+
 宿主机预约与 CPU 绑定回归：
 
 ```sh
@@ -36,6 +40,8 @@ GOING_DOWN/DOWN/UNREGISTER，在旧预约到期前关闭、迁移 namespace 并�
 
 树模型不实现 RB 平衡；u64_stats_sync 使用读写锁模型，不模拟真实 seqcount。
 逻辑 CPU 模型不执行真实内核软中断、CPU hotplug 或 RCU 调度。
+
+## 目标机补充验证（未自动运行）
 
 目标设备测试需在可重置的测试路由器上进行，保存配置后对比 `buffer_ms=0`
 和 `buffer_ms=100`：

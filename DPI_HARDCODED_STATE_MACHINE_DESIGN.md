@@ -1,14 +1,10 @@
-# Natflow 硬编码 DPI 状态机设计与实施计划
+# Natflow 固定 DPI 目录与状态机设计
 
-状态：Accepted，M0-M9 已实现
-日期：2026-08-16
+M0–M9 已完成。当前静态目录修订号为 3，包含 26 个协议和 19 个品牌应用。94 条域名特征与 7 个应用的直接负载特征由源码维护。用户态通过开关启用内置分类器，旧版动态规则已移除。
 
-实施进度：M0-M4 已完成。26 个固定 protocol app 和 19 个固定品牌应用已进入数据面；用户 ruleset、RCU 发布和规则控制 ABI 已
-删除。M5 已完成：最后两个 context 字节已迁移为 16 位 `dpi_automaton`，低 8 位
-保存 discovery machine-class mask；RDP、SOCKS 和 WhatsApp 是当前 claimed machine。
-M7 已删除 detector struct、metadata 数组和通用遍历 dispatcher，协议由固定顺序的
-原生 parser/机器分支识别。M8/M9 从 nDPI 提取 94 项有界 hostname 特征和 7 个应用的
-直接 payload 特征，并加入单包有界 HTTP request/response view。
+- [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
+- [协议与应用 ID](natflow_dpi.h) · [识别、提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
+- [当前测试方法和用例](tests/dpi/README.md)。第 10、11 节保留迁移时的测试数量和构建记录。
 
 ## 1. 决策摘要
 
@@ -202,7 +198,7 @@ generic TLS 作为兜底终态。
 
 ## 5. 静态目录和域名分类
 
-### 5.1 初始固定目录
+### 5.1 固定目录
 
 当前固定目录覆盖 26 个具有高确定性结构证据的协议，并为品牌应用使用分组稳定
 ID。域名应用以维护者审核过的静态表为准，不从用户规则加载。
@@ -292,13 +288,16 @@ natflow_dpi_tls_app_step(struct natflow_dpi_flow *flow,
 
 ## 7. 每流状态与并发
 
-### 7.1 8 字节边界
+### 7.1 逻辑状态和实际布局
 
-当前 `natflow_t` 已有 8 字节瞬态 DPI context。第一阶段保持结构大小不变：
+`app_id` 是常驻结果。其后的 [natflow_t](natflow.h) 尾部占 12 字节，其中 8 字节用于 DPI 有效瞬态状态。[布局检查](natflow_common.c)约束字段次序、大小和对齐。
 
-- 双向 byte counter：4 字节；
-- 双向 packet counter：2 字节；
-- 最后 2 字节保存 discovery machine-class mask 或 claimed compact automaton word。
+| 相对 `app_id` 末尾的偏移 | 存储 | 用途 |
+| --- | --- | --- |
+| 0..3 | `dpi_byte_count[2]` | 双向字节预算 |
+| 4..5 | `dpi_packet_count[2]` | 双向包数预算 |
+| 6..7 | `ff_fail_second` | 快表失败时间，独立于 DPI。清理上下文时必须保留 |
+| 8..11 | `dpi_automaton` | 自然对齐的 32 位字，使用低 16 位，高 16 位保留为零 |
 
 概念编码：
 
@@ -315,16 +314,9 @@ bit 15 = 1: claimed machine/state
 
 ### 7.2 并发更新合同
 
-同一 conntrack 的双向包可能并发进入：
+同一连接的两个方向可以在不同 CPU 上处理。`ct->lock` 串行化 packet 状态机、预算、结果提交和终态更新。`natflow_dpi_commit_app_locked()` 通过 `cmpxchg` 从未知值提交结果，首个非零 `app_id` 保留。已有结果也会清理活跃的 packet context 并写入 packet done。终态处理在释放连接锁前完成，事件分配和入队在锁外执行。
 
-- 状态转换必须单调、幂等；
-- commit 使用 `READ_ONCE/WRITE_ONCE` 并坚持第一个非零 `app_id` 获胜；
-- compact automaton word 作为整体更新，不能分别写 machine/state；
-- 真正加入多包状态转换前，必须评审 `cmpxchg` 或有界 owner 方案；
-- 不依赖非原子 `nf->status` writer 保证状态机顺序。
-
-第一阶段可先把现有单包识别路径迁移为静态直接终态；只有具备并发测试后才开放
-需要严格 A -> B -> C 的跨包机器。
+RDP、SOCKS 和 WhatsApp 使用认领状态。转换按完整的 `dpi_automaton` 字执行，不能分两次写 machine 和 state。共享解析与 DPI 等待状态分别由 `NF_FF_L7_USE`、`NF_FF_DPI_USE` 阻止提前加速。软件快表的同方向单 CPU 假设不能代替这里的双向同步。
 
 ## 8. 控制面和事件 ABI
 
@@ -345,7 +337,7 @@ bit 15 = 1: claimed machine/state
 
 ### 8.2 `/dev/natflow_dpi_queue`
 
-迁移首期保留 v3 固定头大小，降低用户态工具同步成本：
+当前使用 v3 固定 78 字节记录。original tuple 表示连接身份，`evidence_dir` 记录提供证据的方向。
 
 - `app_id` 为固定 catalog ID；
 - `category_id` 来自静态元数据；
@@ -364,7 +356,9 @@ bit 15 = 1: claimed machine/state
 - `app_id` 非零后 DPI 终态，不再重新识别或覆盖。
 - disable 只影响后续 active consumer，不扫描全局 conntrack，不清理已有连接。
 
-## 10. 实施计划
+## 10. 历史实施记录
+
+以下条数、工具链和验收结果对应各阶段。后续提交引入了自然对齐的 32 位存储、连接锁保护、本机 DNS、包数上限和额外反例。当前布局见第 7 节。
 
 ### M0：设计冻结
 
@@ -482,7 +476,7 @@ M8 退出条件：123 项 corpus 静态检查、用户态工具编译和七组�
 M9 退出条件：196 项 corpus 静态检查、用户态工具编译、七组合构建矩阵和独立审核通过；
 运行态 IPv4/IPv6 corpus 仍在目标机执行。
 
-## 11. 提交拆分建议
+## 11. 原计划的提交拆分
 
 每个里程碑独立提交，避免把 ABI 删除、数据面迁移和测试重写混成一个不可审查的
 commit：
