@@ -112,9 +112,9 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The checked-in corpus has 196 cases: 51 for the A-tier DNS, SSH, WireGuard,
-STUN/TURN, and BitTorrent subsets, 31 positive/negative cases for the 12
-B-tier text, database, IoT, RDP, and SMB native machines, 28 HTTP Host/App
+The 198 cases include 51 for the A-tier DNS, SSH, WireGuard,
+STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
+B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
 QQ/OICQ, and iQIYI native application cases. The second batch adds 36 common
 application hostname/payload cases and 37 NTP, SNMP, RADIUS, TFTP, LDAP, NFS,
