@@ -913,7 +913,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
    - IPv6 只直接支持 `nexthdr` 为 TCP/UDP；不解析扩展头。
    - 跳过已有 nfct 的包。
    - 处理线性/非线性/GSO 限制。
-5. 按 tuple 计算 hash，在 2 或 4 个 slot 中匹配地址族、地址、端口和协议。
+5. IPv4 和 IPv6 分别调用独立的 `natflow_fastnat_ingress4/6()`，与 conntrack 和 vline 的大函数隔开。两者内联同一份命中逻辑，地址族为编译期常量。按 tuple 计算 hash，在 2 或 4 个 slot 中匹配地址族、地址、端口和协议。
 6. 校验 `magic` 后先检查超时，再检查入口 ifindex。已老化的同一 tuple 即使从新端口到达也会触发反方向出口重学。TCP FIN/RST 命中有效入口时进入关闭处理。当 `jiffies - sample_jiffies` 的无符号差值达到两秒时，更新采样时间并回写统计。软件命中和软件保活都接受年龄恰好 25 秒的当前槽，保活刷新对端槽要求其年龄小于 25 秒。
 7. 直接读取出口、NAT tuple 和校验和差值并准备报文。出口设备为空时交回慢路径。通过 TTL/hop-limit 检查后，仅对需要修改 L3/L4 的 skb 执行 `skb_try_make_writable()`。GSO MSS 钳制在克隆 skb 上先解除 `skb_shinfo` 共享。纯桥转发且地址、端口保持时跳过 L3/L4 可写化。
 8. GSO 包先检查是否为 TCP 且出口头长度为 `ETH_HLEN`，再检查出口及 VLAN 能力。IPv4 使用 `NETIF_F_TSO`，IPv6 使用 `NETIF_F_TSO6`，校验和能力也按地址族检查。需要软件分段时，在重建封装前执行。

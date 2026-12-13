@@ -2326,6 +2326,21 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 	}
 	return natflow_fastnat_xmit(skb, &output, nfn, now, last);
 }
+
+/* Isolate fastnat from the conntrack/vline hook's register pressure while
+ * keeping the address family constant in each copy of the shared code.
+ */
+static noinline unsigned int natflow_fastnat_ingress4(struct sk_buff *skb, u16 path_magic,
+        unsigned int ingress_pad_len, unsigned int *re_learn)
+{
+	return natflow_fastnat_ingress(skb, false, path_magic, ingress_pad_len, re_learn);
+}
+
+static noinline unsigned int natflow_fastnat_ingress6(struct sk_buff *skb, u16 path_magic,
+        unsigned int ingress_pad_len, unsigned int *re_learn)
+{
+	return natflow_fastnat_ingress(skb, true, path_magic, ingress_pad_len, re_learn);
+}
 #endif
 
 #if NATFLOW_NF_HOOK_OPS_HAVE_HOOKNUM_ARG
@@ -2576,7 +2591,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 				goto slow_fastpath;
 		}
 
-		ret = natflow_fastnat_ingress(skb, false, path_magic, ingress_pad_len, &re_learn);
+		ret = natflow_fastnat_ingress4(skb, path_magic, ingress_pad_len, &re_learn);
 		if (ret != NF_ACCEPT)
 			return ret;
 
@@ -3946,7 +3961,7 @@ __hook_ipv6_main:
 				goto slow_fastpath6;
 		}
 
-		ret = natflow_fastnat_ingress(skb, true, path_magic, ingress_pad_len, &re_learn);
+		ret = natflow_fastnat_ingress6(skb, path_magic, ingress_pad_len, &re_learn);
 		if (ret != NF_ACCEPT)
 			return ret;
 
