@@ -785,6 +785,9 @@ Linux 4.14 及以后默认启用 `buffer_ms=100`：规则级和 `set-token-ctrl`
 令牌不足即丢包模式。更旧内核保留原模式，设置非零值返回 `EOPNOTSUPP`。
 `tc_classid_mode=1` 命中的规则仍只设置 mark，交给外部 tc 排队。
 
+构建时会检查目标内核的 `netns_nf.hooks_ipv4` 字段。已回移分协议族 hook
+数组的 OpenWrt 4.14 可直接构建，原版 4.14 和 4.15 继续使用二维 hook 表。
+
 缓存同时覆盖 IPv4/IPv6 的软件快路径及慢路径，包括 bridge/PPPoE；全模块
 最多缓存 4096 个 skb，总内存预算 8 MiB（`skb->truesize` 加队列节点）。
 超过预计时延、包数或内存上限以及分配失败时丢包。共享规则按统一发送时间

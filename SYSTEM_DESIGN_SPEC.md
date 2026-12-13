@@ -1304,7 +1304,10 @@ classid 模式下，`qos_id` 非零的流量写入方向标记后直接返回，
   同步 IPI 和 notifier grace period 不留下卸载后回调，再通过 cpuhp_remove_state
   在各在线 CPU 执行 teardown，停止 timer/tasklet 并清队，与 hotplug 同步，
   最后释放配置。
-  4.14/4.15 读取旧二维 hook 表，>=4.16 读取 family 数组；>=6.13 使用
+  Kbuild 检测目标内核 `include/net/netns/netfilter.h` 的 `hooks_ipv4` 数组，
+  命中时为 `natflow_qos.o` 设置 `NATFLOW_NF_HOOKS_HAVE_FAMILY_ARRAYS=1`，
+  覆盖 OpenWrt 4.14 的回移。未命中时沿用版本判断，4.14/4.15 读取二维
+  hook 表，>=4.16 读取 family 数组。>=6.13 使用
   hrtimer_setup，更旧版本使用 hrtimer_init。<4.14 保留旧 policing。
 - 控制读出 packets/memory 原子额度（包括入队过程中已预占但未挂树的额度）
   和 queued/released/dropped 累计计数；累计值按 CPU 更新，u64_stats_sync

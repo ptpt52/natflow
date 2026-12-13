@@ -75,6 +75,8 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
   不匹配时忽略预约时间、每批最多丢 128 包，清空后才确认新代次/恢复准入。
   上线必须先置 online 再读设备代次，避免事件 IPI 漏过。初始化 notifier
   失败撤销 CPUHP；卸载先 stopping、注销 notifier，再移除 CPUHP 清队。
+  OpenWrt 4.14 可能回移分协议族 hook 数组，Kbuild 根据目标内核
+  `netns_nf.hooks_ipv4` 识别回移，保留原版 4.14/4.15 的二维表分支。
   慢路径必须从原 POST hook 之后继续，
   保留后续 conntrack confirm，不能直接调用 okfn 跳过剩余 hook。GSO 仍可能
   成批发出，共享规则没有用户公平保证；构建/宿主机模型不能替代真机抖动验证。

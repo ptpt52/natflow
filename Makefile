@@ -14,6 +14,12 @@ endif
 CFLAGS_natflow_path.o += -O2
 
 # The API belongs to the target kernel, not to a board name or a host header.
+ifdef srctree
+# Some OpenWrt 4.14 trees backport the per-family netns_nf hook arrays.
+ifneq ($(shell grep -qs 'hooks_ipv4[[:space:]]*\[' "$(srctree)/include/net/netns/netfilter.h" && echo y),)
+CFLAGS_natflow_qos.o += -DNATFLOW_NF_HOOKS_HAVE_FAMILY_ARRAYS=1
+endif
+endif
 ifneq ($(wildcard $(srctree)/include/linux/qca_ppe_natflow.h),)
 ccflags-y += -DNATFLOW_QCA_PPE_API_AVAILABLE
 endif
