@@ -71,7 +71,7 @@ done
 ./tools/build-matrix.sh
 ```
 
-[构建脚本](../tools/build-matrix.sh)覆盖基础、URLLOGGER、DPI、PATH+DPI、URLLOGGER+DPI、完整配置、完整配置模拟无 ingress、完整配置 `NO_DEBUG=1` 共八组。无 ingress 通过[预包含头](no-ingress.h)取消宏定义，无法代替在原生无 ingress 内核上加载。最后一组还检查 `-DNO_DEBUG` 和 `-Os` 生效。
+[构建脚本](../tools/build-matrix.sh)覆盖基础、URLLOGGER、DPI、PATH+DPI、URLLOGGER+DPI、完整配置、完整配置模拟无 ingress、完整配置 `NO_DEBUG=1` 共八组。无 ingress 通过[预包含头](no-ingress.h)取消宏定义，无法代替在原生无 ingress 内核上加载。最后一组还检查两个对象均含 `-DNO_DEBUG`，且 `natflow_main.o` 和 `natflow_path.o` 的最终优化选项分别为 `-Os` 和 `-O2`。
 
 修改构建输入、公共头或兼容层时，另行验证 DKMS **打包后的源码**能独立编译。下例不安装模块。
 

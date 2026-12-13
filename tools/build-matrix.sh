@@ -46,11 +46,26 @@ run_case full-no-debug \
 	NO_DEBUG=1 \
 	"EXTRA_CFLAGS=-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NATFLOW_DPI"
 
-for flag in -DNO_DEBUG -Os; do
-	if ! grep -q -- " $flag " "$REPO_DIR/.natflow_main.o.cmd"; then
-		printf 'full-no-debug: missing compiler flag %s\n' "$flag" >&2
+check_flags()
+{
+	obj=$1
+	expected=$2
+	# Kbuild may pass multiple -O flags. Only the last one takes effect.
+	awk -v expected="$expected" '
+		NR == 1 {
+			for (i = 1; i <= NF && $i != ";"; i++) {
+				if ($i == "-DNO_DEBUG") disabled = 1
+				if ($i ~ /^-O/) opt = $i
+			}
+		}
+		END { exit !(disabled && opt == expected) }
+	' "$REPO_DIR/.$obj.cmd" || {
+		printf 'full-no-debug: expected -DNO_DEBUG and effective %s for %s\n' "$expected" "$obj" >&2
 		exit 1
-	fi
-done
+	}
+}
+
+check_flags natflow_main.o -Os
+check_flags natflow_path.o -O2
 
 printf '\nAll build matrix cases passed.\n'

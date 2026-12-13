@@ -10,6 +10,9 @@ ifdef NO_DEBUG
 ccflags-y += -Wno-unused -Os -DNO_DEBUG
 endif
 
+# Keep the forwarding path optimized for speed even in size-optimized builds.
+CFLAGS_natflow_path.o += -O2
+
 # The API belongs to the target kernel, not to a board name or a host header.
 ifneq ($(wildcard $(srctree)/include/linux/qca_ppe_natflow.h),)
 ccflags-y += -DNATFLOW_QCA_PPE_API_AVAILABLE
