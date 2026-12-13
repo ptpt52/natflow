@@ -650,6 +650,10 @@ URL 日志的 `enable=0` 关闭 URL 事件和 Host ACL。共享 L7 hook 仍可�
 
 Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态负责创建合适 family/type 的 set。
 
+取得集合引用并检查类型、维度和地址族后，直接调用 `variant->kadt`。Linux 4.2 前使用集合读写锁。4.2 至 6.4 的查询使用 `rcu_read_lock_bh()`，6.5 起沿用调用方的 RCU 读侧保护。查询返回 `-EAGAIN` 时先退出查询读侧临界区，再通过与普通增删相同的 `natflow_ip_set_update()` 补写，保留命中返回值。
+
+从 4.2 起，写操作默认持有 `set->lock` 自旋锁。内核有 `region_lock` 字段且集合类型自行分区加锁时，跳过外层集合锁。`NATFLOW_HAVE_IP_SET_REGION_LOCK` 默认覆盖 5.4.24 及其后续 5.4 稳定版、5.5.8 及其后续 5.5 稳定版和 5.6 以上版本，厂商树可按实际头文件覆盖。
+
 公共封装：
 
 | wrapper | dim/flags | set 不存在时返回 |

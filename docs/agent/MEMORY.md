@@ -237,6 +237,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 - 慢路径依赖 Linux 原生 Netfilter、conntrack、NAT、路由和 bridge 行为，fast path 不能破坏慢路径回退。
 - 旧内核兼容是项目价值的一部分，修改 API 适配时要确认版本分支。
+- ipset 的 `region_lock` 在 Linux 5.4.24、5.5.8 稳定分支已有回移。按 `NATFLOW_HAVE_IP_SET_REGION_LOCK` 判断字段可用性，普通增删和查询补写共用 `natflow_ip_set_update()`。回归见 `tests/test-ipset.py`。
 - 非 seek 字符设备使用 `natflow_no_llseek()` 保持 `-ESPIPE`，不要直接依赖新旧内核是否暴露 `no_llseek`。
 - 热路径要优先考虑性能、RCU/锁语义、skb 可写性、校验和、MTU、TTL/hop-limit、VLAN/PPPoE 和设备生命周期。
 - `inet_proto_csum_replace*()` 的 `pseudohdr` 只对 IP 地址等伪首部字段传 true；端口 NAT 和 DHCP flags 修改必须传 false，避免污染 `CHECKSUM_PARTIAL` 种子。

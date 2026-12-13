@@ -355,6 +355,36 @@ static inline ip_set_id_t natflow_ip_set_get_byname(const char *ip_set_name, str
 }
 #endif
 
+static inline int natflow_ip_set_update(struct ip_set *set, const struct sk_buff *skb,
+                                        const struct xt_action_param *par, enum ipset_adt adt,
+                                        struct ip_set_adt_opt *opt)
+{
+	int ret;
+
+	if (unlikely(!set || !set->type || !set->variant || !set->variant->kadt))
+		return -IPSET_ERR_TYPE_MISMATCH;
+
+	if (opt->dim < set->type->dimension ||
+	        !(opt->family == set->family || set->family == NFPROTO_UNSPEC))
+		return -IPSET_ERR_TYPE_MISMATCH;
+
+#if NATFLOW_HAVE_IP_SET_REGION_LOCK
+	/* Hash types with region locks serialize updates inside kadt. */
+	if (set->variant->region_lock)
+		return set->variant->kadt(set, skb, par, adt, opt);
+#endif
+#if NATFLOW_IP_SET_USES_RWLOCK
+	write_lock_bh(&set->lock);
+	ret = set->variant->kadt(set, skb, par, adt, opt);
+	write_unlock_bh(&set->lock);
+#else
+	spin_lock_bh(&set->lock);
+	ret = set->variant->kadt(set, skb, par, adt, opt);
+	spin_unlock_bh(&set->lock);
+#endif
+	return ret;
+}
+
 static inline int natflow_ip_set_test(struct ip_set *set, const struct sk_buff *skb,
                                       const struct xt_action_param *par, struct ip_set_adt_opt *opt)
 {
@@ -367,14 +397,20 @@ static inline int natflow_ip_set_test(struct ip_set *set, const struct sk_buff *
 	        !(opt->family == set->family || set->family == NFPROTO_UNSPEC))
 		return 0;
 
+#if NATFLOW_IP_SET_USES_RWLOCK
+	read_lock_bh(&set->lock);
+#elif NATFLOW_IP_SET_TEST_NEEDS_RCU_BH
+	rcu_read_lock_bh();
+#endif
 	ret = set->variant->kadt(set, skb, par, IPSET_TEST, opt);
+#if NATFLOW_IP_SET_USES_RWLOCK
+	read_unlock_bh(&set->lock);
+#elif NATFLOW_IP_SET_TEST_NEEDS_RCU_BH
+	rcu_read_unlock_bh();
+#endif
 
 	if (ret == -EAGAIN) {
-		if (!set->variant->region_lock)
-			spin_lock_bh(&set->lock);
-		set->variant->kadt(set, skb, par, IPSET_ADD, opt);
-		if (!set->variant->region_lock)
-			spin_unlock_bh(&set->lock);
+		natflow_ip_set_update(set, skb, par, IPSET_ADD, opt);
 		ret = 1;
 	} else {
 		if ((opt->cmdflags & IPSET_FLAG_RETURN_NOMATCH) &&
@@ -384,48 +420,6 @@ static inline int natflow_ip_set_test(struct ip_set *set, const struct sk_buff *
 	}
 
 	return (ret < 0 ? 0 : ret);
-}
-
-static inline int natflow_ip_set_add(struct ip_set *set, const struct sk_buff *skb,
-                                     const struct xt_action_param *par, struct ip_set_adt_opt *opt)
-{
-	int ret;
-
-	if (unlikely(!set || !set->type || !set->variant || !set->variant->kadt))
-		return -IPSET_ERR_TYPE_MISMATCH;
-
-	if (opt->dim < set->type->dimension ||
-	        !(opt->family == set->family || set->family == NFPROTO_UNSPEC))
-		return -IPSET_ERR_TYPE_MISMATCH;
-
-	if (!set->variant->region_lock)
-		spin_lock_bh(&set->lock);
-	ret = set->variant->kadt(set, skb, par, IPSET_ADD, opt);
-	if (!set->variant->region_lock)
-		spin_unlock_bh(&set->lock);
-
-	return ret;
-}
-
-static inline int natflow_ip_set_del(struct ip_set *set, const struct sk_buff *skb,
-                                     const struct xt_action_param *par, struct ip_set_adt_opt *opt)
-{
-	int ret;
-
-	if (unlikely(!set || !set->type || !set->variant || !set->variant->kadt))
-		return -IPSET_ERR_TYPE_MISMATCH;
-
-	if (opt->dim < set->type->dimension ||
-	        !(opt->family == set->family || set->family == NFPROTO_UNSPEC))
-		return -IPSET_ERR_TYPE_MISMATCH;
-
-	if (!set->variant->region_lock)
-		spin_lock_bh(&set->lock);
-	ret = set->variant->kadt(set, skb, par, IPSET_DEL, opt);
-	if (!set->variant->region_lock)
-		spin_unlock_bh(&set->lock);
-
-	return ret;
 }
 
 const char *const hooknames[] = {
@@ -664,7 +658,7 @@ int ip_set_add_src_ip(const struct net_device *in, const struct net_device *out,
 		return 0;
 	}
 
-	ret = natflow_ip_set_add(set, skb, &par, &opt);
+	ret = natflow_ip_set_update(set, skb, &par, IPSET_ADD, &opt);
 
 #if NATFLOW_HAVE_IP_SET_NET_API
 	ip_set_put_byindex(net, id);
@@ -724,7 +718,7 @@ int ip_set_add_dst_ip(const struct net_device *in, const struct net_device *out,
 		return 0;
 	}
 
-	ret = natflow_ip_set_add(set, skb, &par, &opt);
+	ret = natflow_ip_set_update(set, skb, &par, IPSET_ADD, &opt);
 
 #if NATFLOW_HAVE_IP_SET_NET_API
 	ip_set_put_byindex(net, id);
@@ -784,7 +778,7 @@ int ip_set_del_src_ip(const struct net_device *in, const struct net_device *out,
 		return 0;
 	}
 
-	ret = natflow_ip_set_del(set, skb, &par, &opt);
+	ret = natflow_ip_set_update(set, skb, &par, IPSET_DEL, &opt);
 
 #if NATFLOW_HAVE_IP_SET_NET_API
 	ip_set_put_byindex(net, id);
@@ -844,7 +838,7 @@ int ip_set_del_dst_ip(const struct net_device *in, const struct net_device *out,
 		return 0;
 	}
 
-	ret = natflow_ip_set_del(set, skb, &par, &opt);
+	ret = natflow_ip_set_update(set, skb, &par, IPSET_DEL, &opt);
 
 #if NATFLOW_HAVE_IP_SET_NET_API
 	ip_set_put_byindex(net, id);
