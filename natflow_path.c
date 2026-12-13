@@ -2030,7 +2030,15 @@ static __always_inline void natflow_fastnat_output_vlan(struct sk_buff *skb,
 	}
 }
 
-static noinline unsigned int natflow_fastnat_xmit(struct sk_buff *skb,
+static __always_inline void natflow_fastnat_write_eth(struct ethhdr *eth,
+        const struct natflow_fastnat_output *output, __be16 protocol)
+{
+	memcpy(eth->h_dest, output->h_dest, ETH_ALEN);
+	memcpy(eth->h_source, output->h_source, ETH_ALEN);
+	eth->h_proto = protocol;
+}
+
+static noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
         const struct natflow_fastnat_output *output, natflow_fastnat_node_t *nfn,
         unsigned long now, unsigned long last)
 {
@@ -2068,9 +2076,7 @@ static noinline unsigned int natflow_fastnat_xmit(struct sk_buff *skb,
 		if (rewrite_l2) {
 			struct ethhdr *eth = eth_hdr(skb);
 
-			memcpy(eth->h_dest, output->h_dest, ETH_ALEN);
-			memcpy(eth->h_source, output->h_source, ETH_ALEN);
-			eth->h_proto = protocol;
+			natflow_fastnat_write_eth(eth, output, protocol);
 			if (pppoe) {
 				struct pppoe_hdr *ph = (void *)eth + ETH_HLEN;
 				unsigned int ip_len = ipv6 ?
@@ -2104,6 +2110,32 @@ static noinline unsigned int natflow_fastnat_xmit(struct sk_buff *skb,
 		dev_queue_xmit(skb);
 		skb = next;
 	} while (skb);
+	return NF_STOLEN;
+}
+
+static __always_inline unsigned int natflow_fastnat_xmit(struct sk_buff *skb,
+        const struct natflow_fastnat_output *output, natflow_fastnat_node_t *nfn,
+        unsigned long now, unsigned long last)
+{
+	struct ethhdr *eth;
+	unsigned int bytes = skb->len;
+
+	/* A single untagged Ethernet frame with private header space needs
+	 * neither segmentation nor a second walk to submit the prepared list.
+	 */
+	if (unlikely(!nfn || skb_is_gso(skb) || skb->next ||
+	             (output->flags & (FASTNAT_NO_ARP | FASTNAT_PPPOE_FLAG | FASTNAT_L2_FWD)) ||
+	             output->vlan_present || skb_vlan_tag_present(skb) ||
+	             skb_headroom(skb) < ETH_HLEN || skb_header_cloned(skb)))
+		return natflow_fastnat_xmit_list(skb, output, nfn, now, last);
+
+	eth = (struct ethhdr *)__skb_push(skb, ETH_HLEN);
+	skb_reset_mac_header(skb);
+	natflow_fastnat_write_eth(eth, output, output->flags & FASTNAT_L3NUM_IPV6 ?
+	                          htons(ETH_P_IPV6) : htons(ETH_P_IP));
+	skb->dev = output->outdev;
+	natflow_fastnat_account(nfn, now, last, bytes);
+	dev_queue_xmit(skb);
 	return NF_STOLEN;
 }
 

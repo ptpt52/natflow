@@ -13,6 +13,7 @@ git diff --check
 sh tests/control/run.sh
 sh tests/qos/run.sh
 python3 tests/test-fastnat-expiry.py
+python3 tests/test-fastnat-xmit.py
 python3 tests/test-speed.py
 python3 tests/test-ppp-accounting.py
 python3 tests/test-user-keepalive.py
@@ -24,6 +25,7 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | [control](control/README.md) | 256/512 字节边界、半行隔离、短写、并发和重试 |
 | [qos](qos/README.md) | 预约、额度、入队 CPU、热插拔和设备生命周期 |
 | [fastnat-expiry](test-fastnat-expiry.py) | 2/4 路桶、双栈退出快表、碰撞、槽复用、限速与失败重试 |
+| [fastnat-xmit](test-fastnat-xmit.py) | 双栈单包 Ethernet 头与记账、通用出口接手前的 skb 完整性 |
 | [speed](test-speed.py) | HZ 为 100、250、300、1000 时的桶边界、回绕、窗口、延迟回写和 10/25/50 Gbit/s 等效字节数 |
 | [ppp-accounting](test-ppp-accounting.py) | 逻辑 PPP 接口、方向、桥接、接口复用和旧回调 |
 | [user-keepalive](test-user-keepalive.py) | 模拟时钟和用户连接存活期 |
@@ -74,7 +76,7 @@ done
 [构建脚本](../tools/build-matrix.sh)覆盖基础、URLLOGGER、DPI、PATH+DPI、URLLOGGER+DPI、完整配置、完整配置模拟无 ingress、完整配置 `NO_DEBUG=1` 共八组。无 ingress 通过[预包含头](no-ingress.h)取消宏定义，无法代替在原生无 ingress 内核上加载。最后一组还检查两个对象均含 `-DNO_DEBUG`，且 `natflow_main.o` 和 `natflow_path.o` 的最终优化选项分别为 `-Os` 和 `-O2`。
 
 在 x86 或 arm64 的 PATH + ingress 构建后，可检查实际发包函数是否仍有整数除法。
-使用目标工具链的 `objdump`，检查范围为 `natflow_fastnat_xmit` 及同前缀函数。
+使用目标工具链的 `objdump`，检查 `natflow_fastnat_xmit` 和内联单包发送的 `natflow_fastnat_ingress` 两组函数。
 常量除数由编译器优化，保留完整字长的 jiffies 和目标内核的 HZ。
 
 ```sh

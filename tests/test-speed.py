@@ -19,8 +19,8 @@ def check_xmit(obj):
     asm = subprocess.check_output([*cmd, "-dr", "--no-show-raw-insn", obj], text=True)
     if not re.search(r"file format elf\S*-(?:i386|x86-64|(?:little|big)?aarch64)\b", asm):
         raise SystemExit(f"{obj}: expected an x86 or arm64 ELF object")
-    functions = re.findall(r"^\w+ <(natflow_fastnat_xmit[^>]*)>:\n((?:.+\n)+)", asm, re.M)
-    if not functions:
+    functions = re.findall(r"^\w+ <(natflow_fastnat_(?:xmit|ingress)[^>]*)>:\n((?:.+\n)+)", asm, re.M)
+    if not any(name.startswith("natflow_fastnat_xmit") for name, _ in functions):
         raise SystemExit(f"{obj}: no fastnat transmit code, check PATH and NETFILTER_INGRESS")
     for name, body in functions:
         if re.search(r"\b(?:[isu]?div[bwlq]?|__u?div[sd]i3)\b", body):
