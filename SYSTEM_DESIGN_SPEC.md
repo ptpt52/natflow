@@ -926,7 +926,11 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 9. GSO 包先检查是否为 TCP 且出口头长度为 `ETH_HLEN`，再检查出口及 VLAN 能力。IPv4 使用 `NETIF_F_TSO`，IPv6 使用 `NETIF_F_TSO6`，校验和能力也按地址族检查。需要软件分段时，在重建封装前执行。
 10. 软件分段从 L3 开始，新分段逐一填写以太网头及所需 VLAN/PPPoE 封装。所有分段都准备成功后按原始 skb 记一次，再逐段调用 `dev_queue_xmit()`。出口准备失败时按 skb 所有权清理。硬件接管出口同样在发送前记账，硬件回注沿用已记录的统计。
 
-查表未命中、节点需重新学习或触发采样时，可进入 `slow_fastpath` / `slow_fastpath6` 调用 conntrack。之后依据会话状态和策略决定直接转发、丢弃或交回原生协议栈。
+启用 ingress 时，`natflow_path_pre_ct_in_hook()` 只在回退时调用独立的 `natflow_path_slow()`，以免快表命中期间保留 conntrack 和 vline 的局部变量。入口保留本次读取的 path magic、已剥离的 PPPoE 长度及重学标记。慢路径按 `natflow_path_stage` 继续处理。
+
+- `NATFLOW_PATH_CT4/CT6` 对应查表未命中、需要重学、触发采样或跳过查表的 NETDEV 报文。按地址族执行 conntrack 或 TCP 关闭处理，再依据会话状态和策略决定直接转发、丢弃或交回原生协议栈。
+- `NATFLOW_PATH_VLINE4/VLINE6` 保留原有提前退出路径，直接进入对应地址族的 vline 和封装恢复逻辑。
+- `NATFLOW_PATH_PRE_ROUTING` 用于已有内核 conntrack 处理的 PRE_ROUTING hook，跳过 NETDEV 入口和手动 conntrack 调用。未启用 ingress 时保留原来的直接入口。
 
 - 依赖 conntrack 的 IPv4/IPv6 出口共用 GSO 判定。软件分段在逐段封装和 QoS 发送前完成。启用 ingress 时，逐段出口可更新 PPPoE 长度并补账，分段期间保留入口设备指针供 PPP RX 补账判断使用。
 - 软件命中以 `NATFLOW_FF_SAMPLE_TIME = 2s` 或累计 2 GiB 为采样门槛，批量向 conntrack、用户和适用的设备回写累计量，再把当前包交给依赖 conntrack 的转发路径。

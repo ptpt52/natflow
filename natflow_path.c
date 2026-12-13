@@ -1961,71 +1961,39 @@ static noinline unsigned int natflow_fastnat_track_close(struct sk_buff *skb, u8
 		nf_ct_put(ct);
 	return ret;
 }
-#endif
 
-#if NATFLOW_NF_HOOK_OPS_HAVE_HOOKNUM_ARG
-static unsigned int natflow_path_pre_ct_in_hook(unsigned int hooknum,
-        struct sk_buff *skb,
-        const struct net_device *in,
-        const struct net_device *out,
-        int (*okfn)(struct sk_buff *))
-{
-	u_int8_t pf = PF_INET;
-#elif NATFLOW_NF_HOOK_OPS_HAVE_DEV_ARGS
+/* Keep the conntrack and vline stack frame off the NETDEV hit path. */
+enum natflow_path_stage {
+	NATFLOW_PATH_PRE_ROUTING,
+	NATFLOW_PATH_CT4,
+	NATFLOW_PATH_CT6,
+	NATFLOW_PATH_VLINE4,
+	NATFLOW_PATH_VLINE6,
+};
+
+static noinline unsigned int natflow_path_slow(struct sk_buff *skb, const struct nf_hook_state *state,
+        u16 path_magic, unsigned int ingress_pad_len, unsigned int re_learn, enum natflow_path_stage stage);
+
+#if NATFLOW_NF_HOOK_OPS_HAVE_STATE_ARG
 static unsigned int natflow_path_pre_ct_in_hook(const struct nf_hook_ops *ops,
-        struct sk_buff *skb,
-        const struct net_device *in,
-        const struct net_device *out,
-        int (*okfn)(struct sk_buff *))
-{
-	u_int8_t pf = ops->pf;
-	unsigned int hooknum = ops->hooknum;
-#elif NATFLOW_NF_HOOK_OPS_HAVE_STATE_ARG
-static unsigned int natflow_path_pre_ct_in_hook(const struct nf_hook_ops *ops,
-        struct sk_buff *skb,
-        const struct nf_hook_state *state)
-{
-	u_int8_t pf = state->pf;
-	unsigned int hooknum = state->hook;
-	//const struct net_device *in = state->in;
-	//const struct net_device *out = state->out;
 #else
 static unsigned int natflow_path_pre_ct_in_hook(void *priv,
-        struct sk_buff *skb,
-        const struct nf_hook_state *state)
+#endif
+        struct sk_buff *skb, const struct nf_hook_state *state)
 {
-	u_int8_t pf = state->pf;
-	unsigned int hooknum = state->hook;
-	//const struct net_device *in = state->in;
-#if NATFLOW_NF_HOOK_STATE_HAS_OUTDEV
-	//const struct net_device *out = state->out;
-#endif
-#endif
-	struct natflow_qos_stamp qos_stamp = { 0 };
-	int dir = 0;
+	unsigned int ingress_pad_len = 0, re_learn = 0;
 	enum ip_conntrack_info ctinfo;
-	struct nf_conn_acct *acct;
-	struct nf_conn *ct;
 	struct iphdr *iph;
-	void *l4;
-	natflow_t *nf;
-	int ret = NF_ACCEPT;
-	int d;
-#ifdef CONFIG_NETFILTER_INGRESS
-	unsigned int re_learn = 0;
-#else
-	int bridge = 0;
-#endif
-	unsigned int ingress_pad_len = 0;
-	unsigned short path_magic;
+	unsigned int ret;
+	u16 path_magic;
 
 	if (disabled)
 		return NF_ACCEPT;
+	path_magic = NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic);
+	if (state->pf != NFPROTO_NETDEV)
+		return natflow_path_slow(skb, state, path_magic, 0, 0, NATFLOW_PATH_PRE_ROUTING);
 
-	path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic)));
-
-#ifdef CONFIG_NETFILTER_INGRESS
-	if (pf == NFPROTO_NETDEV) {
+	{
 		u32 _I;
 
 #if NATFLOW_HAVE_HW_OFFLOAD
@@ -2044,9 +2012,9 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 			if (skb->protocol == __constant_htons(ETH_P_PPP_SES) && pskb_may_pull(skb, PPPOE_SES_HLEN) &&
 			        pppoe_proto(skb) == __constant_htons(PPP_IPV6) /* Internet Protocol version 6 */) {
 				ingress_pad_len = PPPOE_SES_HLEN;
-				goto __hook_ipv6_main;
+				goto ingress6;
 			} else if (skb->protocol == __constant_htons(ETH_P_IPV6)) {
-				goto __hook_ipv6_main;
+				goto ingress6;
 			}
 			_I = (skb->hash & HWNAT_QUEUE_MAPPING_HASH_MASK) % NATFLOW_FASTNAT_TABLE_SIZE;
 #if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
@@ -2126,12 +2094,12 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 				goto out6;
 			ingress_pad_len = PPPOE_SES_HLEN;
 			if (ppp_proto == __constant_htons(PPP_IPV6))
-				goto __hook_ipv6_main;
+				goto ingress6;
 		} else if (skb->protocol != __constant_htons(ETH_P_IP)) {
 			if (skb->protocol == __constant_htons(ETH_P_ARP))
 				goto out;
 			if (skb->protocol == __constant_htons(ETH_P_IPV6))
-				goto __hook_ipv6_main;
+				goto ingress6;
 			goto out6;
 		}
 
@@ -2214,8 +2182,237 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 		ret = natflow_fastnat_ingress4(skb, path_magic, ingress_pad_len, &re_learn);
 		if (ret != NF_ACCEPT)
 			return ret;
-
+	}
 slow_fastpath:
+	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, re_learn, NATFLOW_PATH_CT4);
+out:
+	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, 0, NATFLOW_PATH_VLINE4);
+
+ingress6:
+	{
+		u32 _I;
+
+#if NATFLOW_HAVE_HW_OFFLOAD
+		/* XXX: check MTK_CPU_REASON_HIT_BIND_FORCE_CPU
+		 * nated-skb come to cpu from ppe, we just forward to ext dev(Wi-Fi)
+		 * skb->hash stored the hash key
+		 */
+		if (hwnat && skb->dev->netdev_ops->ndo_flow_offload &&
+		        (skb->vlan_tci & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC &&
+		        (skb->hash & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC) {
+
+			struct natflow_fastnat_output output;
+			natflow_fastnat_node_t *nfn;
+			bool path_match;
+
+			_I = (skb->hash & HWNAT_QUEUE_MAPPING_HASH_MASK) % NATFLOW_FASTNAT_TABLE_SIZE;
+#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
+			if (hwnat_wed_disabled) {
+				if (_I == 0) _I = (skb->vlan_tci & HWNAT_QUEUE_MAPPING_HASH_MASK) % NATFLOW_FASTNAT_TABLE_SIZE;
+			}
+#endif
+			nfn = &natflow_fast_nat_table[_I];
+			_I = (u32)ulongmindiff(jiffies, READ_ONCE(nfn->jiffies));
+			path_match = READ_ONCE(nfn->magic) == path_magic;
+			natflow_fastnat_read_output(nfn, &output, skb_is_gso(skb));
+
+			if (path_match && output.outdev && _I <= NATFLOW_FF_TIMEOUT_LOW &&
+			        (output.flags & FASTNAT_L3NUM_IPV6)) {
+				if (!natflow_fastnat_clamp_gso(skb, &output))
+					return NF_DROP;
+#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
+				if (hwnat_wed_disabled) {
+					__vlan_hwaccel_clear_tag(skb);
+				} else {
+					if (!skb_vlan_tag_present(skb) && output.vlan_present) { /* revert vlan_present if uses_dsa */
+						if (output.vlan_proto == FF_ETH_P_8021Q)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output.vlan_tci);
+						else if (output.vlan_proto == FF_ETH_P_8021AD)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output.vlan_tci);
+					}
+					if (skb_vlan_tag_present(skb))
+						skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
+				}
+#else
+				if (eth_hdr(skb)->h_proto != htons(ETH_P_8021Q)) {
+					if (!skb_vlan_tag_present(skb) && output.vlan_present) { /* revert vlan_present if uses_dsa */
+						if (output.vlan_proto == FF_ETH_P_8021Q)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output.vlan_tci);
+						else if (output.vlan_proto == FF_ETH_P_8021AD)
+							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output.vlan_tci);
+					}
+					if (skb_vlan_tag_present(skb))
+						skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
+				} /* else hardware rx vlan offload disabled */
+#endif
+				if (skb_is_gso(skb) || (output.flags & FASTNAT_NO_ARP))
+					return natflow_fastnat_xmit_list(skb, &output, NULL, 0, 0);
+				skb->dev = output.outdev;
+				skb_push(skb, (void *)ip_hdr(skb) - (void *)eth_hdr(skb));
+				skb_reset_mac_header(skb);
+				dev_queue_xmit(skb);
+				return NF_STOLEN;
+			}
+			/* Strict conditions can determine that it is a specially marked skb
+			 * so it is safe to drop
+			 */
+			if (skb->dev->netdev_ops->ndo_flow_offload_check) {
+				flow_offload_hw_path_t del = {
+					.dev = skb->dev,
+					.flags = FLOW_OFFLOAD_PATH_ETHERNET | FLOW_OFFLOAD_PATH_DEL,
+				};
+
+				del.vlan_proto = (unsigned short)(nfn - natflow_fast_nat_table);
+				nfn = (output.flags & FASTNAT_L3NUM_IPV6) ? nfn_invert_get6(nfn) : NULL;
+				if (nfn) {
+					del.vlan_id = (unsigned short)(nfn - natflow_fast_nat_table);
+					skb->dev->netdev_ops->ndo_flow_offload_check(&del);
+				}
+			}
+			return NF_DROP;
+		}
+#endif
+
+		/* The ingress dispatcher has already identified the PPPoE header. */
+		if (ingress_pad_len > 0) {
+			if (unlikely(ingress_pad_len > skb->len)) {
+				return NF_DROP;
+			}
+			skb_pull_rcsum(skb, ingress_pad_len);
+			skb->network_header += ingress_pad_len;
+		}
+
+		if (unlikely(nf_ct_get(skb, &ctinfo) != NULL)) {
+			goto out6;
+		}
+
+		if (!pskb_may_pull(skb, sizeof(struct ipv6hdr))) {
+			return NF_DROP;
+		}
+		iph = (void *)ipv6_hdr(skb);
+
+		if (IPV6H->version != 6) {
+			goto out6;
+		}
+
+		if (skb->pkt_type == PACKET_BROADCAST ||
+		        skb->pkt_type == PACKET_MULTICAST ||
+		        ipv6_addr_is_multicast(&IPV6H->daddr)) {
+			natflow_user_ingress_ifname_learn_ipv6(skb);
+			goto out6;
+		}
+
+		_I = ntohs(IPV6H->payload_len) + sizeof(struct ipv6hdr);
+		if (skb->len < _I) {
+			goto out6;
+		}
+		if (IPV6H->nexthdr != IPPROTO_TCP && IPV6H->nexthdr != IPPROTO_UDP) {
+			if (IPV6H->nexthdr == IPPROTO_ICMPV6)
+				natflow_user_ingress_ifname_learn(skb,
+				                                  (const union nf_inet_addr *)&IPV6H->saddr, AF_INET6);
+			goto out6;
+		}
+
+		if (pskb_trim_rcsum(skb, _I)) {
+			return NF_DROP;
+		}
+		iph = (void *)ipv6_hdr(skb);
+
+		skb->protocol = __constant_htons(ETH_P_IPV6);
+		skb->transport_header = skb->network_header + sizeof(struct ipv6hdr);
+
+#if NATFLOW_HAVE_HW_OFFLOAD
+#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
+		/* XXX:
+		 * MT7622 hwnat cannot handle vlan for ext dev
+		 * Route forwarding: all good
+		 * Bridge forwarding: cannot handle vlan tag packets, pppoe tag is good
+		 */
+		if (hwnat_wed_disabled) {
+			if (skb_vlan_tag_present(skb) && !(skb->dev->netdev_ops->ndo_flow_offload || skb->dev->netdev_ops->ndo_flow_offload_check)) {
+				goto out6;
+			}
+		}
+#endif
+#endif
+
+		/* skip for defrag-skb or large packets */
+		if (skb_is_nonlinear(skb) || _I > 1500 - ingress_pad_len) {
+			if (IPV6H->nexthdr == IPPROTO_UDP || !skb_is_gso(skb))
+				goto slow_fastpath6;
+		}
+
+		ret = natflow_fastnat_ingress6(skb, path_magic, ingress_pad_len, &re_learn);
+		if (ret != NF_ACCEPT)
+			return ret;
+	}
+slow_fastpath6:
+	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, re_learn, NATFLOW_PATH_CT6);
+out6:
+	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, 0, NATFLOW_PATH_VLINE6);
+}
+#endif /* CONFIG_NETFILTER_INGRESS */
+
+#ifdef CONFIG_NETFILTER_INGRESS
+static noinline unsigned int natflow_path_slow(struct sk_buff *skb, const struct nf_hook_state *state,
+        u16 path_magic, unsigned int ingress_pad_len, unsigned int re_learn, enum natflow_path_stage stage)
+{
+	u8 pf = state->pf;
+	unsigned int hooknum = state->hook;
+#if !NATFLOW_HAVE_IP_SET_STATE_API
+	const struct net_device *in = state->in, *out = state->out;
+#endif
+#elif NATFLOW_NF_HOOK_OPS_HAVE_HOOKNUM_ARG
+static unsigned int natflow_path_pre_ct_in_hook(unsigned int hooknum,
+        struct sk_buff *skb,
+        const struct net_device *in,
+        const struct net_device *out,
+        int (*okfn)(struct sk_buff *))
+{
+	u_int8_t pf = PF_INET;
+#elif NATFLOW_NF_HOOK_OPS_HAVE_DEV_ARGS
+static unsigned int natflow_path_pre_ct_in_hook(const struct nf_hook_ops *ops,
+        struct sk_buff *skb,
+        const struct net_device *in,
+        const struct net_device *out,
+        int (*okfn)(struct sk_buff *))
+{
+	u_int8_t pf = ops->pf;
+	unsigned int hooknum = ops->hooknum;
+#elif NATFLOW_NF_HOOK_OPS_HAVE_STATE_ARG
+static unsigned int natflow_path_pre_ct_in_hook(const struct nf_hook_ops *ops,
+        struct sk_buff *skb,
+        const struct nf_hook_state *state)
+{
+	u_int8_t pf = state->pf;
+	unsigned int hooknum = state->hook;
+#else
+static unsigned int natflow_path_pre_ct_in_hook(void *priv,
+        struct sk_buff *skb,
+        const struct nf_hook_state *state)
+{
+	u_int8_t pf = state->pf;
+	unsigned int hooknum = state->hook;
+#endif
+	struct natflow_qos_stamp qos_stamp = { 0 };
+	int dir = 0;
+	enum ip_conntrack_info ctinfo;
+	struct nf_conn_acct *acct;
+	struct nf_conn *ct;
+	struct iphdr *iph;
+	void *l4;
+	natflow_t *nf;
+	int ret = NF_ACCEPT;
+	int d;
+#ifdef CONFIG_NETFILTER_INGRESS
+	/* Early exits still need the matching vline and PPPoE cleanup. */
+	if (stage == NATFLOW_PATH_VLINE4)
+		goto out;
+	if (stage == NATFLOW_PATH_VLINE6)
+		goto out6;
+	if (stage == NATFLOW_PATH_CT6)
+		goto __hook_ipv6_main;
+	if (stage == NATFLOW_PATH_CT4) {
 		ret = unlikely(re_learn == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, PF_INET, path_magic) :
 		      nf_conntrack_in_compat(dev_net(skb->dev), PF_INET, NF_INET_PRE_ROUTING, skb);
 		if (ret != NF_ACCEPT) {
@@ -2223,6 +2420,14 @@ slow_fastpath:
 		}
 	}
 #else
+	int bridge = 0;
+	unsigned int ingress_pad_len = 0;
+	unsigned short path_magic;
+
+	if (disabled)
+		return NF_ACCEPT;
+	path_magic = NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic);
+
 	if (skb->protocol == __constant_htons(ETH_P_PPP_SES)) {
 		if (!pskb_may_pull(skb, PPPOE_SES_HLEN)) {
 			return NF_DROP;
@@ -3428,164 +3633,7 @@ out:
 __hook_ipv6_main:
 
 #ifdef CONFIG_NETFILTER_INGRESS
-	if (pf == NFPROTO_NETDEV) {
-		u32 _I;
-
-#if NATFLOW_HAVE_HW_OFFLOAD
-		/* XXX: check MTK_CPU_REASON_HIT_BIND_FORCE_CPU
-		 * nated-skb come to cpu from ppe, we just forward to ext dev(Wi-Fi)
-		 * skb->hash stored the hash key
-		 */
-		if (hwnat && skb->dev->netdev_ops->ndo_flow_offload &&
-		        (skb->vlan_tci & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC &&
-		        (skb->hash & HWNAT_QUEUE_MAPPING_MAGIC_MASK) == HWNAT_QUEUE_MAPPING_MAGIC) {
-
-			struct natflow_fastnat_output output;
-			natflow_fastnat_node_t *nfn;
-			bool path_match;
-
-			_I = (skb->hash & HWNAT_QUEUE_MAPPING_HASH_MASK) % NATFLOW_FASTNAT_TABLE_SIZE;
-#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
-			if (hwnat_wed_disabled) {
-				if (_I == 0) _I = (skb->vlan_tci & HWNAT_QUEUE_MAPPING_HASH_MASK) % NATFLOW_FASTNAT_TABLE_SIZE;
-			}
-#endif
-			nfn = &natflow_fast_nat_table[_I];
-			_I = (u32)ulongmindiff(jiffies, READ_ONCE(nfn->jiffies));
-			path_match = READ_ONCE(nfn->magic) == path_magic;
-			natflow_fastnat_read_output(nfn, &output, skb_is_gso(skb));
-
-			if (path_match && output.outdev && _I <= NATFLOW_FF_TIMEOUT_LOW &&
-			        (output.flags & FASTNAT_L3NUM_IPV6)) {
-				if (!natflow_fastnat_clamp_gso(skb, &output))
-					return NF_DROP;
-#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
-				if (hwnat_wed_disabled) {
-					__vlan_hwaccel_clear_tag(skb);
-				} else {
-					if (!skb_vlan_tag_present(skb) && output.vlan_present) { /* revert vlan_present if uses_dsa */
-						if (output.vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output.vlan_tci);
-						else if (output.vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output.vlan_tci);
-					}
-					if (skb_vlan_tag_present(skb))
-						skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
-				}
-#else
-				if (eth_hdr(skb)->h_proto != htons(ETH_P_8021Q)) {
-					if (!skb_vlan_tag_present(skb) && output.vlan_present) { /* revert vlan_present if uses_dsa */
-						if (output.vlan_proto == FF_ETH_P_8021Q)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output.vlan_tci);
-						else if (output.vlan_proto == FF_ETH_P_8021AD)
-							__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output.vlan_tci);
-					}
-					if (skb_vlan_tag_present(skb))
-						skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
-				} /* else hardware rx vlan offload disabled */
-#endif
-				if (skb_is_gso(skb) || (output.flags & FASTNAT_NO_ARP))
-					return natflow_fastnat_xmit_list(skb, &output, NULL, 0, 0);
-				skb->dev = output.outdev;
-				skb_push(skb, (void *)ip_hdr(skb) - (void *)eth_hdr(skb));
-				skb_reset_mac_header(skb);
-				dev_queue_xmit(skb);
-				return NF_STOLEN;
-			}
-			/* Strict conditions can determine that it is a specially marked skb
-			 * so it is safe to drop
-			 */
-			if (skb->dev->netdev_ops->ndo_flow_offload_check) {
-				flow_offload_hw_path_t del = {
-					.dev = skb->dev,
-					.flags = FLOW_OFFLOAD_PATH_ETHERNET | FLOW_OFFLOAD_PATH_DEL,
-				};
-
-				del.vlan_proto = (unsigned short)(nfn - natflow_fast_nat_table);
-				nfn = (output.flags & FASTNAT_L3NUM_IPV6) ? nfn_invert_get6(nfn) : NULL;
-				if (nfn) {
-					del.vlan_id = (unsigned short)(nfn - natflow_fast_nat_table);
-					skb->dev->netdev_ops->ndo_flow_offload_check(&del);
-				}
-			}
-			return NF_DROP;
-		}
-#endif
-
-		/* The ingress dispatcher has already identified the PPPoE header. */
-		if (ingress_pad_len > 0) {
-			if (unlikely(ingress_pad_len > skb->len)) {
-				return NF_DROP;
-			}
-			skb_pull_rcsum(skb, ingress_pad_len);
-			skb->network_header += ingress_pad_len;
-		}
-
-		if (unlikely(nf_ct_get(skb, &ctinfo) != NULL)) {
-			goto out6;
-		}
-
-		if (!pskb_may_pull(skb, sizeof(struct ipv6hdr))) {
-			return NF_DROP;
-		}
-		iph = (void *)ipv6_hdr(skb);
-
-		if (IPV6H->version != 6) {
-			goto out6;
-		}
-
-		if (skb->pkt_type == PACKET_BROADCAST ||
-		        skb->pkt_type == PACKET_MULTICAST ||
-		        ipv6_addr_is_multicast(&IPV6H->daddr)) {
-			natflow_user_ingress_ifname_learn_ipv6(skb);
-			goto out6;
-		}
-
-		_I = ntohs(IPV6H->payload_len) + sizeof(struct ipv6hdr);
-		if (skb->len < _I) {
-			goto out6;
-		}
-		if (IPV6H->nexthdr != IPPROTO_TCP && IPV6H->nexthdr != IPPROTO_UDP) {
-			if (IPV6H->nexthdr == IPPROTO_ICMPV6)
-				natflow_user_ingress_ifname_learn(skb,
-				                                  (const union nf_inet_addr *)&IPV6H->saddr, AF_INET6);
-			goto out6;
-		}
-
-		if (pskb_trim_rcsum(skb, _I)) {
-			return NF_DROP;
-		}
-		iph = (void *)ipv6_hdr(skb);
-
-		skb->protocol = __constant_htons(ETH_P_IPV6);
-		skb->transport_header = skb->network_header + sizeof(struct ipv6hdr);
-
-#if NATFLOW_HAVE_HW_OFFLOAD
-#if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
-		/* XXX:
-		 * MT7622 hwnat cannot handle vlan for ext dev
-		 * Route forwarding: all good
-		 * Bridge forwarding: cannot handle vlan tag packets, pppoe tag is good
-		 */
-		if (hwnat_wed_disabled) {
-			if (skb_vlan_tag_present(skb) && !(skb->dev->netdev_ops->ndo_flow_offload || skb->dev->netdev_ops->ndo_flow_offload_check)) {
-				goto out6;
-			}
-		}
-#endif
-#endif
-
-		/* skip for defrag-skb or large packets */
-		if (skb_is_nonlinear(skb) || _I > 1500 - ingress_pad_len) {
-			if (IPV6H->nexthdr == IPPROTO_UDP || !skb_is_gso(skb))
-				goto slow_fastpath6;
-		}
-
-		ret = natflow_fastnat_ingress6(skb, path_magic, ingress_pad_len, &re_learn);
-		if (ret != NF_ACCEPT)
-			return ret;
-
-slow_fastpath6:
+	if (stage == NATFLOW_PATH_CT6) {
 		ret = unlikely(re_learn == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, AF_INET6, path_magic) :
 		      nf_conntrack_in_compat(dev_net(skb->dev), AF_INET6, NF_INET_PRE_ROUTING, skb);
 		if (ret != NF_ACCEPT) {

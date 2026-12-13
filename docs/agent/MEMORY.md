@@ -94,6 +94,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 ### 软件转发与采样
 
+- 启用 ingress 时，命中路径不进入 `natflow_path_slow()`。回退按地址族区分 conntrack、vline 提前退出和普通 PRE_ROUTING，保留入口 path magic、PPPoE 偏移和重学标记。修改入口时用 `tests/test-fastnat-ingress.py` 验证分流，栈占用分别检查命中和回退调用链。
 - [快表边界](../../SYSTEM_DESIGN_SPEC.md#fastnat)按三种时钟分别处理活动、采样和失败退避。桶忙 `-EAGAIN` 允许后续重试，桶满 `-ENOSPC` 清失败方向的 CHECK 并按整秒差退避约 8 秒。`ff_fail_second` 占用原有两字节空位。
 - 路由非 GSO 包超出路径 MTU 时在改写前回退。桥接跳过这项限制，TCP GSO 按路径 MTU 派生 MSS。`NETDEV_CHANGEMTU` 推进全局 path magic。
 - path 默认关闭，通常通过 `/dev/natflow_ctl` 的 `disabled=0` 开启。
