@@ -79,8 +79,10 @@ done
 
 [构建脚本](../tools/build-matrix.sh)覆盖基础、URLLOGGER、DPI、PATH+DPI、URLLOGGER+DPI、完整配置、完整配置模拟无 ingress、完整配置 `NO_DEBUG=1` 共八组。无 ingress 通过[预包含头](no-ingress.h)取消宏定义，无法代替在原生无 ingress 内核上加载。最后一组还检查两个对象均含 `-DNO_DEBUG`，且 `natflow_main.o` 和 `natflow_path.o` 的最终优化选项分别为 `-Os` 和 `-O2`。
 
-在 x86 或 arm64 的 PATH + ingress 构建后，可检查实际发包函数是否仍有整数除法。
-使用目标工具链的 `objdump`，检查 `natflow_fastnat_xmit` 和内联单包发送的 `natflow_fastnat_ingress` 两组函数。
+在 x86、ARM、arm64 或 MIPS 的 PATH + ingress 构建后，可检查实际发包函数是否仍有整数除法。
+使用目标工具链的 `objdump`，必须找到 IPv4、IPv6 两个 ingress 入口和
+`natflow_fastnat_xmit_list`。检查也覆盖硬件发送、独立生成的记账函数、
+`natflow_speed_bin` 以及编译器生成的函数副本。常规宿主机测试包含反汇编解析回归。
 常量除数由编译器优化，保留完整字长的 jiffies 和目标内核的 HZ。
 
 ```sh

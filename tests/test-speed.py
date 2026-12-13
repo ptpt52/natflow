@@ -9,25 +9,54 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--check-object", type=Path, help="also inspect an x86 or arm64 PATH object")
+parser.add_argument("--check-object", type=Path, help="also inspect an x86, ARM, arm64 or MIPS PATH object")
 args = parser.parse_args()
 
 
+def xmit_error(asm):
+    # Track the software entry points even when a compiler emits clones.
+    required = {"natflow_fastnat_ingress4", "natflow_fastnat_ingress6", "natflow_fastnat_xmit_list"}
+    checked = required | {"natflow_fastnat_hw_xmit", "natflow_fastnat_account",
+                          "natflow_fastnat_xmit", "natflow_fastnat_ingress", "natflow_speed_bin"}
+    division = re.compile(r"\b(?:[isu]?div[bwlq]?|d?divu?|__u?div[sd]i3|__aeabi_u?[il]div(?:mod)?)\b")
+    active = None
+    for line in asm.splitlines():
+        label = re.match(r"^\s*[0-9a-fA-F]+ <([^>]+)>:", line)
+        if label:
+            name = label.group(1)
+            base = name.split(".", 1)[0]
+            active = name if base in checked else None
+            required.discard(base)
+        elif active and division.search(line):
+            return f"integer division in {active}"
+    if required:
+        return "missing " + ", ".join(sorted(required)) + ", check PATH and NETFILTER_INGRESS"
+
+
+def check_disassembly_parser():
+    body = ("0 <natflow_fastnat_ingress4.constprop.0>:\n 0: ret\n"
+            "0 <natflow_fastnat_ingress6>:\n 0: ret\n"
+            "0 <natflow_fastnat_xmit_list>:\n 0: ret\n")
+    assert xmit_error(body + "0 <slow_path>:\n 0: div %rcx\n") is None
+    for name in ("ingress4", "ingress6", "xmit_list"):
+        assert name in xmit_error(body.replace(name, "missing"))
+    for name, op in (("natflow_fastnat_hw_xmit", "divu"), ("natflow_speed_bin.isra.0", "div"),
+                     ("natflow_fastnat_account", "udiv"), ("natflow_fastnat_xmit_list.cold", "__aeabi_uidiv")):
+        assert xmit_error(body + f"0 <{name}>:\n 0: {op} ") == f"integer division in {name}"
+
+
 def check_xmit(obj):
-    # Inspect the actual Kbuild output, including any compiler-generated clones.
     cmd = shlex.split(os.environ.get("OBJDUMP", "objdump"))
     asm = subprocess.check_output([*cmd, "-dr", "--no-show-raw-insn", obj], text=True)
-    if not re.search(r"file format elf\S*-(?:i386|x86-64|(?:little|big)?aarch64)\b", asm):
-        raise SystemExit(f"{obj}: expected an x86 or arm64 ELF object")
-    functions = re.findall(r"^\w+ <(natflow_fastnat_(?:xmit|ingress)[^>]*)>:\n((?:.+\n)+)", asm, re.M)
-    if not any(name.startswith("natflow_fastnat_xmit") for name, _ in functions):
-        raise SystemExit(f"{obj}: no fastnat transmit code, check PATH and NETFILTER_INGRESS")
-    for name, body in functions:
-        if re.search(r"\b(?:[isu]?div[bwlq]?|__u?div[sd]i3)\b", body):
-            raise SystemExit(f"{obj}: integer division in {name}")
+    if not re.search(r"file format elf\S*-(?:i386|x86-64|(?:trad)?(?:little|big)?(?:aarch64|arm|mips))\b", asm):
+        raise SystemExit(f"{obj}: expected an x86, ARM, arm64 or MIPS ELF object")
+    error = xmit_error(asm)
+    if error:
+        raise SystemExit(f"{obj}: {error}")
     print(f"PASS {obj}: no integer division in fastnat transmit code")
 
 
+check_disassembly_parser()
 if args.check_object:
     check_xmit(args.check_object)
 
