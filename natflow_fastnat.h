@@ -1,0 +1,110 @@
+/* Internal interface between path learning and fastnat forwarding. */
+#ifndef _NATFLOW_FASTNAT_H_
+#define _NATFLOW_FASTNAT_H_
+
+#include "natflow_path.h"
+
+struct sk_buff *natflow_prepare_gso(struct sk_buff *skb,
+                                    const struct net_device *outdev, struct net_device *segment_dev,
+                                    bool ethernet_tcp, bool vlan_present, u8 family);
+
+#ifdef CONFIG_NETFILTER_INGRESS
+extern natflow_fastnat_node_t *natflow_fast_nat_table;
+#if NATFLOW_HAVE_HW_OFFLOAD
+extern struct net_device __rcu *natflow_ppe_dev;
+#endif
+
+#define NATFLOW_FF_TCP_CLOSE 4 /* conntrack action for a closing fastnat flow */
+
+static __always_inline bool natflow_fastnat_match4_ports(const natflow_fastnat_node_t *nfn,
+        __be32 saddr, __be32 daddr, __be32 ports, u8 proto_flag)
+{
+	return (READ_ONCE(nfn->flags) & (FASTNAT_L3NUM_IPV6 | proto_flag)) == proto_flag &&
+	       READ_ONCE(nfn->saddr) == saddr && READ_ONCE(nfn->daddr) == daddr &&
+	       READ_ONCE(nfn->ports) == ports;
+}
+
+static __always_inline bool natflow_fastnat_match4(const natflow_fastnat_node_t *nfn,
+        __be32 saddr, __be32 daddr, __be16 source, __be16 dest, u8 proto_flag)
+{
+	return natflow_fastnat_match4_ports(nfn, saddr, daddr, natflow_port_pair(source, dest), proto_flag);
+}
+
+static __always_inline bool natflow_fastnat_match6_ports(const natflow_fastnat_node_t *nfn,
+        const struct in6_addr *saddr, const struct in6_addr *daddr,
+        __be32 ports, u8 proto_flag)
+{
+	u8 flags = FASTNAT_L3NUM_IPV6 | proto_flag;
+
+	return (READ_ONCE(nfn->flags) & flags) == flags &&
+	       READ_ONCE(nfn->ports) == ports &&
+	       ipv6_addr_equal((const struct in6_addr *)nfn->saddr6, saddr) &&
+	       ipv6_addr_equal((const struct in6_addr *)nfn->daddr6, daddr);
+}
+
+static __always_inline bool natflow_fastnat_match6(const natflow_fastnat_node_t *nfn,
+        const struct in6_addr *saddr, const struct in6_addr *daddr,
+        __be16 source, __be16 dest, u8 proto_flag)
+{
+	return natflow_fastnat_match6_ports(nfn, saddr, daddr, natflow_port_pair(source, dest), proto_flag);
+}
+
+struct natflow_fastnat_output {
+	struct net_device *outdev;
+	u8 flags;
+	bool vlan_present;
+	u8 vlan_proto;
+	u16 vlan_tci;
+	__be16 pppoe_sid;
+	u16 mtu;
+	u8 h_dest[ETH_ALEN];
+	u8 h_source[ETH_ALEN];
+};
+
+static __always_inline void natflow_fastnat_read_output(const natflow_fastnat_node_t *nfn,
+        struct natflow_fastnat_output *output, bool gso)
+{
+	output->outdev = READ_ONCE(nfn->outdev);
+	output->flags = READ_ONCE(nfn->flags);
+	output->vlan_present = nfn->vlan_present;
+	output->vlan_proto = nfn->vlan_proto;
+	output->vlan_tci = nfn->vlan_tci;
+	output->pppoe_sid = READ_ONCE(nfn->pppoe_sid);
+	output->mtu = READ_ONCE(nfn->mtu);
+	if (!(output->flags & FASTNAT_NO_ARP) &&
+	        (!(output->flags & FASTNAT_L2_FWD) || gso)) {
+		memcpy(output->h_dest, nfn->h_dest, ETH_ALEN);
+		memcpy(output->h_source, nfn->h_source, ETH_ALEN);
+	}
+}
+
+static __always_inline bool natflow_fastnat_clamp_gso(struct sk_buff *skb,
+        const struct natflow_fastnat_output *output)
+{
+	unsigned int headers, mss;
+
+	if ((output->flags & FASTNAT_BRIDGE_FWD) || !skb_is_gso(skb))
+		return true;
+	headers = (output->flags & FASTNAT_L3NUM_IPV6 ? sizeof(struct ipv6hdr) :
+	           sizeof(struct iphdr)) + sizeof(struct tcphdr);
+	if (unlikely(output->mtu <= headers))
+		return false;
+	mss = output->mtu - headers;
+	if (unlikely(skb_shinfo(skb)->gso_size > mss)) {
+		if (skb_cloned(skb) && pskb_expand_head(skb, 0, 0, GFP_ATOMIC))
+			return false;
+		skb_shinfo(skb)->gso_size = mss;
+	}
+	return true;
+}
+
+void natflow_fastnat_sample(natflow_fastnat_node_t *nfn, unsigned long now, unsigned int *re_learn);
+unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
+                                       const struct natflow_fastnat_output *output, natflow_fastnat_node_t *nfn,
+                                       unsigned long now, unsigned long last);
+unsigned int natflow_fastnat_ingress4(struct sk_buff *skb, u16 path_magic,
+                                      unsigned int ingress_pad_len, unsigned int *re_learn);
+unsigned int natflow_fastnat_ingress6(struct sk_buff *skb, u16 path_magic,
+                                      unsigned int ingress_pad_len, unsigned int *re_learn);
+#endif
+#endif

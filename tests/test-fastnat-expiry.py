@@ -11,7 +11,10 @@ source = (Path(__file__).resolve().parents[1] / "natflow_path.c").read_text()
 header = (Path(__file__).resolve().parents[1] / "natflow.h").read_text()
 helpers = header[header.index("static __always_inline __be32 natflow_port_pair("):
                  header.index("static __always_inline u32 natflow_hash_mix(")]
-helpers += source[source.index("static __always_inline bool natflow_fastnat_match4_ports("):
+fastnat = (Path(__file__).resolve().parents[1] / "natflow_fastnat.h").read_text()
+helpers += fastnat[fastnat.index("static __always_inline bool natflow_fastnat_match4_ports("):
+                   fastnat.index("struct natflow_fastnat_output {")]
+helpers += source[source.index("static noinline bool natflow_fastnat_expire_tuple("):
                  source.index("static bool natflow_pppoe_route")]
 
 user = (Path(__file__).resolve().parents[1] / "natflow_user.h").read_text()

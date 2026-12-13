@@ -66,6 +66,7 @@ check_flags()
 }
 
 check_flags natflow_main.o -Os
-check_flags natflow_path.o -O2
+check_flags natflow_path.o -Os
+check_flags natflow_fastnat.o -O2
 
 printf '\nAll build matrix cases passed.\n'

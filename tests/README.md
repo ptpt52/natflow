@@ -77,7 +77,7 @@ done
 ./tools/build-matrix.sh
 ```
 
-[构建脚本](../tools/build-matrix.sh)覆盖基础、URLLOGGER、DPI、PATH+DPI、URLLOGGER+DPI、完整配置、完整配置模拟无 ingress、完整配置 `NO_DEBUG=1` 共八组。无 ingress 通过[预包含头](no-ingress.h)取消宏定义，无法代替在原生无 ingress 内核上加载。最后一组还检查两个对象均含 `-DNO_DEBUG`，且 `natflow_main.o` 和 `natflow_path.o` 的最终优化选项分别为 `-Os` 和 `-O2`。
+[构建脚本](../tools/build-matrix.sh)覆盖基础、URLLOGGER、DPI、PATH+DPI、URLLOGGER+DPI、完整配置、完整配置模拟无 ingress、完整配置 `NO_DEBUG=1` 共八组。无 ingress 通过[预包含头](no-ingress.h)取消宏定义，无法代替在原生无 ingress 内核上加载。最后一组还检查三个对象均含 `-DNO_DEBUG`，`natflow_main.o` 和 `natflow_path.o` 的最终优化选项为 `-Os`，`natflow_fastnat.o` 为 `-O2`。
 
 在 x86、ARM、arm64 或 MIPS 的 PATH + ingress 构建后，可检查实际发包函数是否仍有整数除法。
 使用目标工具链的 `objdump`，必须找到 IPv4、IPv6 两个 ingress 入口和
@@ -87,7 +87,7 @@ done
 
 ```sh
 make NO_DEBUG=1 EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH"
-OBJDUMP="${CROSS_COMPILE}objdump" python3 tests/test-speed.py --check-object natflow_path.o
+OBJDUMP="${CROSS_COMPILE}objdump" python3 tests/test-speed.py --check-object natflow_fastnat.o
 ```
 
 修改构建输入、公共头或兼容层时，另行验证 DKMS **打包后的源码**能独立编译。下例不安装模块。

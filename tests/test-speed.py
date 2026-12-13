@@ -78,8 +78,11 @@ static void natflow_offload_keepalive(unsigned int hash, unsigned long bytes, un
     natflow_speed_merge(&sampled, now, bytes, packets, bins, pkts, hw);
 }
 """
-prod += path[path.index("static __always_inline void natflow_fastnat_account"):
-             path.index("static __always_inline void natflow_fastnat_output_vlan(")]
+fastnat = (root / "natflow_fastnat.c").read_text()
+prod += fastnat[fastnat.index("static __always_inline void natflow_fastnat_account"):
+                fastnat.index("static __always_inline void natflow_fastnat_output_vlan(")]
+start = path.index("noinline void natflow_fastnat_sample(")
+prod += path[start:path.index("\n}\n", start) + 3]
 
 fixture = r"""
 #include <assert.h>

@@ -25,6 +25,8 @@ src_install:
 		natflow_l7.c \
 		natflow_l7.h \
 		natflow_main.c \
+		natflow_fastnat.c \
+		natflow_fastnat.h \
 		natflow_path.c \
 		natflow_path.h \
 		natflow_qos.c \

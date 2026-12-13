@@ -2,7 +2,7 @@
 #EXTRA_CFLAGS = -Wall
 obj-m += natflow.o
 
-natflow-y += natflow_main.o natflow_common.o natflow_l7.o natflow_dpi.o natflow_path.o natflow_user.o natflow_qos.o natflow_zone.o natflow_urllogger.o natflow_conntrack.o
+natflow-y += natflow_main.o natflow_common.o natflow_l7.o natflow_dpi.o natflow_path.o natflow_fastnat.o natflow_user.o natflow_qos.o natflow_zone.o natflow_urllogger.o natflow_conntrack.o
 
 ccflags-y += $(EXTRA_CFLAGS) -Wall -Werror -Wno-stringop-overread
 
@@ -10,8 +10,8 @@ ifdef NO_DEBUG
 ccflags-y += -Wno-unused -Os -DNO_DEBUG
 endif
 
-# Keep the forwarding path optimized for speed even in size-optimized builds.
-CFLAGS_natflow_path.o += -O2
+# Optimize fastnat hits for speed without growing conntrack and vline code.
+CFLAGS_natflow_fastnat.o += -O2
 
 # The API belongs to the target kernel, not to a board name or a host header.
 ifdef srctree

@@ -12,7 +12,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 - 主要语言：C，Linux kernel module。
 - 构建入口：`Makefile`、`Makefile.dkms`、`dkms.conf`。
-- Kbuild 的诊断和 `NO_DEBUG` 选项由 `ccflags-y` 保留，可与调用方的 `EXTRA_CFLAGS` 同时生效。模块目录用 `CURDIR`，递归 recipe 保留 jobserver；`natflow_path.o` 单独使用 `-O2`，其余对象在 `NO_DEBUG=1` 下使用 `-Os`。`tools/build-matrix.sh` 检查实际无调试编译命令中的最后一个优化选项。
+- Kbuild 的诊断和 `NO_DEBUG` 选项由 `ccflags-y` 保留，可与调用方的 `EXTRA_CFLAGS` 同时生效。模块目录用 `CURDIR`，递归 recipe 保留 jobserver；`natflow_fastnat.o` 单独使用 `-O2`，其余对象在 `NO_DEBUG=1` 下使用 `-Os`。`tools/build-matrix.sh` 检查实际无调试编译命令中的最后一个优化选项。
 - DKMS 的显式复制清单必须包含 `natflow_control.h` 等所有构建头文件；可通过 `src_install DKMS_DEST=<临时目录>` 和该目录的独立构建验证，避免漏文件被仓库内构建掩盖。
 - 公共用户文档：`README.md`。
 - 实现规格记忆：`SYSTEM_DESIGN_SPEC.md`。
@@ -33,7 +33,8 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 | `natflow.h` | 核心数据结构、fastnat 节点、状态位、哈希与超时常量。 |
 | `natflow_l7.c/.h` | L7 hook 生命周期和共享 feature core；packet view 携带 direction、当前 `sport/dport` 和 conntrack original client/server ports。reply 在公共 FORWARD 入口被收窄为 DPI packet consumer，URL、Host ACL 和 domain host producer 保持 original-only；DPI 另有 DNS-only LOCAL_IN。 |
 | `natflow_dpi.c/.h` | DPI 控制/事件接口；DPI enabled 后 packet consumer 根据 L4、方向和 discovery machine-class mask 运行 26 个固定原生协议机器，使用 `natflow_t` 的 8 字节瞬态 context。单包机器命中直接提交固定 app/category；RDP、SOCKS、WhatsApp 使用 compact automaton，DNS reply 要求 response header/question 结构证据。 |
-| `natflow_path.c/.h` | fast path、路由学习、vline/relay、设备 notifier、硬件 offload。 |
+| `natflow_path.c/.h` | hook 入口、路由学习、建表和采样、vline/relay、设备 notifier、硬件 offload。 |
+| `natflow_fastnat.c/.h` | 双栈 fastnat 查表、改写、记账和发送。用 `tests/test-speed.py --check-object natflow_fastnat.o` 检查逐包除法。 |
 | `natflow_user.c/.h` | fakeuser、认证、QoS、用户信息控制设备和 `/dev/natflow_userinfo_queue` 二进制认证事件队列。 |
 | `natflow_qos.c/.h` | QoS 有界缓存、发送时间预约和定时 softirq 放行；软件快路径出口和慢路径 POST_ROUTING continuation 共用。 |
 | `natflow_urllogger.c/.h` | Legacy URL consumer；通过 `natflow_urllogger_consume_host_view()` 消费 L7 host view，处理 URL record、Host ACL、DPI classify 和 ACL 回复策略，保留 HTTP Host/URI、TLS/QUIC SNI 的 URL 记录、URL store、Host ACL、302/RST 动作和 sysctl 资源。`/dev/natflow_urllogger_queue` 只允许一个 reader；没有 reader 或 reader 未写入正数 `cache=N` 时 URL/SNI record 在 ACL/DPI 处理后直接丢弃，不缓存到 URL store。 |

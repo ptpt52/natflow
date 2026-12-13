@@ -59,7 +59,7 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
 | `CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH` | MTK 外部设备硬件 offload 使用 VLAN hash 模式；会影响 bridge VLAN filter。 |
 | `CONFIG_HWNAT_EXTDEV_DISABLED` | 禁用部分外部设备硬件 offload 分支。 |
-| `NO_DEBUG=1` | 编译期关闭日志宏，可与 `EXTRA_CFLAGS` 同时使用。转发对象 `natflow_path.o` 使用 `-O2`，其余对象使用 `-Os`。 |
+| `NO_DEBUG=1` | 编译期关闭日志宏，可与 `EXTRA_CFLAGS` 同时使用。快表查询、改写和发包所在的 `natflow_fastnat.o` 使用 `-O2`，其余对象使用 `-Os`。 |
 
 MT7987 的 16K 硬件转发需要内核 995 patch 与 natflow 一起更新并重新编译。
 X-WRT 6.18 的 995 patch 和 natflow 均将 MT7987 纳入 16K、4-way 平台；

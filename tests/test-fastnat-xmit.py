@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 
 
-source = (Path(__file__).resolve().parents[1] / "natflow_path.c").read_text()
+source = (Path(__file__).resolve().parents[1] / "natflow_fastnat.c").read_text()
 write_eth = source[source.index("static __always_inline void natflow_fastnat_write_eth("):
-                   source.index("static noinline unsigned int natflow_fastnat_xmit_list(")]
+                   source.index("noinline unsigned int natflow_fastnat_xmit_list(")]
 start = source.index("unsigned int natflow_fastnat_xmit(")
 xmit = source[source.rindex("static ", 0, start):source.index("\n#if NATFLOW_HAVE_HW_OFFLOAD", start)]
 
