@@ -6,6 +6,7 @@
 #define _NATFLOW_H_
 
 #include <linux/skbuff.h>
+#include <linux/string.h>
 #include <linux/netdevice.h>
 #include <linux/if_ether.h>
 #include <linux/if_vlan.h>
@@ -250,8 +251,12 @@ struct natflow_fastnat_node_t {
 	unsigned short ifindex;
 	__be32 saddr,
 	       daddr;
-	__be16 source,
-	       dest;
+	union {
+		struct {
+			__be16 source, dest;
+		};
+		__be32 ports;
+	};
 	__be16 nat_source,
 	       nat_dest;
 	__be32 nat_saddr,
@@ -319,14 +324,19 @@ struct natflow_fastnat_node_t {
 #define NATFLOW_FASTNAT_TABLE_WAYS 2
 #endif
 
-static inline u32 natflow_hash_v4(__be32 saddr, __be32 daddr, __be16 source, __be16 dest)
+/* Preserve the wire order of the adjacent TCP/UDP port fields. */
+static __always_inline __be32 natflow_port_pair(__be16 source, __be16 dest)
 {
-	u32 hv1, hv2, hv3;
-	u32 hash;
+	__be16 ports[2] = {source, dest};
+	__be32 pair;
 
-	hv1 = ntohs(source) << 16 | ntohs(dest);
-	hv2 = ntohl(daddr);
-	hv3 = ntohl(saddr);
+	memcpy(&pair, ports, sizeof(pair));
+	return pair;
+}
+
+static __always_inline u32 natflow_hash_mix(u32 hv1, u32 hv2, u32 hv3)
+{
+	u32 hash;
 
 	hash = (hv1 & hv2) | ((~hv1) & hv3);
 	hash = (hash >> 24) | ((hash & 0xffffff) << 8);
@@ -350,40 +360,26 @@ static inline u32 natflow_hash_v4(__be32 saddr, __be32 daddr, __be16 source, __b
 	return hash;
 }
 
+static __always_inline u32 natflow_hash_v4_ports(__be32 saddr, __be32 daddr, __be32 ports)
+{
+	return natflow_hash_mix(ntohl(ports), ntohl(daddr), ntohl(saddr));
+}
+
+static inline u32 natflow_hash_v4(__be32 saddr, __be32 daddr, __be16 source, __be16 dest)
+{
+	return natflow_hash_v4_ports(saddr, daddr, natflow_port_pair(source, dest));
+}
+
+static __always_inline u32 natflow_hash_v6_ports(const __be32 saddr6[4], const __be32 daddr6[4], __be32 ports)
+{
+	return natflow_hash_mix(ntohl(saddr6[3] ^ daddr6[3] ^ ports),
+	                        ntohl(saddr6[2] ^ daddr6[2] ^ daddr6[0]),
+	                        ntohl(saddr6[1] ^ daddr6[1] ^ saddr6[0]));
+}
+
 static inline u32 natflow_hash_v6(const __be32 saddr6[4], const __be32 daddr6[4], __be16 source, __be16 dest)
 {
-	u32 hv1, hv2, hv3;
-	u32 hash;
-
-	hv1 = ntohl(saddr6[3]) ^ ntohl(daddr6[3]);
-	hv1 ^= ntohs(source) << 16 | ntohs(dest);
-
-	hv2 = ntohl(saddr6[2]) ^ ntohl(daddr6[2]);
-	hv2 ^= ntohl(daddr6[0]);
-
-	hv3 = ntohl(saddr6[1]) ^ ntohl(daddr6[1]);
-	hv3 ^= ntohl(saddr6[0]);
-
-	hash = (hv1 & hv2) | ((~hv1) & hv3);
-	hash = (hash >> 24) | ((hash & 0xffffff) << 8);
-	hash ^= hv1 ^ hv2 ^ hv3;
-#if defined(NATFLOW_OFFLOAD_AN7563_SRAM_HASH)
-	hash = (hash & 0x7f) ^
-	       ((hash >> 7) & 0x7f) ^
-	       ((hash >> 14) & 0x7f) ^
-	       ((hash >> 21) & 0x7f) ^
-	       (hash >> 28);
-#else
-	hash ^= hash >> 16;
-#endif
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-	hash <<= 2;
-#else
-	hash <<= 1;
-#endif
-	hash &= NATFLOW_FASTNAT_TABLE_SIZE - 1;
-
-	return hash;
+	return natflow_hash_v6_ports(saddr6, daddr6, natflow_port_pair(source, dest));
 }
 
 static inline int natflow_hash_skip(u32 hash)

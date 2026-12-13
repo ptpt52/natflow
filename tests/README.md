@@ -13,6 +13,7 @@ git diff --check
 sh tests/control/run.sh
 sh tests/qos/run.sh
 python3 tests/test-fastnat-expiry.py
+python3 tests/test-fastnat-hash.py
 python3 tests/test-fastnat-xmit.py
 python3 tests/test-speed.py
 python3 tests/test-ppp-accounting.py
@@ -25,6 +26,7 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | [control](control/README.md) | 256/512 字节边界、半行隔离、短写、并发和重试 |
 | [qos](qos/README.md) | 预约、额度、入队 CPU、热插拔和设备生命周期 |
 | [fastnat-expiry](test-fastnat-expiry.py) | 2/4 路桶、双栈退出快表、碰撞、槽复用、限速与失败重试 |
+| [fastnat-hash](test-fastnat-hash.py) | 双栈端口对和分离端口的哈希一致性，覆盖五种表配置及全部源端口 |
 | [fastnat-xmit](test-fastnat-xmit.py) | 双栈单包 Ethernet 头与记账、通用出口接手前的 skb 完整性 |
 | [speed](test-speed.py) | HZ 为 100、250、300、1000 时的桶边界、回绕、窗口、延迟回写和 10/25/50 Gbit/s 等效字节数 |
 | [ppp-accounting](test-ppp-accounting.py) | 逻辑 PPP 接口、方向、桥接、接口复用和旧回调 |

@@ -772,6 +772,7 @@ fastnat 哈希表节点，cacheline 对齐，保存：
 hash 和冲突模型：
 
 - IPv4 hash 输入为源 IP、目的 IP、源端口、目的端口；IPv6 hash 输入为源/目的 IPv6 地址 4 个 32 位分片和端口。
+- ingress 确认 TCP/UDP 固定头可读后用 `memcpy` 读取 4 字节网络序端口对，哈希和同桶比较复用该值。槽位的 `ports` 与 `source`、`dest` 共用偏移 32 至 35 的空间，建表和匹配分别用一次 `WRITE_ONCE` 和 `READ_ONCE` 访问端口对，整槽仍可并发复用。conntrack 和硬件调用方保留分离端口参数，哈希结果与原算法一致。
 - hash 结果会左移 1 位或 2 位，使低位预留给相邻槽探测；因此逻辑 bucket 数量是 `NATFLOW_FASTNAT_TABLE_SIZE / NATFLOW_FASTNAT_TABLE_WAYS`。
 - 2-way 平台最多检查 `base`、`base + 1`；4-way 平台最多检查 `base` 到 `base + 3`。
 - 冲突处理不是链表、开放寻址全表探测或动态扩容；只能在固定相邻窗口中使用空槽、过期槽或同 tuple 槽。

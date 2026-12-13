@@ -668,24 +668,37 @@ static DECLARE_BITMAP(natflow_fastnat_building, NATFLOW_FASTNAT_TABLE_SIZE / NAT
 
 #define NATFLOW_FF_TCP_CLOSE 4 /* conntrack action for a closing fastnat flow */
 
-static __always_inline bool natflow_fastnat_match4(const natflow_fastnat_node_t *nfn,
-        __be32 saddr, __be32 daddr, __be16 source, __be16 dest, u8 proto_flag)
+static __always_inline bool natflow_fastnat_match4_ports(const natflow_fastnat_node_t *nfn,
+        __be32 saddr, __be32 daddr, __be32 ports, u8 proto_flag)
 {
 	return (READ_ONCE(nfn->flags) & (FASTNAT_L3NUM_IPV6 | proto_flag)) == proto_flag &&
 	       READ_ONCE(nfn->saddr) == saddr && READ_ONCE(nfn->daddr) == daddr &&
-	       READ_ONCE(nfn->source) == source && READ_ONCE(nfn->dest) == dest;
+	       READ_ONCE(nfn->ports) == ports;
+}
+
+static __always_inline bool natflow_fastnat_match4(const natflow_fastnat_node_t *nfn,
+        __be32 saddr, __be32 daddr, __be16 source, __be16 dest, u8 proto_flag)
+{
+	return natflow_fastnat_match4_ports(nfn, saddr, daddr, natflow_port_pair(source, dest), proto_flag);
+}
+
+static __always_inline bool natflow_fastnat_match6_ports(const natflow_fastnat_node_t *nfn,
+        const struct in6_addr *saddr, const struct in6_addr *daddr,
+        __be32 ports, u8 proto_flag)
+{
+	u8 flags = FASTNAT_L3NUM_IPV6 | proto_flag;
+
+	return (READ_ONCE(nfn->flags) & flags) == flags &&
+	       READ_ONCE(nfn->ports) == ports &&
+	       ipv6_addr_equal((const struct in6_addr *)nfn->saddr6, saddr) &&
+	       ipv6_addr_equal((const struct in6_addr *)nfn->daddr6, daddr);
 }
 
 static __always_inline bool natflow_fastnat_match6(const natflow_fastnat_node_t *nfn,
         const struct in6_addr *saddr, const struct in6_addr *daddr,
         __be16 source, __be16 dest, u8 proto_flag)
 {
-	u8 flags = FASTNAT_L3NUM_IPV6 | proto_flag;
-
-	return (READ_ONCE(nfn->flags) & flags) == flags &&
-	       READ_ONCE(nfn->source) == source && READ_ONCE(nfn->dest) == dest &&
-	       ipv6_addr_equal((const struct in6_addr *)nfn->saddr6, saddr) &&
-	       ipv6_addr_equal((const struct in6_addr *)nfn->daddr6, daddr);
+	return natflow_fastnat_match6_ports(nfn, saddr, daddr, natflow_port_pair(source, dest), proto_flag);
 }
 
 static noinline bool natflow_fastnat_expire_tuple(const struct nf_conntrack_tuple *tuple,
@@ -1399,8 +1412,7 @@ static noinline int natflow_fastnat_publish(struct nf_conn *ct, const natflow_t 
 		memset(nfn->speed_packets, 0, sizeof(nfn->speed_packets));
 	}
 
-	nfn->source = tuple->src.u.all;
-	nfn->dest = tuple->dst.u.all;
+	WRITE_ONCE(nfn->ports, natflow_port_pair(tuple->src.u.all, tuple->dst.u.all));
 	nfn->nat_source = reverse->dst.u.all;
 	nfn->nat_dest = reverse->src.u.all;
 	if (ipv6) {
@@ -2239,6 +2251,7 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 	__wsum diff_addr, diff_all;
 	__be16 nat_source, nat_dest;
 	__be16 *ports;
+	__be32 port_pair;
 	bool rewrite_l3, route;
 	bool hw_offloaded = false;
 
@@ -2248,15 +2261,16 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 	ip6h = ipv6_hdr(skb);
 	/* Both transport headers start with source and destination ports. */
 	ports = (void *)(skb_network_header(skb) + ip_len);
-	hash = ipv6 ? natflow_hash_v6(ip6h->saddr.s6_addr32, ip6h->daddr.s6_addr32, ports[0], ports[1]) :
-	       natflow_hash_v4(iph->saddr, iph->daddr, ports[0], ports[1]);
+	memcpy(&port_pair, ports, sizeof(port_pair));
+	hash = ipv6 ? natflow_hash_v6_ports(ip6h->saddr.s6_addr32, ip6h->daddr.s6_addr32, port_pair) :
+	       natflow_hash_v4_ports(iph->saddr, iph->daddr, port_pair);
 
 	for (way = 0; way < NATFLOW_FASTNAT_TABLE_WAYS; way++, hash++) {
 		bool match;
 
 		nfn = &natflow_fast_nat_table[hash];
-		match = ipv6 ? natflow_fastnat_match6(nfn, &ip6h->saddr, &ip6h->daddr, ports[0], ports[1], proto) :
-		        natflow_fastnat_match4(nfn, iph->saddr, iph->daddr, ports[0], ports[1], proto);
+		match = ipv6 ? natflow_fastnat_match6_ports(nfn, &ip6h->saddr, &ip6h->daddr, port_pair, proto) :
+		        natflow_fastnat_match4_ports(nfn, iph->saddr, iph->daddr, port_pair, proto);
 		if (match)
 			break;
 	}
@@ -6121,6 +6135,8 @@ int natflow_path_init(void)
 {
 	int ret = 0;
 
+	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, ports) != 32);
+	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, dest) != 34);
 	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, keepalive_jiffies) != 64);
 	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, saddr6) != 128);
 	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, nat_daddr6) +

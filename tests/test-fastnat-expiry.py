@@ -8,7 +8,10 @@ import tempfile
 
 
 source = (Path(__file__).resolve().parents[1] / "natflow_path.c").read_text()
-helpers = source[source.index("static __always_inline bool natflow_fastnat_match4"):
+header = (Path(__file__).resolve().parents[1] / "natflow.h").read_text()
+helpers = header[header.index("static __always_inline __be32 natflow_port_pair("):
+                 header.index("static __always_inline u32 natflow_hash_mix(")]
+helpers += source[source.index("static __always_inline bool natflow_fastnat_match4_ports("):
                  source.index("static bool natflow_pppoe_route")]
 
 user = (Path(__file__).resolve().parents[1] / "natflow_user.h").read_text()
@@ -70,7 +73,11 @@ typedef struct { unsigned long status; int auth_status; } natflow_fakeuser_t;
 #define NATFLOW_INFO(...) ((void)0)
 typedef struct {
     u32 saddr, daddr, saddr6[4], daddr6[4];
-    u16 magic, ifindex, source, dest;
+    u16 magic, ifindex;
+    union {
+        struct { u16 source, dest; };
+        u32 ports;
+    };
     unsigned long jiffies;
     u8 flags;
 } natflow_fastnat_node_t;
