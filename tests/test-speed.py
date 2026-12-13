@@ -1,10 +1,35 @@
 #!/usr/bin/env python3
 """Exercise production speed buckets and fastnat sampling with a synthetic clock."""
+import argparse
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--check-object", type=Path, help="also inspect an x86 or arm64 PATH object")
+args = parser.parse_args()
+
+
+def check_xmit(obj):
+    # Inspect the actual Kbuild output, including any compiler-generated clones.
+    cmd = shlex.split(os.environ.get("OBJDUMP", "objdump"))
+    asm = subprocess.check_output([*cmd, "-dr", "--no-show-raw-insn", obj], text=True)
+    if not re.search(r"file format elf\S*-(?:i386|x86-64|(?:little|big)?aarch64)\b", asm):
+        raise SystemExit(f"{obj}: expected an x86 or arm64 ELF object")
+    functions = re.findall(r"^\w+ <(natflow_fastnat_xmit[^>]*)>:\n((?:.+\n)+)", asm, re.M)
+    if not functions:
+        raise SystemExit(f"{obj}: no fastnat transmit code, check PATH and NETFILTER_INGRESS")
+    for name, body in functions:
+        if re.search(r"\b(?:[isu]?div[bwlq]?|__u?div[sd]i3)\b", body):
+            raise SystemExit(f"{obj}: integer division in {name}")
+    print(f"PASS {obj}: no integer division in fastnat transmit code")
+
+
+if args.check_object:
+    check_xmit(args.check_object)
 
 root = Path(__file__).resolve().parents[1]
 path = (root / "natflow_path.c").read_text()
@@ -63,6 +88,15 @@ typedef struct {
 } natflow_fastnat_node_t;
 """
 cases = r"""
+static void check_bins(unsigned long base)
+{
+    /* A separate reference also checks that 64-bit jiffies are not narrowed. */
+    for (unsigned long i = 0; i < 8 * HZ; ++i) {
+        unsigned long now = base + i;
+        assert(natflow_speed_bin(now) == now % (8 * HZ) / (2 * HZ));
+    }
+}
+
 static void check_idle(void)
 {
     struct natflow_speed idle = {};
@@ -121,6 +155,8 @@ int main(void)
 {
     unsigned long t = sizeof(long) > 4 ? (unsigned long)UINT32_MAX + 1UL : 100 * HZ;
     struct natflow_speed hw = {};
+    check_bins(t - 4 * HZ);
+    check_bins(~0UL - 4 * HZ);
     check_idle();
     check(t - HZ, 2500000000ULL, 1250000000U);
     check(t + HZ, 6250000000ULL, 3125000000U);
@@ -138,7 +174,7 @@ int main(void)
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "speed"
-    for hz in (100, 250, 1000):
+    for hz in (100, 250, 300, 1000):
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-Wall", "-Werror", "-O2",
                         f"-DHZ={hz}", "-x", "c", "-", "-o", exe],
                        input=fixture + prod + cases, text=True, check=True)
