@@ -107,6 +107,7 @@ static const unsigned char natflow_l7_quic_v1_initial_salt[20] = {
 
 struct natflow_l7_quic_crypto_ctx {
 	struct crypto_shash *hmac;
+	struct shash_desc *hmac_desc;
 	struct crypto_skcipher *hp;
 	struct skcipher_request *hp_req;
 	struct crypto_aead *aead;
@@ -122,7 +123,6 @@ struct natflow_l7_quic_crypto_ctx {
 	unsigned char initial_secret[NATFLOW_L7_QUIC_INITIAL_SECRET_LEN];
 	unsigned char client_secret[NATFLOW_L7_QUIC_INITIAL_SECRET_LEN];
 	unsigned char scratch_packet[NATFLOW_L7_QUIC_INITIAL_SCRATCH_PACKET_LEN];
-	char desc_buf[sizeof(struct shash_desc) + HASH_MAX_DESCSIZE] __aligned(__alignof__(struct shash_desc));
 };
 
 struct natflow_l7_quic_cache_node {
@@ -408,16 +408,19 @@ static void natflow_l7_quic_crypto_cleanup(void)
 		return;
 
 	for (i = 0; i < natflow_l7_quic_crypto_cpu_num; i++) {
-		if (natflow_l7_quic_crypto_ctx[i].aead_req != NULL)
-			aead_request_free(natflow_l7_quic_crypto_ctx[i].aead_req);
-		if (natflow_l7_quic_crypto_ctx[i].aead != NULL)
-			crypto_free_aead(natflow_l7_quic_crypto_ctx[i].aead);
-		if (natflow_l7_quic_crypto_ctx[i].hp_req != NULL)
-			skcipher_request_free(natflow_l7_quic_crypto_ctx[i].hp_req);
-		if (natflow_l7_quic_crypto_ctx[i].hp != NULL)
-			crypto_free_skcipher(natflow_l7_quic_crypto_ctx[i].hp);
-		if (natflow_l7_quic_crypto_ctx[i].hmac != NULL)
-			crypto_free_shash(natflow_l7_quic_crypto_ctx[i].hmac);
+		struct natflow_l7_quic_crypto_ctx *ctx = &natflow_l7_quic_crypto_ctx[i];
+
+		if (ctx->aead_req != NULL)
+			aead_request_free(ctx->aead_req);
+		if (ctx->aead != NULL)
+			crypto_free_aead(ctx->aead);
+		if (ctx->hp_req != NULL)
+			skcipher_request_free(ctx->hp_req);
+		if (ctx->hp != NULL)
+			crypto_free_skcipher(ctx->hp);
+		kfree(ctx->hmac_desc);
+		if (ctx->hmac != NULL)
+			crypto_free_shash(ctx->hmac);
 	}
 
 	kfree(natflow_l7_quic_crypto_ctx);
@@ -438,35 +441,45 @@ static int natflow_l7_quic_crypto_init(void)
 		return -ENOMEM;
 
 	for (i = 0; i < natflow_l7_quic_crypto_cpu_num; i++) {
-		natflow_l7_quic_crypto_ctx[i].hmac = crypto_alloc_shash("hmac(sha256)", 0, 0);
-		if (IS_ERR(natflow_l7_quic_crypto_ctx[i].hmac)) {
-			ret = PTR_ERR(natflow_l7_quic_crypto_ctx[i].hmac);
-			natflow_l7_quic_crypto_ctx[i].hmac = NULL;
+		struct natflow_l7_quic_crypto_ctx *ctx = &natflow_l7_quic_crypto_ctx[i];
+
+		ctx->hmac = crypto_alloc_shash("hmac(sha256)", 0, 0);
+		if (IS_ERR(ctx->hmac)) {
+			ret = PTR_ERR(ctx->hmac);
+			ctx->hmac = NULL;
 			goto failed;
 		}
 
-		natflow_l7_quic_crypto_ctx[i].hp = crypto_alloc_skcipher("ecb(aes)", 0, CRYPTO_ALG_ASYNC);
-		if (IS_ERR(natflow_l7_quic_crypto_ctx[i].hp)) {
-			ret = PTR_ERR(natflow_l7_quic_crypto_ctx[i].hp);
-			natflow_l7_quic_crypto_ctx[i].hp = NULL;
-			goto failed;
-		}
-
-		natflow_l7_quic_crypto_ctx[i].hp_req = skcipher_request_alloc(natflow_l7_quic_crypto_ctx[i].hp, GFP_KERNEL);
-		if (natflow_l7_quic_crypto_ctx[i].hp_req == NULL) {
+		/* Older kernels expose only the selected algorithm's descriptor size. */
+		ctx->hmac_desc = kzalloc(sizeof(*ctx->hmac_desc) + crypto_shash_descsize(ctx->hmac),
+		                         GFP_KERNEL);
+		if (ctx->hmac_desc == NULL) {
 			ret = -ENOMEM;
 			goto failed;
 		}
 
-		natflow_l7_quic_crypto_ctx[i].aead = crypto_alloc_aead("gcm(aes)", 0, CRYPTO_ALG_ASYNC);
-		if (IS_ERR(natflow_l7_quic_crypto_ctx[i].aead)) {
-			ret = PTR_ERR(natflow_l7_quic_crypto_ctx[i].aead);
-			natflow_l7_quic_crypto_ctx[i].aead = NULL;
+		ctx->hp = crypto_alloc_skcipher("ecb(aes)", 0, CRYPTO_ALG_ASYNC);
+		if (IS_ERR(ctx->hp)) {
+			ret = PTR_ERR(ctx->hp);
+			ctx->hp = NULL;
 			goto failed;
 		}
 
-		natflow_l7_quic_crypto_ctx[i].aead_req = aead_request_alloc(natflow_l7_quic_crypto_ctx[i].aead, GFP_KERNEL);
-		if (natflow_l7_quic_crypto_ctx[i].aead_req == NULL) {
+		ctx->hp_req = skcipher_request_alloc(ctx->hp, GFP_KERNEL);
+		if (ctx->hp_req == NULL) {
+			ret = -ENOMEM;
+			goto failed;
+		}
+
+		ctx->aead = crypto_alloc_aead("gcm(aes)", 0, CRYPTO_ALG_ASYNC);
+		if (IS_ERR(ctx->aead)) {
+			ret = PTR_ERR(ctx->aead);
+			ctx->aead = NULL;
+			goto failed;
+		}
+
+		ctx->aead_req = aead_request_alloc(ctx->aead, GFP_KERNEL);
+		if (ctx->aead_req == NULL) {
 			ret = -ENOMEM;
 			goto failed;
 		}
@@ -486,7 +499,7 @@ static int natflow_l7_quic_hmac_sha256(struct natflow_l7_quic_crypto_ctx *ctx,
                                        const unsigned char *data, unsigned int data_len,
                                        unsigned char *out)
 {
-	struct shash_desc *desc = (struct shash_desc *)ctx->desc_buf;
+	struct shash_desc *desc = ctx->hmac_desc;
 	int ret;
 
 	ret = crypto_shash_setkey(ctx->hmac, key, key_len);

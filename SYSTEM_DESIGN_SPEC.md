@@ -1378,7 +1378,8 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
    - 只处理当前 UDP datagram 中解析出的第一个 QUIC packet，不遍历 coalesced datagram 中后续 packet。
    - packet number reconstruction 简化为把解保护后的截断 packet number 当完整 packet number 使用，适合常见首包，不覆盖所有 Initial 重传/高 packet number 场景。
    - QUIC frame parser 只跳过 PADDING、PING、ACK/ACK_ECN，并解析 CRYPTO；遇到其他 frame 会结束本次 SNI 探测。
-   - QUIC crypto 上下文按 CPU 分配，并把 key/iv/header-protection key/mask/nonce、HKDF scratch 和 shash desc 缓冲放在 `natflow_l7_quic_crypto_ctx` 中，避免在 `CONFIG_VMAP_STACK` 内核上把栈地址传给 scatterlist/crypto API，同时降低包处理路径栈占用。
+   - 每个 CPU 的 `natflow_l7_quic_crypto_ctx` 保存 key/iv/header-protection key/mask/nonce 和 HKDF scratch，避免在 `CONFIG_VMAP_STACK` 内核上把栈地址传给 scatterlist/crypto API，同时降低包处理路径栈占用。
+   - 初始化时为每个 CPU 创建 HMAC 实例后，按 `sizeof(struct shash_desc) + crypto_shash_descsize(ctx->hmac)` 一次性分配描述符，兼容缺少 `HASH_MAX_DESCSIZE` 的内核。每次计算摘要前设置 `desc->tfm`，计算后调用 `shash_desc_zero()` 清零。初始化失败和卸载时均先释放描述符，再释放 HMAC 实例。
    - 不解析 HTTP/3 `:authority` 或 path，不支持 ECH 内层真实 SNI。
    - QUIC crypto 初始化失败时，URL logger 仍可加载，但 QUIC hostname parser 被禁用。
 9. 命中 host 后按 active consumer fan-out：URL consumer 执行 URL event 和 Host ACL，正常路径复用 URL record；若 URL record 分配失败，则退到最小 ACL view 尽量执行 ACL，但不会生成对应 `/dev/natflow_urllogger_queue` 记录；若 `/dev/natflow_urllogger_queue` 没有 reader，URL record 在 ACL/DPI 处理后直接丢弃。DPI host consumer 调用 domain classifier，写入 `app_id` 并输出 match event；DPI-only 时不创建 URL record、不执行 Host ACL。当前 HTTP/TLS/QUIC packet producer 已收敛到 `natflow_l7.c`，host fan-out 通过 `natflow_l7_host_view` 统一承载 source、host、URI 和 HTTP method，并交给 legacy URL consumer 的公共 helper 处理 URL record、Host ACL 和 DPI classify。

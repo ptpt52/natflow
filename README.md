@@ -71,6 +71,11 @@ SDK 通过上表的内核宏明确表容量。内核 FOE 表、软件 hash、碰
 consumer 数据面源文件同时把单函数栈帧限制为 512 字节；该限制不能替代对
 入口到 consumer 的累计调用栈检查。
 
+QUIC v1 SNI 解析依赖内核的 `hmac(sha256)`、`ecb(aes)` 和 `gcm(aes)`。
+模块初始化时按算法实际需要的大小为每个 CPU 分配哈希描述符，Linux 4.15
+等旧内核无需补定义 `HASH_MAX_DESCSIZE`。加密资源初始化失败时仅停用
+QUIC 主机名解析。
+
 示例：
 
 ```sh
