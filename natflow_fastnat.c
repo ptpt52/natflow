@@ -29,14 +29,10 @@ static inline bool natflow_fastnat_sample_due(const natflow_fastnat_node_t *nfn,
 static __always_inline void natflow_fastnat_output_vlan(struct sk_buff *skb,
         const struct natflow_fastnat_output *output)
 {
-	if (output->vlan_present) {
-		if (output->vlan_proto == FF_ETH_P_8021Q)
-			__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), output->vlan_tci);
-		else if (output->vlan_proto == FF_ETH_P_8021AD)
-			__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021AD), output->vlan_tci);
-	} else if (skb_vlan_tag_present(skb)) {
+	if (output->vlan_present)
+		natflow_fastnat_put_vlan(skb, output);
+	else if (skb_vlan_tag_present(skb))
 		__vlan_hwaccel_clear_tag(skb);
-	}
 }
 
 static __always_inline void natflow_fastnat_write_eth(struct ethhdr *eth,

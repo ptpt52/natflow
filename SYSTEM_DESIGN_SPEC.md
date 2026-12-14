@@ -910,7 +910,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 `natflow_path_pre_ct_in_hook()` 在 NETDEV ingress 处理软件 fastnat 命中：
 
 1. 如果 `disabled=1`，直接 accept。
-2. 先处理适用的硬件 offload 回注标记。
+2. 启用硬件转发且入口设备支持 offload 时，`natflow_ppe_returned()` 同时检查 `skb->hash` 和 `skb->vlan_tci` 的回注标记。IPv4 和 IPv6 共用 `natflow_ppe_reinject()`。回注包已做过地址转换，表项失效时直接丢弃，避免再次进入 NAT。只有地址族匹配、找到反向槽且驱动提供回调时，才请求删除失效的硬件流对。
 3. PPPoE session 包只解析一次 PPP 协议。IPv4/IPv6 路径按已识别的头长度临时剥离封装，回退时恢复封装和 checksum 状态。
 4. IPv4/IPv6 基本校验：
    - 必须是 TCP 或 UDP。
@@ -926,7 +926,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 9. GSO 包先检查是否为 TCP 且出口头长度为 `ETH_HLEN`，再检查出口及 VLAN 能力。IPv4 使用 `NETIF_F_TSO`，IPv6 使用 `NETIF_F_TSO6`，校验和能力也按地址族检查。需要软件分段时，在重建封装前执行。
 10. 软件分段从 L3 开始，新分段逐一填写以太网头及所需 VLAN/PPPoE 封装。所有分段都准备成功后按原始 skb 记一次，再逐段调用 `dev_queue_xmit()`。出口准备失败时按 skb 所有权清理。硬件接管出口同样在发送前记账，硬件回注沿用已记录的统计。
 
-启用 ingress 时，`natflow_path_pre_ct_in_hook()` 只在回退时调用独立的 `natflow_path_slow()`，以免快表命中期间保留 conntrack 和 vline 的局部变量。入口保留本次读取的 path magic、已剥离的 PPPoE 长度及重学标记。慢路径按 `natflow_path_stage` 继续处理。
+启用 ingress 时，`natflow_path_pre_ct_in_hook()` 只在回退时调用独立的 `natflow_path_slow()`，以免快表命中期间保留 conntrack 和 vline 的局部变量。入口保留本次读取的 path magic、已剥离的 PPPoE 长度和 `natflow_fastnat_action`。该枚举区分无额外动作、重学反向路由、尝试硬件卸载、清除当前方向的卸载标记和处理 TCP 关闭。慢路径按 `natflow_path_stage` 继续处理。
 
 - `NATFLOW_PATH_CT4/CT6` 对应查表未命中、需要重学、触发采样或跳过查表的 NETDEV 报文。按地址族执行 conntrack 或 TCP 关闭处理，再依据会话状态和策略决定直接转发、丢弃或交回原生协议栈。
 - `NATFLOW_PATH_VLINE4/VLINE6` 保留原有提前退出路径，直接进入对应地址族的 vline 和封装恢复逻辑。
