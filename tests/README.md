@@ -32,7 +32,7 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | [fastnat-ingress](test-fastnat-ingress.py) | 双栈入口的判决、PPPoE 偏移、重学标记和 conntrack、vline 分流，模拟快表与慢路径入口 |
 | [fastnat-xmit](test-fastnat-xmit.py) | 双栈单包 Ethernet 头与记账、通用出口接手前的 skb 完整性 |
 | [ipset](test-ipset.py) | 模拟读写锁、自旋锁、分区锁及稳定版回移边界，检查增删、查询和补写 |
-| [speed](test-speed.py) | HZ 为 100、250、300、1000 时的桶边界、回绕、窗口、延迟回写和 10/25/50 Gbit/s 等效字节数 |
+| [speed](test-speed.py) | HZ 为 100、250、300、1000 时的桶边界、回绕、窗口、延迟回写、10/25/50 Gbit/s 等效字节数，以及重学和硬件卸载动作的阈值与方向 |
 | [ppp-accounting](test-ppp-accounting.py) | 逻辑 PPP 接口、方向、桥接、接口复用和旧回调 |
 | [user-keepalive](test-user-keepalive.py) | 模拟时钟和用户连接存活期 |
 | [DPI 语料检查](dpi/README.md) | `--check` 校验 fixture 格式，不注入网络流量，不断言内核分类结果 |

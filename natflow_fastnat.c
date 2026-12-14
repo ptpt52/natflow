@@ -74,6 +74,9 @@ noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
 			rewrite_l2 = true;
 	}
 
+	/* Prepare every segment before handing any of them to the driver.
+	 * On failure we still own the whole list, even after segmentation.
+	 */
 	for (skb = list; skb; skb = skb->next) {
 		if ((rewrite_l2 || fake_eth || headroom > skb_headroom(skb)) &&
 		        skb_cow_head(skb, headroom)) {
@@ -195,7 +198,7 @@ static noinline unsigned int natflow_fastnat_hw_xmit(struct sk_buff *skb,
 #endif
 
 static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb, bool ipv6,
-        u16 path_magic, unsigned int ingress_pad_len, unsigned int *re_learn)
+        u16 path_magic, unsigned int ingress_pad_len, enum natflow_fastnat_action *action)
 {
 	struct iphdr *iph = ip_hdr(skb);
 	struct ipv6hdr *ip6h = ipv6_hdr(skb);
@@ -239,21 +242,22 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 		return NF_ACCEPT;
 	if (unlikely(READ_ONCE(nfn->magic) != path_magic)) {
 		/* Relearn a retired tuple if policy later allows the connection again. */
-		*re_learn = 1;
+		*action = NATFLOW_FF_RELEARN;
 		return NF_ACCEPT;
 	}
 
 	now = jiffies;
 	last = READ_ONCE(nfn->jiffies);
 	age = (u32)ulongmindiff(now, last);
+	/* Check age before ifindex so a stale flow can move to a new port. */
 	if (unlikely(age > NATFLOW_FF_TIMEOUT_LOW)) {
-		*re_learn = 1;
+		*action = NATFLOW_FF_RELEARN;
 		return NF_ACCEPT;
 	}
 	if (READ_ONCE(nfn->ifindex) != (u16)skb->dev->ifindex)
 		return NF_ACCEPT;
 	if (tcp && unlikely(TCPH(ports)->fin || TCPH(ports)->rst)) {
-		*re_learn = NATFLOW_FF_TCP_CLOSE;
+		*action = NATFLOW_FF_TCP_CLOSE;
 		return NF_ACCEPT;
 	}
 
@@ -265,7 +269,7 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 	}
 #endif
 	if (unlikely(natflow_fastnat_sample_due(nfn, now))) {
-		natflow_fastnat_sample(nfn, now, re_learn);
+		natflow_fastnat_sample(nfn, now, action);
 		return NF_ACCEPT;
 	}
 
@@ -303,6 +307,7 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 		return natflow_fastnat_hw_xmit(skb, &output, nfn, now, last, ingress_pad_len);
 #endif
 
+	/* Both GSO clamping and copy-on-write can relocate the headers. */
 	if ((route || rewrite_l3) && skb_try_make_writable(skb, hdr_len))
 		return NF_DROP;
 	iph = ip_hdr(skb);
@@ -338,14 +343,14 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
  * keeping the address family constant in each copy of the shared code.
  */
 noinline unsigned int natflow_fastnat_ingress4(struct sk_buff *skb, u16 path_magic,
-        unsigned int ingress_pad_len, unsigned int *re_learn)
+        unsigned int ingress_pad_len, enum natflow_fastnat_action *action)
 {
-	return natflow_fastnat_ingress(skb, false, path_magic, ingress_pad_len, re_learn);
+	return natflow_fastnat_ingress(skb, false, path_magic, ingress_pad_len, action);
 }
 
 noinline unsigned int natflow_fastnat_ingress6(struct sk_buff *skb, u16 path_magic,
-        unsigned int ingress_pad_len, unsigned int *re_learn)
+        unsigned int ingress_pad_len, enum natflow_fastnat_action *action)
 {
-	return natflow_fastnat_ingress(skb, true, path_magic, ingress_pad_len, re_learn);
+	return natflow_fastnat_ingress(skb, true, path_magic, ingress_pad_len, action);
 }
 #endif

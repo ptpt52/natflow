@@ -1893,12 +1893,17 @@ noinline struct sk_buff *natflow_prepare_gso(struct sk_buff *skb,
 
 #ifdef CONFIG_NETFILTER_INGRESS
 noinline void natflow_fastnat_sample(natflow_fastnat_node_t *nfn,
-                                     unsigned long now, unsigned int *re_learn)
+                                     unsigned long now, enum natflow_fastnat_action *action)
 {
 	unsigned long bytes, packets;
 	unsigned int speed_bytes[4], speed_packets[4];
 	unsigned long end = READ_ONCE(nfn->sample_jiffies) + NATFLOW_FF_SAMPLE_TIME * HZ;
 	bool recent = time_before(natflow_speed_window_start(now), end);
+#if NATFLOW_HAVE_HW_OFFLOAD
+	/* Byte thresholds for one sample window at 4 Mibit/s and 1 Mibit/s. */
+	const unsigned int high_bytes = NATFLOW_FF_SAMPLE_TIME * (4 * 1024 * 1024 / 8);
+	const unsigned int low_bytes = NATFLOW_FF_SAMPLE_TIME * (1024 * 1024 / 8);
+#endif
 
 	WRITE_ONCE(nfn->sample_jiffies, now);
 	bytes = nfn->flow_bytes;
@@ -1917,11 +1922,11 @@ noinline void natflow_fastnat_sample(natflow_fastnat_node_t *nfn,
 	natflow_offload_keepalive(nfn - natflow_fast_nat_table, bytes, packets,
 	                          recent ? speed_bytes : NULL, recent ? speed_packets : NULL, 0, now);
 #if NATFLOW_HAVE_HW_OFFLOAD
-	if (bytes >= NATFLOW_FF_SAMPLE_TIME * 4*1024*1024/8) {
+	if (bytes >= high_bytes) {
 		if (hwnat && !READ_ONCE(nfn->hw_offloaded))
-			*re_learn = 2;
-	} else if (bytes < NATFLOW_FF_SAMPLE_TIME * 1*1024*1024/8) {
-		*re_learn = 3;
+			*action = NATFLOW_FF_TRY_OFFLOAD;
+	} else if (bytes < low_bytes) {
+		*action = NATFLOW_FF_CLEAR_OFFLOAD;
 	}
 #endif
 }
@@ -1962,6 +1967,44 @@ static noinline unsigned int natflow_fastnat_track_close(struct sk_buff *skb, u8
 	return ret;
 }
 
+static inline void natflow_fastnat_prepare_learn(natflow_t *nf, int dir,
+        enum natflow_fastnat_action action)
+{
+	if (action == NATFLOW_FF_RELEARN) {
+		/* The ingress device teaches the reverse route. Invalidate that
+		 * route only, but let both directions retry fastnat installation.
+		 */
+		if (dir == NF_FF_DIR_ORIGINAL) {
+			simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
+			simple_clear_bit(NF_FF_REPLY_OK_BIT, &nf->status);
+			simple_clear_bit(NF_FF_REPLY_BIT, &nf->status);
+			simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
+		} else {
+			simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
+			simple_clear_bit(NF_FF_ORIGINAL_OK_BIT, &nf->status);
+			simple_clear_bit(NF_FF_ORIGINAL_BIT, &nf->status);
+			simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
+		}
+		return;
+	}
+#if NATFLOW_HAVE_HW_OFFLOAD
+	if (action == NATFLOW_FF_TRY_OFFLOAD) {
+		if (nf->status & (NF_FF_ORIGINAL_OFFLOAD | NF_FF_REPLY_OFFLOAD))
+			return;
+		simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
+		simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
+	} else if (action == NATFLOW_FF_CLEAR_OFFLOAD) {
+		/* Only the sampled direction fell below the offload threshold. */
+		if (dir == NF_FF_DIR_ORIGINAL) {
+			if (nf->status & NF_FF_ORIGINAL_OFFLOAD)
+				simple_clear_bit(NF_FF_ORIGINAL_OFFLOAD_BIT, &nf->status);
+		} else if (nf->status & NF_FF_REPLY_OFFLOAD) {
+			simple_clear_bit(NF_FF_REPLY_OFFLOAD_BIT, &nf->status);
+		}
+	}
+#endif
+}
+
 /* Keep the conntrack and vline stack frame off the NETDEV hit path. */
 enum natflow_path_stage {
 	NATFLOW_PATH_PRE_ROUTING,
@@ -1972,7 +2015,8 @@ enum natflow_path_stage {
 };
 
 static noinline unsigned int natflow_path_slow(struct sk_buff *skb, const struct nf_hook_state *state,
-        u16 path_magic, unsigned int ingress_pad_len, unsigned int re_learn, enum natflow_path_stage stage);
+        u16 path_magic, unsigned int ingress_pad_len, enum natflow_fastnat_action action,
+        enum natflow_path_stage stage);
 
 #if NATFLOW_NF_HOOK_OPS_HAVE_STATE_ARG
 static unsigned int natflow_path_pre_ct_in_hook(const struct nf_hook_ops *ops,
@@ -1981,7 +2025,8 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 #endif
         struct sk_buff *skb, const struct nf_hook_state *state)
 {
-	unsigned int ingress_pad_len = 0, re_learn = 0;
+	enum natflow_fastnat_action action = NATFLOW_FF_NO_ACTION;
+	unsigned int ingress_pad_len = 0;
 	enum ip_conntrack_info ctinfo;
 	struct iphdr *iph;
 	unsigned int ret;
@@ -1991,7 +2036,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 		return NF_ACCEPT;
 	path_magic = NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic);
 	if (state->pf != NFPROTO_NETDEV)
-		return natflow_path_slow(skb, state, path_magic, 0, 0, NATFLOW_PATH_PRE_ROUTING);
+		return natflow_path_slow(skb, state, path_magic, 0, NATFLOW_FF_NO_ACTION, NATFLOW_PATH_PRE_ROUTING);
 
 	{
 		u32 _I;
@@ -2179,14 +2224,14 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 				goto slow_fastpath;
 		}
 
-		ret = natflow_fastnat_ingress4(skb, path_magic, ingress_pad_len, &re_learn);
+		ret = natflow_fastnat_ingress4(skb, path_magic, ingress_pad_len, &action);
 		if (ret != NF_ACCEPT)
 			return ret;
 	}
 slow_fastpath:
-	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, re_learn, NATFLOW_PATH_CT4);
+	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, action, NATFLOW_PATH_CT4);
 out:
-	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, 0, NATFLOW_PATH_VLINE4);
+	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, NATFLOW_FF_NO_ACTION, NATFLOW_PATH_VLINE4);
 
 ingress6:
 	{
@@ -2342,20 +2387,21 @@ ingress6:
 				goto slow_fastpath6;
 		}
 
-		ret = natflow_fastnat_ingress6(skb, path_magic, ingress_pad_len, &re_learn);
+		ret = natflow_fastnat_ingress6(skb, path_magic, ingress_pad_len, &action);
 		if (ret != NF_ACCEPT)
 			return ret;
 	}
 slow_fastpath6:
-	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, re_learn, NATFLOW_PATH_CT6);
+	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, action, NATFLOW_PATH_CT6);
 out6:
-	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, 0, NATFLOW_PATH_VLINE6);
+	return natflow_path_slow(skb, state, path_magic, ingress_pad_len, NATFLOW_FF_NO_ACTION, NATFLOW_PATH_VLINE6);
 }
 #endif /* CONFIG_NETFILTER_INGRESS */
 
 #ifdef CONFIG_NETFILTER_INGRESS
 static noinline unsigned int natflow_path_slow(struct sk_buff *skb, const struct nf_hook_state *state,
-        u16 path_magic, unsigned int ingress_pad_len, unsigned int re_learn, enum natflow_path_stage stage)
+        u16 path_magic, unsigned int ingress_pad_len, enum natflow_fastnat_action action,
+        enum natflow_path_stage stage)
 {
 	u8 pf = state->pf;
 	unsigned int hooknum = state->hook;
@@ -2413,7 +2459,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 	if (stage == NATFLOW_PATH_CT6)
 		goto __hook_ipv6_main;
 	if (stage == NATFLOW_PATH_CT4) {
-		ret = unlikely(re_learn == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, PF_INET, path_magic) :
+		ret = unlikely(action == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, PF_INET, path_magic) :
 		      nf_conntrack_in_compat(dev_net(skb->dev), PF_INET, NF_INET_PRE_ROUTING, skb);
 		if (ret != NF_ACCEPT) {
 			goto out;
@@ -2489,33 +2535,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 
 	dir = CTINFO2DIR(ctinfo);
 #ifdef CONFIG_NETFILTER_INGRESS
-	if (re_learn == 1) {
-		if (dir == NF_FF_DIR_ORIGINAL) {
-			simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
-			simple_clear_bit(NF_FF_REPLY_OK_BIT, &nf->status);
-			simple_clear_bit(NF_FF_REPLY_BIT, &nf->status);
-			simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
-		} else {
-			simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
-			simple_clear_bit(NF_FF_ORIGINAL_OK_BIT, &nf->status);
-			simple_clear_bit(NF_FF_ORIGINAL_BIT, &nf->status);
-			simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
-		}
-	}
-#if NATFLOW_HAVE_HW_OFFLOAD
-	else if (re_learn == 2 && !(nf->status & NF_FF_ORIGINAL_OFFLOAD) && !(nf->status & NF_FF_REPLY_OFFLOAD)) {
-		simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
-		simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
-	} else if (re_learn == 3) {
-		if (dir == NF_FF_DIR_ORIGINAL) {
-			if ((nf->status & NF_FF_ORIGINAL_OFFLOAD))
-				simple_clear_bit(NF_FF_ORIGINAL_OFFLOAD_BIT, &nf->status);
-		} else {
-			if ((nf->status & NF_FF_REPLY_OFFLOAD))
-				simple_clear_bit(NF_FF_REPLY_OFFLOAD_BIT, &nf->status);
-		}
-	}
-#endif
+	natflow_fastnat_prepare_learn(nf, dir, action);
 #endif
 	natflow_session_learn(skb, ct, nf, dir);
 	if (!nf_ct_is_confirmed(ct)) {
@@ -2525,7 +2545,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 	if ((ct->status & IPS_NATFLOW_FF_STOP) || (nf->status & NF_FF_BUSY_USE)) {
 		goto out;
 	}
-	if (iph->protocol == IPPROTO_TCP && ct->proto.tcp.state != 3 /* ESTABLISHED */) {
+	if (iph->protocol == IPPROTO_TCP && ct->proto.tcp.state != TCP_CONNTRACK_ESTABLISHED) {
 		goto out;
 	}
 
@@ -2810,13 +2830,11 @@ fastnat_check:
 										ct->proto.tcp.seen[0].flags |= IP_CT_TCP_FLAG_BE_LIBERAL;
 										ct->proto.tcp.seen[1].flags |= IP_CT_TCP_FLAG_BE_LIBERAL;
 									}
-									if (d != NF_FF_DIR_ORIGINAL) {
-										nfn = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
-										nfn_i = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
-										nfn = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
-									}
+									/* Keep nfn on the original tuple and nfn_i on the reply. */
+									if (d != NF_FF_DIR_ORIGINAL)
+										swap(nfn, nfn_i);
 #if NATFLOW_HAVE_HW_OFFLOAD
-									if (hwnat && (re_learn == 2 || iph->protocol == IPPROTO_UDP)) {
+									if (hwnat && (action == NATFLOW_FF_TRY_OFFLOAD || iph->protocol == IPPROTO_UDP)) {
 										/* hwnat enabled */
 										struct net_device *orig_dev = get_vlan_real_dev(nf->rroute[NF_FF_DIR_ORIGINAL].outdev);
 										struct net_device *reply_dev = get_vlan_real_dev(nf->rroute[NF_FF_DIR_REPLY].outdev);
@@ -3634,7 +3652,7 @@ __hook_ipv6_main:
 
 #ifdef CONFIG_NETFILTER_INGRESS
 	if (stage == NATFLOW_PATH_CT6) {
-		ret = unlikely(re_learn == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, AF_INET6, path_magic) :
+		ret = unlikely(action == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, AF_INET6, path_magic) :
 		      nf_conntrack_in_compat(dev_net(skb->dev), AF_INET6, NF_INET_PRE_ROUTING, skb);
 		if (ret != NF_ACCEPT) {
 			goto out6;
@@ -3668,33 +3686,7 @@ __hook_ipv6_main:
 
 	dir = CTINFO2DIR(ctinfo);
 #ifdef CONFIG_NETFILTER_INGRESS
-	if (re_learn == 1) {
-		if (dir == NF_FF_DIR_ORIGINAL) {
-			simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
-			simple_clear_bit(NF_FF_REPLY_OK_BIT, &nf->status);
-			simple_clear_bit(NF_FF_REPLY_BIT, &nf->status);
-			simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
-		} else {
-			simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
-			simple_clear_bit(NF_FF_ORIGINAL_OK_BIT, &nf->status);
-			simple_clear_bit(NF_FF_ORIGINAL_BIT, &nf->status);
-			simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
-		}
-	}
-#if NATFLOW_HAVE_HW_OFFLOAD
-	else if (re_learn == 2 && !(nf->status & NF_FF_ORIGINAL_OFFLOAD) && !(nf->status & NF_FF_REPLY_OFFLOAD)) {
-		simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
-		simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
-	} else if (re_learn == 3) {
-		if (dir == NF_FF_DIR_ORIGINAL) {
-			if ((nf->status & NF_FF_ORIGINAL_OFFLOAD))
-				simple_clear_bit(NF_FF_ORIGINAL_OFFLOAD_BIT, &nf->status);
-		} else {
-			if ((nf->status & NF_FF_REPLY_OFFLOAD))
-				simple_clear_bit(NF_FF_REPLY_OFFLOAD_BIT, &nf->status);
-		}
-	}
-#endif
+	natflow_fastnat_prepare_learn(nf, dir, action);
 #endif
 	natflow_session_learn(skb, ct, nf, dir);
 	if (!nf_ct_is_confirmed(ct)) {
@@ -3704,7 +3696,7 @@ __hook_ipv6_main:
 	if ((ct->status & IPS_NATFLOW_FF_STOP) || (nf->status & NF_FF_BUSY_USE)) {
 		goto out6;
 	}
-	if (IPV6H->nexthdr == IPPROTO_TCP && ct->proto.tcp.state != 3 /* ESTABLISHED */) {
+	if (IPV6H->nexthdr == IPPROTO_TCP && ct->proto.tcp.state != TCP_CONNTRACK_ESTABLISHED) {
 		goto out6;
 	}
 
@@ -3983,13 +3975,12 @@ fastnat_check6:
 										ct->proto.tcp.seen[0].flags |= IP_CT_TCP_FLAG_BE_LIBERAL;
 										ct->proto.tcp.seen[1].flags |= IP_CT_TCP_FLAG_BE_LIBERAL;
 									}
-									if (d != NF_FF_DIR_ORIGINAL) {
-										nfn = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
-										nfn_i = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
-										nfn = (void *)(((unsigned long)nfn) ^ ((unsigned long)nfn_i));
-									}
+									/* Keep nfn on the original tuple and nfn_i on the reply. */
+									if (d != NF_FF_DIR_ORIGINAL)
+										swap(nfn, nfn_i);
 #if NATFLOW_HAVE_HW_OFFLOAD
-									if (hwnat && (re_learn == 2 || IPV6H->nexthdr == IPPROTO_UDP) && !(ct->status & (IPS_DST_NAT | IPS_SRC_NAT))) {
+									if (hwnat && (action == NATFLOW_FF_TRY_OFFLOAD || IPV6H->nexthdr == IPPROTO_UDP) &&
+									        !(ct->status & (IPS_DST_NAT | IPS_SRC_NAT))) {
 										/* hwnat enabled */
 										struct net_device *orig_dev = get_vlan_real_dev(nf->rroute[NF_FF_DIR_ORIGINAL].outdev);
 										struct net_device *reply_dev = get_vlan_real_dev(nf->rroute[NF_FF_DIR_REPLY].outdev);

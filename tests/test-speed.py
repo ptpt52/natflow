@@ -78,10 +78,21 @@ static void natflow_offload_keepalive(unsigned int hash, unsigned long bytes, un
     natflow_speed_merge(&sampled, now, bytes, packets, bins, pkts, hw);
 }
 """
+header = (root / "natflow_fastnat.h").read_text()
+start = header.index("enum natflow_fastnat_action {")
+prod += header[start:header.index("};", start) + 2] + "\n"
 fastnat = (root / "natflow_fastnat.c").read_text()
 prod += fastnat[fastnat.index("static __always_inline void natflow_fastnat_account"):
                 fastnat.index("static __always_inline void natflow_fastnat_output_vlan(")]
 start = path.index("noinline void natflow_fastnat_sample(")
+prod += path[start:path.index("\n}\n", start) + 3]
+# Use the real session flags and bit operations to check both directions.
+header = (root / "natflow.h").read_text()
+prod += header[header.index("#define NF_FF_ORIGINAL_OFFLOAD_BIT"):header.index("#define NF_FF_FAIL_BIT")]
+prod += header[header.index("#define NF_FF_DIR_ORIGINAL"):header.index("#define NF_FF_DIR_MAX")]
+start = header.index("static inline void simple_clear_bit(")
+prod += header[start:header.index("\n}\n", start) + 3]
+start = path.index("static inline void natflow_fastnat_prepare_learn(")
 prod += path[start:path.index("\n}\n", start) + 3]
 
 fixture = r"""
@@ -112,14 +123,68 @@ typedef unsigned long atomic_long_t;
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x, v) ((x) = (v))
 #define noinline
+#define NATFLOW_HAVE_HW_OFFLOAD 1
+static bool hwnat;
+typedef struct { unsigned int status; } natflow_t;
 #define NATFLOW_FF_SAMPLE_TIME 2
 #define NATFLOW_FF_JIFFIES_REFRESH (HZ/4)
 typedef struct {
     unsigned long jiffies, sample_jiffies;
+    bool hw_offloaded;
     u32 speed_bytes[4], speed_packets[4], flow_bytes, flow_packets;
 } natflow_fastnat_node_t;
 """
 cases = r"""
+static enum natflow_fastnat_action sample_action(unsigned int bytes, bool offloaded)
+{
+    natflow_fastnat_node_t *slot = natflow_fast_nat_table;
+    enum natflow_fastnat_action action = NATFLOW_FF_NO_ACTION;
+
+    slot->flow_bytes = bytes;
+    slot->hw_offloaded = offloaded;
+    natflow_fastnat_sample(slot, 20 * HZ, &action);
+    return action;
+}
+
+static void check_actions(void)
+{
+    /* Two seconds at 1 and 4 Mibit/s respectively. */
+    const unsigned int low = 256 * 1024, high = 1024 * 1024;
+    const unsigned int checks = NF_FF_ORIGINAL_CHECK | NF_FF_REPLY_CHECK;
+    const unsigned int routes = NF_FF_ORIGINAL | NF_FF_ORIGINAL_OK | NF_FF_REPLY | NF_FF_REPLY_OK;
+    const unsigned int both = NF_FF_ORIGINAL_OFFLOAD | NF_FF_REPLY_OFFLOAD;
+    const unsigned int initial = checks | routes | NF_FF_TOKEN_CTRL;
+
+    assert(sample_action(high, false) == NATFLOW_FF_NO_ACTION);
+    hwnat = true;
+    assert(sample_action(high, true) == NATFLOW_FF_NO_ACTION);
+    assert(sample_action(high, false) == NATFLOW_FF_TRY_OFFLOAD);
+    assert(sample_action(high - 1, false) == NATFLOW_FF_NO_ACTION);
+    assert(sample_action(low, true) == NATFLOW_FF_NO_ACTION);
+    assert(sample_action(low - 1, true) == NATFLOW_FF_CLEAR_OFFLOAD);
+
+    for (int dir = NF_FF_DIR_ORIGINAL; dir <= NF_FF_DIR_REPLY; dir++) {
+        const unsigned int reverse = dir == NF_FF_DIR_ORIGINAL ?
+            NF_FF_REPLY | NF_FF_REPLY_OK : NF_FF_ORIGINAL | NF_FF_ORIGINAL_OK;
+        const unsigned int current = dir == NF_FF_DIR_ORIGINAL ? NF_FF_ORIGINAL_OFFLOAD : NF_FF_REPLY_OFFLOAD;
+        natflow_t nf = { .status = initial };
+
+        natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_NO_ACTION);
+        natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_TCP_CLOSE);
+        assert(nf.status == initial);
+        natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_RELEARN);
+        assert(nf.status == (initial & ~(checks | reverse)));
+        nf.status = initial;
+        natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_TRY_OFFLOAD);
+        assert(nf.status == (initial & ~checks));
+        nf.status = initial | both;
+        natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_CLEAR_OFFLOAD);
+        assert(nf.status == ((initial | both) & ~current));
+        natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_TRY_OFFLOAD);
+        assert(nf.status == ((initial | both) & ~current));
+    }
+}
+
 static void check_bins(unsigned long base)
 {
     /* A separate reference also checks that 64-bit jiffies are not narrowed. */
@@ -133,7 +198,8 @@ static void check_idle(void)
 {
     struct natflow_speed idle = {};
     natflow_fastnat_node_t *slot = natflow_fast_nat_table;
-    unsigned int bytes, pkts, learn = 0;
+    unsigned int bytes, pkts;
+    enum natflow_fastnat_action action = NATFLOW_FF_NO_ACTION;
 
     natflow_speed_add(&idle, 4 * HZ, 400, 4);
     natflow_speed_add(&idle, 10 * HZ, 700, 7);
@@ -145,10 +211,10 @@ static void check_idle(void)
     /* Late settlement must not replay the rate from eight seconds ago. */
     slot->sample_jiffies = 4 * HZ;
     natflow_fastnat_account(slot, 4 * HZ, 0, 400);
-    natflow_fastnat_sample(slot, 12 * HZ, &learn);
+    natflow_fastnat_sample(slot, 12 * HZ, &action);
     assert(settled_bytes == 400 && settled_packets == 1);
     natflow_fastnat_account(slot, 12 * HZ, slot->jiffies, 700);
-    natflow_fastnat_sample(slot, 16 * HZ, &learn);
+    natflow_fastnat_sample(slot, 16 * HZ, &action);
     natflow_speed_read(&sampled, 16 * HZ, &bytes, &pkts);
     assert(bytes == 350 && pkts == 1);
     assert(settled_bytes == 1100 && settled_packets == 2);
@@ -201,6 +267,7 @@ int main(void)
         pkts += hw.packets[i];
     }
     assert(bytes == 3000000000UL && pkts == 301);
+    check_actions();
     return 0;
 }
 """
@@ -211,4 +278,4 @@ with tempfile.TemporaryDirectory() as tmp:
                         f"-DHZ={hz}", "-x", "c", "-", "-o", exe],
                        input=fixture + prod + cases, text=True, check=True)
         subprocess.run([exe], check=True)
-        print(f"PASS HZ={hz} idle bins, delayed samples, fastnat rollover, 10/25/50 Gbit/s and hardware totals")
+        print(f"PASS HZ={hz} idle bins, delayed samples, fastnat rollover, 10/25/50 Gbit/s hardware totals and offload actions")

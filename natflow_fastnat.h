@@ -4,6 +4,9 @@
 
 #include "natflow_path.h"
 
+/* On error the caller still owns skb. A new segment list replaces and
+ * consumes the original skb. Otherwise the original skb is returned.
+ */
 struct sk_buff *natflow_prepare_gso(struct sk_buff *skb,
                                     const struct net_device *outdev, struct net_device *segment_dev,
                                     bool ethernet_tcp, bool vlan_present, u8 family);
@@ -14,7 +17,16 @@ extern natflow_fastnat_node_t *natflow_fast_nat_table;
 extern struct net_device __rcu *natflow_ppe_dev;
 #endif
 
-#define NATFLOW_FF_TCP_CLOSE 4 /* conntrack action for a closing fastnat flow */
+/* NF_ACCEPT hands the packet back to the path hook. This action tells
+ * conntrack processing what to do with the existing fastnat state.
+ */
+enum natflow_fastnat_action {
+	NATFLOW_FF_NO_ACTION,
+	NATFLOW_FF_RELEARN,
+	NATFLOW_FF_TRY_OFFLOAD,
+	NATFLOW_FF_CLEAR_OFFLOAD,
+	NATFLOW_FF_TCP_CLOSE,
+};
 
 static __always_inline bool natflow_fastnat_match4_ports(const natflow_fastnat_node_t *nfn,
         __be32 saddr, __be32 daddr, __be32 ports, u8 proto_flag)
@@ -49,6 +61,9 @@ static __always_inline bool natflow_fastnat_match6(const natflow_fastnat_node_t 
 	return natflow_fastnat_match6_ports(nfn, saddr, daddr, natflow_port_pair(source, dest), proto_flag);
 }
 
+/* Copy the fields needed for transmit before making the skb writable.
+ * L2 forwarding reuses the incoming MACs unless GSO creates new heads.
+ */
 struct natflow_fastnat_output {
 	struct net_device *outdev;
 	u8 flags;
@@ -98,13 +113,17 @@ static __always_inline bool natflow_fastnat_clamp_gso(struct sk_buff *skb,
 	return true;
 }
 
-void natflow_fastnat_sample(natflow_fastnat_node_t *nfn, unsigned long now, unsigned int *re_learn);
+void natflow_fastnat_sample(natflow_fastnat_node_t *nfn, unsigned long now,
+                            enum natflow_fastnat_action *action);
+
+/* PPE return traffic is already counted and passes a NULL node. */
 unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
                                        const struct natflow_fastnat_output *output, natflow_fastnat_node_t *nfn,
                                        unsigned long now, unsigned long last);
+
 unsigned int natflow_fastnat_ingress4(struct sk_buff *skb, u16 path_magic,
-                                      unsigned int ingress_pad_len, unsigned int *re_learn);
+                                      unsigned int ingress_pad_len, enum natflow_fastnat_action *action);
 unsigned int natflow_fastnat_ingress6(struct sk_buff *skb, u16 path_magic,
-                                      unsigned int ingress_pad_len, unsigned int *re_learn);
-#endif
-#endif
+                                      unsigned int ingress_pad_len, enum natflow_fastnat_action *action);
+#endif /* CONFIG_NETFILTER_INGRESS */
+#endif /* _NATFLOW_FASTNAT_H_ */
