@@ -1100,7 +1100,7 @@ QCA/ZTE 异步卸载在清表前排空，排空失败时命令返回错误并保
 
 ## 常用 ipset 名称
 
-构建时按目标内核选择 ipset 的锁接口。Linux 4.15 使用集合锁，支持分区锁的内核由集合类型决定是否自行加锁。若厂商内核单独回移或移除了 `ip_set_type_variant.region_lock`，可在现有 `EXTRA_CFLAGS` 中追加 `-DNATFLOW_HAVE_IP_SET_REGION_LOCK=1` 或 `=0`，与目标头文件保持一致。
+构建时会先检查目标内核头文件是否包含 `ip_set_type_variant.region_lock`，缺少头文件时按内核版本回退判断。Linux 4.15 使用集合锁，支持分区锁的内核由集合类型决定是否自行加锁。如需覆盖自动探测，可在现有 `EXTRA_CFLAGS` 中追加 `-DNATFLOW_HAVE_IP_SET_REGION_LOCK=1` 或 `=0`。
 
 | 名称 | 用途 |
 | --- | --- |

@@ -16,8 +16,20 @@ CFLAGS_natflow_fastnat.o += -O2
 # The API belongs to the target kernel, not to a board name or a host header.
 ifdef srctree
 # Some OpenWrt 4.14 trees backport the per-family netns_nf hook arrays.
+ifeq ($(findstring -DNATFLOW_NF_HOOKS_HAVE_FAMILY_ARRAYS,$(EXTRA_CFLAGS)),)
 ifneq ($(shell grep -qs 'hooks_ipv4[[:space:]]*\[' "$(srctree)/include/net/netns/netfilter.h" && echo y),)
 CFLAGS_natflow_qos.o += -DNATFLOW_NF_HOOKS_HAVE_FAMILY_ARRAYS=1
+endif
+endif
+# Some vendor or stable kernels backport or drop ip_set_type_variant.region_lock.
+ifeq ($(findstring -DNATFLOW_HAVE_IP_SET_REGION_LOCK,$(EXTRA_CFLAGS)),)
+ifneq ($(shell test -r "$(srctree)/include/linux/netfilter/ipset/ip_set.h" && echo y),)
+ifneq ($(shell grep -qs 'bool[[:space:]][[:space:]]*region_lock[[:space:]]*;' "$(srctree)/include/linux/netfilter/ipset/ip_set.h" && echo y),)
+CFLAGS_natflow_common.o += -DNATFLOW_HAVE_IP_SET_REGION_LOCK=1
+else
+CFLAGS_natflow_common.o += -DNATFLOW_HAVE_IP_SET_REGION_LOCK=0
+endif
+endif
 endif
 endif
 ifneq ($(wildcard $(srctree)/include/linux/qca_ppe_natflow.h),)

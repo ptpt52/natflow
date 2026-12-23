@@ -385,6 +385,7 @@ static inline int natflow_ip_set_update(struct ip_set *set, const struct sk_buff
 	return ret;
 }
 
+/* Callers must run in Netfilter hook / RCU read-side context on Linux 6.5+. */
 static inline int natflow_ip_set_test(struct ip_set *set, const struct sk_buff *skb,
                                       const struct xt_action_param *par, struct ip_set_adt_opt *opt)
 {

@@ -653,7 +653,7 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 
 取得集合引用并检查类型、维度和地址族后，直接调用 `variant->kadt`。Linux 4.2 前使用集合读写锁。4.2 至 6.4 的查询使用 `rcu_read_lock_bh()`，6.5 起沿用调用方的 RCU 读侧保护。查询返回 `-EAGAIN` 时先退出查询读侧临界区，再通过与普通增删相同的 `natflow_ip_set_update()` 补写，保留命中返回值。
 
-从 4.2 起，写操作默认持有 `set->lock` 自旋锁。内核有 `region_lock` 字段且集合类型自行分区加锁时，跳过外层集合锁。`NATFLOW_HAVE_IP_SET_REGION_LOCK` 默认覆盖 5.4.24 及其后续 5.4 稳定版、5.5.8 及其后续 5.5 稳定版和 5.6 以上版本，厂商树可按实际头文件覆盖。
+从 4.2 起，写操作默认持有 `set->lock` 自旋锁。内核有 `region_lock` 字段且集合类型自行分区加锁时，跳过外层集合锁。Kbuild 优先检测目标内核 `include/linux/netfilter/ipset/ip_set.h` 中的 `region_lock` 字段并为 `natflow_common.o` 设置 `NATFLOW_HAVE_IP_SET_REGION_LOCK`，未找到头文件时回退到版本判断（5.4.24+、5.5.8+、5.6+）；显式通过 `EXTRA_CFLAGS` 传入时跳过自动探测。
 
 公共封装：
 
@@ -1310,7 +1310,7 @@ classid 模式下，`qos_id` 非零的流量写入方向标记后直接返回，
   在各在线 CPU 执行 teardown，停止 timer/tasklet 并清队，与 hotplug 同步，
   最后释放配置。
   Kbuild 检测目标内核 `include/net/netns/netfilter.h` 的 `hooks_ipv4` 数组，
-  命中时为 `natflow_qos.o` 设置 `NATFLOW_NF_HOOKS_HAVE_FAMILY_ARRAYS=1`，
+  命中且调用方未在 `EXTRA_CFLAGS` 显式覆盖时为 `natflow_qos.o` 设置 `NATFLOW_NF_HOOKS_HAVE_FAMILY_ARRAYS=1`，
   覆盖 OpenWrt 4.14 的回移。未命中时沿用版本判断，4.14/4.15 读取二维
   hook 表，>=4.16 读取 family 数组。>=6.13 使用
   hrtimer_setup，更旧版本使用 hrtimer_init。<4.14 保留旧 policing。
