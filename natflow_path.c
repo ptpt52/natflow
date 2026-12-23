@@ -2036,8 +2036,29 @@ static inline void natflow_ppe_restore_vlan(struct sk_buff *skb,
 		skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
 }
 
-/* Keep the family constant and avoid a second stack frame on PPE returns. */
-static __always_inline unsigned int natflow_ppe_reinject(struct sk_buff *skb, u16 path_magic, bool ipv6)
+static noinline void natflow_ppe_retire_stale(struct net_device *dev,
+        natflow_fastnat_node_t *nfn, u32 index, bool ipv6)
+{
+	natflow_fastnat_node_t *peer;
+
+	if (!dev->netdev_ops->ndo_flow_offload_check)
+		return;
+	peer = ipv6 ? nfn_invert_get6(nfn) : nfn_invert_get(nfn);
+	if (peer) {
+		/* The delete callback carries the two slot indices in the VLAN fields. */
+		flow_offload_hw_path_t del = {
+			.dev = dev,
+			.flags = FLOW_OFFLOAD_PATH_ETHERNET | FLOW_OFFLOAD_PATH_DEL,
+			.vlan_proto = (unsigned short)index,
+			.vlan_id = (unsigned short)(peer - natflow_fast_nat_table),
+		};
+
+		dev->netdev_ops->ndo_flow_offload_check(&del);
+	}
+}
+
+/* Keep PPE output and stale deletion state off the software ingress frame. */
+static noinline unsigned int natflow_ppe_reinject(struct sk_buff *skb, u16 path_magic, bool ipv6)
 {
 	struct natflow_fastnat_output output;
 	natflow_fastnat_node_t *nfn;
@@ -2081,21 +2102,8 @@ static __always_inline unsigned int natflow_ppe_reinject(struct sk_buff *skb, u1
 	/* The packet has already been translated. Do not feed it through NAT
 	 * again or look up the reverse tuple using the wrong address family.
 	 */
-	if (family_match && skb->dev->netdev_ops->ndo_flow_offload_check) {
-		natflow_fastnat_node_t *peer = ipv6 ? nfn_invert_get6(nfn) : nfn_invert_get(nfn);
-
-		if (peer) {
-			/* The delete callback carries the two slot indices in the VLAN fields. */
-			flow_offload_hw_path_t del = {
-				.dev = skb->dev,
-				.flags = FLOW_OFFLOAD_PATH_ETHERNET | FLOW_OFFLOAD_PATH_DEL,
-				.vlan_proto = (unsigned short)index,
-				.vlan_id = (unsigned short)(peer - natflow_fast_nat_table),
-			};
-
-			skb->dev->netdev_ops->ndo_flow_offload_check(&del);
-		}
-	}
+	if (family_match)
+		natflow_ppe_retire_stale(skb->dev, nfn, index, ipv6);
 	return NF_DROP;
 }
 #endif
