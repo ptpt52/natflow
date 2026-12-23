@@ -58,11 +58,12 @@ noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
 	unsigned int bytes = skb->len;
 	struct sk_buff *list = skb;
 	__be16 protocol = ipv6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
+	bool vlan_present = nfn ? output->vlan_present : skb_vlan_tag_present(skb);
 
 	if (skb_is_gso(skb)) {
 		list = natflow_prepare_gso(skb, outdev, outdev,
 		                           (output->flags & FASTNAT_PROTO_TCP) && l2_len == ETH_HLEN,
-		                           output->vlan_present, ipv6 ? AF_INET6 : AF_INET);
+		                           vlan_present, ipv6 ? AF_INET6 : AF_INET);
 		if (IS_ERR(list))
 			return NF_DROP;
 		/* Segmentation starts at L3. New heads need their own Ethernet header. */
@@ -106,7 +107,8 @@ noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
 		if (pppoe)
 			skb->protocol = htons(ETH_P_PPP_SES);
 		skb->dev = outdev;
-		natflow_fastnat_output_vlan(skb, output);
+		if (nfn)
+			natflow_fastnat_output_vlan(skb, output);
 	}
 	if (nfn)
 		natflow_fastnat_account(nfn, now, last, bytes);

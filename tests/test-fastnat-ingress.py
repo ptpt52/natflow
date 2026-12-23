@@ -96,6 +96,8 @@ ppe_fixture = r"""
 #define HWNAT_QUEUE_MAPPING_HASH_MASK 0x1fff
 #define NATFLOW_FASTNAT_TABLE_SIZE 8
 #define NATFLOW_FF_TIMEOUT_LOW 25
+#define FASTNAT_PROTO_TCP 0x10
+#define FASTNAT_PROTO_UDP 0x20
 #define FASTNAT_L3NUM_IPV6 0x40
 #define FASTNAT_NO_ARP 4
 #define FASTNAT_BRIDGE_FWD 8
@@ -186,7 +188,7 @@ static void check_ppe(bool ipv6, bool ppp)
     natflow_fastnat_node_t *node = &natflow_fast_nat_table[3];
     *node = (natflow_fastnat_node_t){
         .jiffies = jiffies - NATFLOW_FF_TIMEOUT_LOW, .magic = 0x5678,
-        .output = {.outdev = &output_dev, .flags = ipv6 ? FASTNAT_L3NUM_IPV6 : 0,
+        .output = {.outdev = &output_dev, .flags = FASTNAT_PROTO_TCP | (ipv6 ? FASTNAT_L3NUM_IPV6 : 0),
                    .vlan_present = true, .vlan_proto = ipv6 ? FF_ETH_P_8021AD : FF_ETH_P_8021Q,
                    .vlan_tci = 42, .mtu = 1500},
     };
@@ -226,6 +228,33 @@ static void check_ppe(bool ipv6, bool ppp)
     s.gso_size = 2000;
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
     assert(listed == 1 && s.gso_size == (ipv6 ? 1440 : 1460));
+    assert(s.protocol == htons(ipv6 ? ETH_P_IPV6 : ETH_P_IP));
+    assert(s.network_header == ETH_HLEN + (ppp ? PPPOE_SES_HLEN : 0));
+    assert(s.len == 64 - (ppp ? PPPOE_SES_HLEN : 0));
+
+    /* UDP GSO must not be clamped with the TCP header size. */
+    node->output.flags = FASTNAT_PROTO_UDP | (ipv6 ? FASTNAT_L3NUM_IPV6 : 0);
+    s = packet;
+    s.gso = true;
+    s.gso_size = 1472;
+    assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
+    assert(listed == 2 && s.gso_size == 1472);
+
+    /* Truncated or non-IP PPPoE PPE returns drop immediately. */
+    if (ppp) {
+        s = packet;
+        s.len = PPPOE_SES_HLEN - 1;
+        assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_DROP);
+        s = packet;
+        s.ppp = htons(0xc021);
+        assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_DROP);
+        s = packet;
+        s.gso = true;
+        s.len = PPPOE_SES_HLEN + (ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr)) - 1;
+        assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_DROP);
+    }
+
+    node->output.flags = FASTNAT_PROTO_TCP | (ipv6 ? FASTNAT_L3NUM_IPV6 : 0);
     node->output.mtu = 40;
     s = packet;
     s.gso = true;
@@ -234,7 +263,9 @@ static void check_ppe(bool ipv6, bool ppp)
     node->output.mtu = 1500;
     s = packet;
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
-    assert(listed == 2 && deleted == 0);
+    assert(listed == 3 && deleted == 0);
+    assert(s.protocol == htons(ipv6 ? ETH_P_IPV6 : ETH_P_IP));
+    assert(s.network_header == ETH_HLEN + (ppp ? PPPOE_SES_HLEN : 0));
 
     /* Retire a stale pair only when the slot still has our address family. */
     s = packet;
@@ -248,7 +279,7 @@ static void check_ppe(bool ipv6, bool ppp)
     node->magic--;
     node->output.flags ^= FASTNAT_L3NUM_IPV6;
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_DROP && deleted == 2);
-    assert(!fast && !slow && sent == 3 && listed == 2);
+    assert(!fast && !slow && sent == 3 && listed == 3);
 }
 """
 cases = r"""

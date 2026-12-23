@@ -125,7 +125,7 @@ static __always_inline bool natflow_fastnat_clamp_gso(struct sk_buff *skb,
 void natflow_fastnat_sample(natflow_fastnat_node_t *nfn, unsigned long now,
                             enum natflow_fastnat_action *action);
 
-/* PPE return traffic is already counted and passes a NULL node. */
+/* PPE return traffic passes a NULL node; accounting and VLAN setup are already done. */
 unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
                                        const struct natflow_fastnat_output *output, natflow_fastnat_node_t *nfn,
                                        unsigned long now, unsigned long last);

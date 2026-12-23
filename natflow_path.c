@@ -2056,11 +2056,21 @@ static __always_inline unsigned int natflow_ppe_reinject(struct sk_buff *skb, u1
 	family_match = !!(output.flags & FASTNAT_L3NUM_IPV6) == ipv6;
 
 	if (path_match && output.outdev && age <= NATFLOW_FF_TIMEOUT_LOW && family_match) {
-		if (!natflow_fastnat_clamp_gso(skb, &output))
+		if ((output.flags & FASTNAT_PROTO_TCP) && !natflow_fastnat_clamp_gso(skb, &output))
 			return NF_DROP;
 		natflow_ppe_restore_vlan(skb, &output);
-		if (skb_is_gso(skb) || (output.flags & FASTNAT_NO_ARP))
+		if (skb_is_gso(skb) || (output.flags & FASTNAT_NO_ARP)) {
+			if (skb->protocol == htons(ETH_P_PPP_SES)) {
+				unsigned int ip_hdr_len = ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
+
+				if (unlikely(!pskb_may_pull(skb, PPPOE_SES_HLEN + ip_hdr_len)))
+					return NF_DROP;
+				skb_pull_rcsum(skb, PPPOE_SES_HLEN);
+				skb->network_header += PPPOE_SES_HLEN;
+				skb->protocol = ipv6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
+			}
 			return natflow_fastnat_xmit_list(skb, &output, NULL, 0, 0);
+		}
 		skb->dev = output.outdev;
 		skb_push(skb, skb_network_header(skb) - skb_mac_header(skb));
 		skb_reset_mac_header(skb);
@@ -2139,13 +2149,20 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 
 #if NATFLOW_HAVE_HW_OFFLOAD
 		if (natflow_ppe_returned(skb)) {
-			if (skb->protocol == htons(ETH_P_PPP_SES) && pskb_may_pull(skb, PPPOE_SES_HLEN) &&
-			        pppoe_proto(skb) == htons(PPP_IPV6)) {
-				ingress_pad_len = PPPOE_SES_HLEN;
-				goto ingress6;
+			if (skb->protocol == htons(ETH_P_PPP_SES)) {
+				__be16 ppp_proto;
+
+				if (!pskb_may_pull(skb, PPPOE_SES_HLEN))
+					return NF_DROP;
+				ppp_proto = pppoe_proto(skb);
+				if (ppp_proto == htons(PPP_IPV6))
+					return natflow_ppe_reinject(skb, path_magic, true);
+				if (ppp_proto != htons(PPP_IP))
+					return NF_DROP;
+				return natflow_ppe_reinject(skb, path_magic, false);
 			}
 			if (skb->protocol == htons(ETH_P_IPV6))
-				goto ingress6;
+				return natflow_ppe_reinject(skb, path_magic, true);
 			return natflow_ppe_reinject(skb, path_magic, false);
 		}
 #endif
@@ -2247,11 +2264,6 @@ ingress6:
 	{
 		struct ipv6hdr *ip6h;
 		u32 packet_len;
-
-#if NATFLOW_HAVE_HW_OFFLOAD
-		if (natflow_ppe_returned(skb))
-			return natflow_ppe_reinject(skb, path_magic, true);
-#endif
 
 		/* The ingress dispatcher has already identified the PPPoE header. */
 		if (ingress_pad_len > 0) {
