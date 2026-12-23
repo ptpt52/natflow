@@ -85,6 +85,7 @@ noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
 		if (rewrite_l2) {
 			struct ethhdr *eth = eth_hdr(skb);
 
+			skb->mac_len = ETH_HLEN;
 			natflow_fastnat_write_eth(eth, output, protocol);
 			if (pppoe) {
 				struct pppoe_hdr *ph = (void *)eth + ETH_HLEN;
@@ -141,6 +142,7 @@ static __always_inline unsigned int natflow_fastnat_xmit(struct sk_buff *skb,
 
 	eth = (struct ethhdr *)__skb_push(skb, ETH_HLEN);
 	skb_reset_mac_header(skb);
+	skb->mac_len = ETH_HLEN;
 	natflow_fastnat_write_eth(eth, output, output->flags & FASTNAT_L3NUM_IPV6 ?
 	                          htons(ETH_P_IPV6) : htons(ETH_P_IP));
 	skb->dev = output->outdev;

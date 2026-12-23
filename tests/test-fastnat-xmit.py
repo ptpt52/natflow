@@ -35,7 +35,7 @@ fixture = r"""
 #define NF_STOLEN 2
 struct sk_buff {
     unsigned char buf[96], *data, *mac;
-    unsigned int len;
+    unsigned int len, mac_len;
     bool gso, vlan, cloned;
     void *dev, *next;
 };
@@ -106,7 +106,7 @@ int main(void)
                 continue;
             }
             assert(verdict == NF_STOLEN && sent == 1 && bytes == 60);
-            assert(skb.dev == &out && skb.data == skb.buf && skb.mac == skb.buf);
+            assert(skb.dev == &out && skb.data == skb.buf && skb.mac == skb.buf && skb.mac_len == ETH_HLEN);
             const struct ethhdr *eth = (const struct ethhdr *)skb.mac;
             assert(!memcmp(eth->h_dest, out.h_dest, ETH_ALEN));
             assert(!memcmp(eth->h_source, out.h_source, ETH_ALEN));
@@ -232,7 +232,7 @@ int main(void)
     out.vlan_present = true;
     skb = (struct sk_buff){.data = skb.buf + 32, .len = 60, .gso = true, .tagged = false};
     assert(natflow_fastnat_xmit_list(&skb, &out, &list_bytes, 20, 11) == NF_STOLEN);
-    assert(list_sent == 3 && list_bytes == 60 && last_gso_vlan && skb.tagged && skb.vlan_tci == 42);
+    assert(list_sent == 3 && list_bytes == 60 && last_gso_vlan && skb.tagged && skb.vlan_tci == 42 && skb.mac_len == ETH_HLEN);
 
     out.vlan_present = false;
     skb = (struct sk_buff){.data = skb.buf + 32, .len = 60, .tagged = true, .vlan_tci = 7};
