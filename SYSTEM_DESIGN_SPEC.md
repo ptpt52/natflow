@@ -67,6 +67,7 @@ Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfil
 主 Makefile：
 
 - Kbuild 先链接 `natflow.o`，生成可加载模块 `natflow.ko`。
+- 对 `NATFLOW_HAVE_IP_SET_REGION_LOCK` 和 `NATFLOW_NF_HOOKS_HAVE_FAMILY_ARRAYS`，Kbuild 在探测前按完整宏名匹配 `EXTRA_CFLAGS` 中的 `-DNAME`、`-D NAME` 及其带值形式。空白归一化只用于匹配，传给编译器的参数保持原样。覆盖一项不影响另一项的探测。
 - `natflow-y` 包含 `natflow_main.o natflow_common.o natflow_l7.o natflow_dpi.o natflow_path.o natflow_fastnat.o natflow_user.o natflow_qos.o natflow_zone.o natflow_urllogger.o natflow_conntrack.o`。
 - `ccflags-y` 接收调用方的 `EXTRA_CFLAGS`，再追加 `-Wall -Werror -Wno-stringop-overread`。定义 `NO_DEBUG` 时通过 `ccflags-y` 追加 `-Wno-unused -Os -DNO_DEBUG`，关闭 `NATFLOW_DEBUG/INFO/WARN/ERROR/FIXME` 宏输出。构建矩阵通过预包含 `tests/no-ingress.h` 检查缺少 ingress 时的调试构建，vline 报文处理辅助函数和调用方共用 ingress 编译条件。`CFLAGS_natflow_fastnat.o` 单独追加 `-O2`，只为查表、改写和发送代码指定速度优化。矩阵检查 `full-no-debug` 下 `natflow_main.o` 和 `natflow_path.o` 的最终优化选项为 `-Os`，`natflow_fastnat.o` 为 `-O2`，三个对象都保留 `-DNO_DEBUG`。
 - 运行时全局日志级别可通过 `debug=<u>` 掩码控制（包含 `debug_ratelimited` 等位）。

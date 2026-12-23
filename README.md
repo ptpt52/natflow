@@ -92,6 +92,11 @@ make KERNELRELEASE=6.6.1 EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_UR
 
 从其他目录可用 `make -C /path/to/natflow` 构建，`make -j` 的并行设置会传给 Kbuild。
 
+默认由 Kbuild 探测 ipset 分区锁和 Netfilter hook 数组。需要手动适配厂商内核时，
+可在 `EXTRA_CFLAGS` 中分别指定 `NATFLOW_HAVE_IP_SET_REGION_LOCK` 和
+`NATFLOW_NF_HOOKS_HAVE_FAMILY_ARRAYS`，取值为 `0` 或 `1`。
+`-D宏名=值` 和 `-D 宏名=值` 均可，只有指定的宏会跳过探测。
+
 DKMS 生成的 Makefile 默认启用 PATH 和 URLLOGGER。`src_install` 会复制源码并生成配置。下列安装与卸载命令按需分别运行，需要管理员权限。
 
 ```sh
