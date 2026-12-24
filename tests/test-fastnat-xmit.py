@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check single-frame fastnat output and unmodified handoff to the list path."""
+"""Check fastnat single-frame and list output, including segmented PPPoE."""
 import os
 from pathlib import Path
 import shlex
@@ -7,10 +7,14 @@ import subprocess
 import tempfile
 
 
-source = (Path(__file__).resolve().parents[1] / "natflow_fastnat.c").read_text()
-header = (Path(__file__).resolve().parents[1] / "natflow_fastnat.h").read_text()
-put_vlan = header[header.index("static __always_inline void natflow_fastnat_put_vlan("):
-                  header.index("static __always_inline bool natflow_fastnat_clamp_gso(")]
+root = Path(__file__).resolve().parents[1]
+source = (root / "natflow_fastnat.c").read_text()
+header = (root / "natflow_fastnat.h").read_text()
+path = (root / "natflow_path.c").read_text()
+restore_vlan = path[path.index("static inline void natflow_ppe_restore_vlan("):
+                    path.index("static noinline void natflow_ppe_retire_stale(")]
+encap = header[header.index("static __always_inline void natflow_pppoe_prepare_xmit("):
+               header.index("static __always_inline bool natflow_fastnat_clamp_gso(")]
 output_vlan = source[source.index("static __always_inline void natflow_fastnat_output_vlan("):
                      source.index("static __always_inline void natflow_fastnat_write_eth(")]
 write_eth = source[source.index("static __always_inline void natflow_fastnat_write_eth("):
@@ -131,6 +135,7 @@ typedef uint16_t __be16;
 typedef uint8_t __u8;
 #define noinline __attribute__((noinline))
 #define ARPHRD_ETHER 1
+#define HWNAT_QUEUE_MAPPING_MAGIC 0x8000
 #define PPPOE_SES_HLEN 8
 #define PPP_IP 0x21
 #define PPP_IPV6 0x57
@@ -147,15 +152,16 @@ typedef uint8_t __u8;
 struct net_device { unsigned short type; };
 struct pppoe_hdr { uint8_t vt, code; __be16 sid, length; };
 struct sk_buff {
-    unsigned char buf[128], *data, *mac;
+    unsigned char buf[160], *data, *mac, *network;
     unsigned int len, mac_len;
-    __be16 protocol, vlan_proto;
-    u16 vlan_tci;
-    bool gso, tagged;
+    __be16 protocol;
+    union {
+        uint32_t vlan_all;
+        struct { __be16 vlan_proto; u16 vlan_tci; };
+    };
+    bool gso;
     struct net_device *dev;
     struct sk_buff *next;
-    struct iphdr v4;
-    struct ipv6hdr v6;
 };
 struct natflow_fastnat_output {
     struct net_device *outdev;
@@ -167,12 +173,13 @@ struct natflow_fastnat_output {
 };
 typedef unsigned int natflow_fastnat_node_t;
 #define skb_is_gso(s) ((s)->gso)
-#define skb_vlan_tag_present(s) ((s)->tagged)
+#define skb_vlan_tag_present(s) (!!(s)->vlan_all)
 #define skb_headroom(s) ((unsigned int)((s)->data - (s)->buf))
 #define skb_reset_mac_header(s) ((s)->mac = (s)->data)
+#define skb_set_network_header(s,n) ((s)->network = (s)->data + (n))
 #define eth_hdr(s) ((struct ethhdr *)(s)->mac)
-#define ip_hdr(s) (&(s)->v4)
-#define ipv6_hdr(s) (&(s)->v6)
+#define ip_hdr(s) ((struct iphdr *)(s)->network)
+#define ipv6_hdr(s) ((struct ipv6hdr *)(s)->network)
 static void *skb_push(struct sk_buff *s, unsigned int len)
 {
     assert(skb_headroom(s) >= len);
@@ -183,21 +190,37 @@ static int skb_cow_head(struct sk_buff *s, unsigned int headroom) { return 0; }
 static void kfree_skb_list(struct sk_buff *s) {}
 static void __vlan_hwaccel_put_tag(struct sk_buff *s, __be16 proto, u16 tci)
 {
-    s->tagged = true;
     s->vlan_proto = proto;
     s->vlan_tci = tci;
 }
 static void __vlan_hwaccel_clear_tag(struct sk_buff *s)
 {
-    s->tagged = false;
-    s->vlan_tci = 0;
+    s->vlan_all = 0;
 }
 static bool last_gso_vlan;
+static struct sk_buff segments[2];
 static struct sk_buff *natflow_prepare_gso(struct sk_buff *skb, const struct net_device *outdev,
         struct net_device *segment_dev, bool ethernet_tcp, bool vlan_present, u8 family)
 {
     last_gso_vlan = vlan_present;
-    return skb;
+    if (ethernet_tcp)
+        return skb;
+
+    /* Software segmentation produces independent heads starting at L3. */
+    for (int i = 0; i < 2; i++) {
+        struct sk_buff *s = &segments[i];
+        *s = *skb;
+        s->gso = false;
+        s->data = s->mac = s->network = s->buf + 32;
+        s->mac_len = 0;
+        s->next = i ? NULL : &segments[1];
+        s->len = i ? 68 : 84;
+        if (family == AF_INET6)
+            ipv6_hdr(s)->payload_len = htons(s->len - sizeof(struct ipv6hdr));
+        else
+            ip_hdr(s)->tot_len = htons(s->len);
+    }
+    return segments;
 }
 static unsigned int list_sent, list_bytes;
 static void natflow_fastnat_account(unsigned int *n, unsigned long now, unsigned long last,
@@ -205,9 +228,38 @@ static void natflow_fastnat_account(unsigned int *n, unsigned long now, unsigned
 {
     *n += len;
 }
-static void dev_queue_xmit(struct sk_buff *s) { list_sent++; }
+static void dev_queue_xmit(struct sk_buff *s) { assert(!s->next); list_sent++; }
 """
 list_cases = r"""
+static void check_pppoe(struct net_device *dev, bool ipv6, bool ppe)
+{
+    struct natflow_fastnat_output out = {.outdev = dev, .pppoe_sid = htons(313),
+        .vlan_present = ppe, .vlan_proto = FF_ETH_P_8021Q, .vlan_tci = 42,
+        .flags = FASTNAT_PROTO_TCP | FASTNAT_PPPOE_FLAG | FASTNAT_L2_FWD |
+                 (ipv6 ? FASTNAT_L3NUM_IPV6 : 0)};
+    struct sk_buff skb = {.data = skb.buf + 32, .network = skb.buf + 32, .gso = true,
+        .len = ipv6 ? 92 : 112, .protocol = htons(ipv6 ? ETH_P_IPV6 : ETH_P_IP)};
+    if (ppe) {
+        skb.mac = skb.data - PPPOE_SES_HLEN - ETH_HLEN;
+        eth_hdr(&skb)->h_proto = htons(ETH_P_PPP_SES);
+        skb.vlan_tci = HWNAT_QUEUE_MAPPING_MAGIC;
+        natflow_ppe_restore_vlan(&skb, &out);
+    }
+    list_sent = list_bytes = 0;
+    assert(natflow_fastnat_xmit_list(&skb, &out, ppe ? NULL : &list_bytes, 20, 11) == NF_STOLEN);
+    assert(list_sent == 2 && list_bytes == (ppe ? 0 : skb.len) && last_gso_vlan == ppe);
+    for (int i = 0; i < 2; i++) {
+        struct sk_buff *s = &segments[i];
+        const struct pppoe_hdr *ph = (const void *)s->network;
+        assert(s->mac == s->data && s->mac_len == ETH_HLEN && s->network == s->mac + ETH_HLEN);
+        assert(s->protocol == htons(ETH_P_PPP_SES) && eth_hdr(s)->h_proto == s->protocol);
+        assert(ph->vt == 0x11 && !ph->code && ph->sid == out.pppoe_sid);
+        assert(ntohs(ph->length) == s->len - ETH_HLEN - sizeof(*ph));
+        assert(*(const __be16 *)(ph + 1) == htons(ipv6 ? PPP_IPV6 : PPP_IP));
+        assert(skb_vlan_tag_present(s) == ppe && (!ppe || s->vlan_tci == 42));
+    }
+}
+
 int main(void)
 {
     struct net_device dev = {.type = ARPHRD_ETHER};
@@ -215,29 +267,34 @@ int main(void)
         .vlan_present = true, .vlan_proto = FF_ETH_P_8021Q, .vlan_tci = 42};
 
     /* PPE return (nfn == NULL) preserves already cleared VLAN tags. */
-    struct sk_buff skb = {.data = skb.buf + 32, .len = 60, .gso = true, .tagged = false};
+    struct sk_buff skb = {.data = skb.buf + 32, .len = 60, .gso = true};
     list_sent = list_bytes = 0;
     last_gso_vlan = true;
     assert(natflow_fastnat_xmit_list(&skb, &out, NULL, 0, 0) == NF_STOLEN);
-    assert(list_sent == 1 && !list_bytes && !last_gso_vlan && !skb.tagged);
+    assert(list_sent == 1 && !list_bytes && !last_gso_vlan && !skb_vlan_tag_present(&skb));
 
     /* PPE return (nfn == NULL) preserves existing DSA/hwaccel VLAN tags when output has none. */
     out.vlan_present = false;
     skb = (struct sk_buff){.data = skb.buf + 32, .len = 60, .gso = true,
-                           .tagged = true, .vlan_proto = htons(ETH_P_8021Q), .vlan_tci = 7};
+                           .vlan_proto = htons(ETH_P_8021Q), .vlan_tci = 7};
     assert(natflow_fastnat_xmit_list(&skb, &out, NULL, 0, 0) == NF_STOLEN);
-    assert(list_sent == 2 && last_gso_vlan && skb.tagged && skb.vlan_tci == 7);
+    assert(list_sent == 2 && last_gso_vlan && skb_vlan_tag_present(&skb) && skb.vlan_tci == 7);
 
     /* Software fastnat (nfn != NULL) still sets and clears VLAN tags from output. */
     out.vlan_present = true;
-    skb = (struct sk_buff){.data = skb.buf + 32, .len = 60, .gso = true, .tagged = false};
+    skb = (struct sk_buff){.data = skb.buf + 32, .len = 60, .gso = true};
     assert(natflow_fastnat_xmit_list(&skb, &out, &list_bytes, 20, 11) == NF_STOLEN);
-    assert(list_sent == 3 && list_bytes == 60 && last_gso_vlan && skb.tagged && skb.vlan_tci == 42 && skb.mac_len == ETH_HLEN);
+    assert(list_sent == 3 && list_bytes == 60 && last_gso_vlan && skb.mac_len == ETH_HLEN);
+    assert(skb_vlan_tag_present(&skb) && skb.vlan_tci == 42);
 
     out.vlan_present = false;
-    skb = (struct sk_buff){.data = skb.buf + 32, .len = 60, .tagged = true, .vlan_tci = 7};
+    skb = (struct sk_buff){.data = skb.buf + 32, .len = 60, .vlan_proto = htons(ETH_P_8021Q), .vlan_tci = 7};
     assert(natflow_fastnat_xmit_list(&skb, &out, &list_bytes, 20, 11) == NF_STOLEN);
-    assert(list_sent == 4 && list_bytes == 120 && !skb.tagged);
+    assert(list_sent == 4 && list_bytes == 120 && !skb_vlan_tag_present(&skb));
+    for (int v6 = 0; v6 < 2; v6++) {
+        check_pppoe(&dev, v6, false);
+        check_pppoe(&dev, v6, true);
+    }
     return 0;
 }
 """
@@ -250,7 +307,7 @@ with tempfile.TemporaryDirectory() as tmp:
     list_exe = Path(tmp) / "xmit-list"
     subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Werror",
                     "-O2", "-x", "c", "-", "-o", list_exe],
-                   input=list_fixture + put_vlan + output_vlan + write_eth + xmit_list + list_cases,
+                   input=list_fixture + encap + restore_vlan + output_vlan + write_eth + xmit_list + list_cases,
                    text=True, check=True)
     subprocess.run([list_exe], check=True)
-    print("PASS IPv4/IPv6 single-frame fastnat transmit, accounting and list fallback")
+    print("PASS IPv4/IPv6 fastnat transmit, VLAN, PPPoE segment headers and accounting")

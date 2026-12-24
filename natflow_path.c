@@ -2019,6 +2019,8 @@ static __always_inline bool natflow_ppe_returned(const struct sk_buff *skb)
 static inline void natflow_ppe_restore_vlan(struct sk_buff *skb,
         const struct natflow_fastnat_output *output)
 {
+	/* The index is consumed. On vlan_all kernels the mark alone looks like a tag. */
+	skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
 #if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
 	if (hwnat_wed_disabled) {
 		__vlan_hwaccel_clear_tag(skb);
@@ -2032,8 +2034,6 @@ static inline void natflow_ppe_restore_vlan(struct sk_buff *skb,
 	/* DSA may have removed the tag. Restore it only if the skb has none. */
 	if (!skb_vlan_tag_present(skb) && output->vlan_present)
 		natflow_fastnat_put_vlan(skb, output);
-	if (skb_vlan_tag_present(skb))
-		skb->vlan_tci &= ~HWNAT_QUEUE_MAPPING_MAGIC;
 }
 
 static noinline void natflow_ppe_retire_stale(struct net_device *dev,
@@ -2058,12 +2058,29 @@ static noinline void natflow_ppe_retire_stale(struct net_device *dev,
 }
 
 /* Keep PPE output and stale deletion state off the software ingress frame. */
-static noinline unsigned int natflow_ppe_reinject(struct sk_buff *skb, u16 path_magic, bool ipv6)
+static noinline unsigned int natflow_ppe_reinject(struct sk_buff *skb, u16 path_magic)
 {
 	struct natflow_fastnat_output output;
 	natflow_fastnat_node_t *nfn;
 	u32 index, age;
 	bool path_match, family_match;
+	bool ipv6 = skb->protocol == htons(ETH_P_IPV6);
+
+	/* Check both direct and list returns before looking up a hardware slot. */
+	if (skb->protocol == htons(ETH_P_PPP_SES)) {
+		__be16 proto;
+		unsigned int ip_hdr_len;
+
+		if (unlikely(!pskb_may_pull(skb, PPPOE_SES_HLEN)))
+			return NF_DROP;
+		proto = pppoe_proto(skb);
+		if (proto != htons(PPP_IP) && proto != htons(PPP_IPV6))
+			return NF_DROP;
+		ipv6 = proto == htons(PPP_IPV6);
+		ip_hdr_len = ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
+		if (unlikely(!pskb_may_pull(skb, PPPOE_SES_HLEN + ip_hdr_len)))
+			return NF_DROP;
+	}
 
 	index = (skb->hash & HWNAT_QUEUE_MAPPING_HASH_MASK) % NATFLOW_FASTNAT_TABLE_SIZE;
 #if defined(CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH) && !defined(CONFIG_HWNAT_EXTDEV_DISABLED)
@@ -2082,10 +2099,6 @@ static noinline unsigned int natflow_ppe_reinject(struct sk_buff *skb, u16 path_
 		natflow_ppe_restore_vlan(skb, &output);
 		if (skb_is_gso(skb) || (output.flags & FASTNAT_NO_ARP)) {
 			if (skb->protocol == htons(ETH_P_PPP_SES)) {
-				unsigned int ip_hdr_len = ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
-
-				if (unlikely(!pskb_may_pull(skb, PPPOE_SES_HLEN + ip_hdr_len)))
-					return NF_DROP;
 				skb_pull_rcsum(skb, PPPOE_SES_HLEN);
 				skb->network_header += PPPOE_SES_HLEN;
 				skb->protocol = ipv6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
@@ -2156,23 +2169,8 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 		u32 packet_len;
 
 #if NATFLOW_HAVE_HW_OFFLOAD
-		if (natflow_ppe_returned(skb)) {
-			if (skb->protocol == htons(ETH_P_PPP_SES)) {
-				__be16 ppp_proto;
-
-				if (!pskb_may_pull(skb, PPPOE_SES_HLEN))
-					return NF_DROP;
-				ppp_proto = pppoe_proto(skb);
-				if (ppp_proto == htons(PPP_IPV6))
-					return natflow_ppe_reinject(skb, path_magic, true);
-				if (ppp_proto != htons(PPP_IP))
-					return NF_DROP;
-				return natflow_ppe_reinject(skb, path_magic, false);
-			}
-			if (skb->protocol == htons(ETH_P_IPV6))
-				return natflow_ppe_reinject(skb, path_magic, true);
-			return natflow_ppe_reinject(skb, path_magic, false);
-		}
+		if (natflow_ppe_returned(skb))
+			return natflow_ppe_reinject(skb, path_magic);
 #endif
 
 		if (skb->protocol == __constant_htons(ETH_P_PPP_SES)) {
@@ -3312,7 +3310,7 @@ fastnat_check:
 		if (nf->rroute[dir].l2_head_len == ETH_HLEN + PPPOE_SES_HLEN) {
 			struct pppoe_hdr *ph = (struct pppoe_hdr *)((void *)eth_hdr(skb) + ETH_HLEN);
 			ph->length = htons(ntohs(ip_hdr(skb)->tot_len) + 2);
-			skb->protocol = __constant_htons(ETH_P_PPP_SES);
+			natflow_pppoe_prepare_xmit(skb);
 		}
 		if (nf->rroute[dir].vlan_present) {
 			if (nf->rroute[dir].vlan_proto == FF_ETH_P_8021Q)
@@ -4457,7 +4455,7 @@ fastnat_check6:
 		if (nf->rroute[dir].l2_head_len == ETH_HLEN + PPPOE_SES_HLEN) {
 			struct pppoe_hdr *ph = (struct pppoe_hdr *)((void *)eth_hdr(skb) + ETH_HLEN);
 			ph->length = htons(ntohs(ipv6_hdr(skb)->payload_len) + sizeof(struct ipv6hdr) + 2);
-			skb->protocol = __constant_htons(ETH_P_PPP_SES);
+			natflow_pppoe_prepare_xmit(skb);
 		}
 		if (nf->rroute[dir].vlan_present) {
 			if (nf->rroute[dir].vlan_proto == FF_ETH_P_8021Q)

@@ -912,6 +912,8 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 
 1. 如果 `disabled=1`，直接 accept。
 2. 启用硬件转发且入口设备支持 offload 时，`natflow_ppe_returned()` 同时检查 `skb->hash` 和 `skb->vlan_tci` 的回注标记。IPv4 和 IPv6 共用 `natflow_ppe_reinject()`。回注包已做过地址转换，表项失效时直接丢弃，避免再次进入 NAT。只有地址族匹配、找到反向槽且驱动提供回调时，才请求删除失效的硬件流对。
+   - PPPoE 回注在查槽前检查会话头和 PPP 协议字段，只接受 IPv4 或 IPv6，并保证对应最小 IP 头可读。直接发送保留封装，GSO 和 NO_ARP 进入通用出口前剥离 PPPoE。
+   - 取出回注索引后，`natflow_ppe_restore_vlan()` 先清除 `vlan_tci` 中的 magic，再判断标签是否存在，避免使用 `vlan_all` 的内核把标记本身识别为 VLAN。保留真实标签（包括 VID 0），缺失时按出口补齐。帧内已有 802.1Q 或关闭 WED 的 VLAN 哈希分支不再补标签。回注进入通用出口时以 skb 实际标签判断 GSO 能力，各分段沿用恢复结果。
 3. PPPoE session 包只解析一次 PPP 协议。IPv4/IPv6 路径按已识别的头长度临时剥离封装，回退时恢复封装和 checksum 状态。
 4. IPv4/IPv6 基本校验：
    - 必须是 TCP 或 UDP。
@@ -926,6 +928,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 8. 软件命中的单个非 GSO skb 若不带 VLAN 标签、出口不添加标签、需要重写普通 Ethernet 头，且头部可写、空间足够，则直接填充 Ethernet 头，按添加头部前的长度记账后发送。其他情况保留通用出口处理。
 9. GSO 包先检查是否为 TCP 且出口头长度为 `ETH_HLEN`，再检查出口及 VLAN 能力。IPv4 使用 `NETIF_F_TSO`，IPv6 使用 `NETIF_F_TSO6`，校验和能力也按地址族检查。需要软件分段时，在重建封装前执行。
 10. 软件分段从 L3 开始，新分段逐一填写以太网头及所需 VLAN/PPPoE 封装。所有分段都准备成功后按原始 skb 记一次，再逐段调用 `dev_queue_xmit()`。出口准备失败时按 skb 所有权清理。硬件接管出口同样在发送前记账，硬件回注沿用已记录的统计。
+    - PPPoE 出口先读取内层 IP 长度并完成封装，再调用 `natflow_pppoe_prepare_xmit()`。此时 `skb->data` 位于以太网头，`mac_len` 为 `ETH_HLEN`，`protocol` 为网络序 `ETH_P_PPP_SES`，`network_header` 指向 PPPoE 会话头。软件快表、硬件接管和依赖 conntrack 的双栈出口共用该约定。
 
 启用 ingress 时，`natflow_path_pre_ct_in_hook()` 只在回退时调用独立的 `natflow_path_slow()`，以免快表命中期间保留 conntrack 和 vline 的局部变量。入口保留本次读取的 path magic、已剥离的 PPPoE 长度和 `natflow_fastnat_action`。该枚举区分无额外动作、重学反向路由、尝试硬件卸载、清除当前方向的卸载标记和处理 TCP 关闭。慢路径按 `natflow_path_stage` 继续处理。
 

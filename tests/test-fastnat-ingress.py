@@ -54,7 +54,11 @@ struct sk_buff {
     struct net_device *dev;
     struct ethhdr eth;
     u32 hash;
-    u16 vlan_tci, vlan_proto, gso_size, pushed;
+    union {
+        u32 vlan_all;
+        struct { u16 vlan_proto, vlan_tci; };
+    };
+    u16 gso_size, pushed;
     bool tagged;
 #endif
 };
@@ -107,8 +111,12 @@ ppe_fixture = r"""
 #define FLOW_OFFLOAD_PATH_DEL 2
 #define READ_ONCE(x) (x)
 #define ulongmindiff(a,b) ((a) - (b))
+#ifdef TEST_VLAN_ALL
+#define skb_vlan_tag_present(s) (!!(s)->vlan_all)
+#else
 #define skb_vlan_tag_present(s) ((s)->tagged)
-#define __vlan_hwaccel_clear_tag(s) ((s)->tagged = false)
+#endif
+#define __vlan_hwaccel_clear_tag(s) do { (s)->tagged = false; (s)->vlan_all = 0; } while (0)
 #define eth_hdr(s) (&(s)->eth)
 #define skb_network_header(s) ((s)->network_header)
 #define skb_mac_header(s) 0
@@ -181,7 +189,7 @@ static void check_ppe(bool ipv6, bool ppp)
 {
     struct nf_hook_state state = {.pf = NFPROTO_NETDEV};
     struct sk_buff packet = {
-        .dev = &input_dev, .hash = HWNAT_QUEUE_MAPPING_MAGIC | 3, .vlan_tci = HWNAT_QUEUE_MAPPING_MAGIC | 7,
+        .dev = &input_dev, .hash = HWNAT_QUEUE_MAPPING_MAGIC | 3, .vlan_tci = HWNAT_QUEUE_MAPPING_MAGIC,
         .protocol = htons(ppp ? ETH_P_PPP_SES : (ipv6 ? ETH_P_IPV6 : ETH_P_IP)),
         .ppp = htons(ipv6 ? PPP_IPV6 : PPP_IP), .len = 64, .network_header = ETH_HLEN,
     };
@@ -199,13 +207,23 @@ static void check_ppe(bool ipv6, bool ppp)
 
     /* Accept the last valid tick. Restore only a missing VLAN tag. */
     struct sk_buff s = packet;
+    if (ppp)
+        s.len = PPPOE_SES_HLEN + (ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr));
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
-    assert(sent == 1 && s.tagged && s.vlan_tci == 42);
+    assert(sent == 1 && skb_vlan_tag_present(&s) && s.vlan_tci == 42);
+    assert(s.protocol == packet.protocol && s.network_header == ETH_HLEN);
     assert(s.vlan_proto == htons(ipv6 ? ETH_P_8021AD : ETH_P_8021Q));
     s = packet;
-    s.tagged = true;
+    __vlan_hwaccel_put_tag(&s, htons(ETH_P_8021Q), HWNAT_QUEUE_MAPPING_MAGIC | 7);
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
-    assert(sent == 2 && s.tagged && s.vlan_tci == 7);
+    assert(sent == 2 && skb_vlan_tag_present(&s) && s.vlan_tci == 7);
+    assert(s.vlan_proto == htons(ETH_P_8021Q));
+
+    /* A real priority tag with VID 0 is still present after removing the mark. */
+    s = packet;
+    __vlan_hwaccel_put_tag(&s, htons(ETH_P_8021AD), HWNAT_QUEUE_MAPPING_MAGIC);
+    natflow_ppe_restore_vlan(&s, &node->output);
+    assert(skb_vlan_tag_present(&s) && !s.vlan_tci && s.vlan_proto == htons(ETH_P_8021AD));
 
     s = packet;
 #ifdef CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH
@@ -217,7 +235,7 @@ static void check_ppe(bool ipv6, bool ppp)
     s.eth.h_proto = htons(ETH_P_8021Q);
 #endif
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
-    assert(sent == 3 && !s.tagged);
+    assert(sent == 3 && !skb_vlan_tag_present(&s) && !s.vlan_tci);
 #ifdef CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH
     hwnat_wed_disabled = false;
 #endif
@@ -228,6 +246,7 @@ static void check_ppe(bool ipv6, bool ppp)
     s.gso_size = 2000;
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
     assert(listed == 1 && s.gso_size == (ipv6 ? 1440 : 1460));
+    assert(skb_vlan_tag_present(&s) && s.vlan_tci == 42);
     assert(s.protocol == htons(ipv6 ? ETH_P_IPV6 : ETH_P_IP));
     assert(s.network_header == ETH_HLEN + (ppp ? PPPOE_SES_HLEN : 0));
     assert(s.len == 64 - (ppp ? PPPOE_SES_HLEN : 0));
@@ -249,9 +268,14 @@ static void check_ppe(bool ipv6, bool ppp)
         s.ppp = htons(0xc021);
         assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_DROP);
         s = packet;
-        s.gso = true;
         s.len = PPPOE_SES_HLEN + (ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr)) - 1;
         assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_DROP);
+        s.gso = true;
+        assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_DROP);
+        s.gso = false;
+        node->output.flags |= FASTNAT_NO_ARP;
+        assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_DROP);
+        assert(sent == 3 && listed == 2 && !deleted);
     }
 
     node->output.flags = FASTNAT_PROTO_TCP | (ipv6 ? FASTNAT_L3NUM_IPV6 : 0);
@@ -264,6 +288,7 @@ static void check_ppe(bool ipv6, bool ppp)
     s = packet;
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
     assert(listed == 3 && deleted == 0);
+    assert(skb_vlan_tag_present(&s) && s.vlan_tci == 42);
     assert(s.protocol == htons(ipv6 ? ETH_P_IPV6 : ETH_P_IP));
     assert(s.network_header == ETH_HLEN + (ppp ? PPPOE_SES_HLEN : 0));
 
@@ -375,7 +400,7 @@ int main(void)
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "ingress"
     cc = [*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Werror", "-O2"]
-    for mode in ("software", "ppe", "ppe-vlan-hash"):
+    for mode in ("software", "ppe", "ppe-vlan-hash", "ppe-vlan-all", "ppe-vlan-hash-vlan-all"):
         source = [actions, fixture]
         flags = []
         if mode == "software":
@@ -383,8 +408,10 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             flags.append("-DNATFLOW_HAVE_HW_OFFLOAD=1")
             source.extend([ppe_fixture, vlan_and_gso, dispatcher, ppe_cases])
-        if mode == "ppe-vlan-hash":
+        if "vlan-hash" in mode:
             flags.append("-DCONFIG_HWNAT_EXTDEV_USE_VLAN_HASH")
+        if "vlan-all" in mode:
+            flags.append("-DTEST_VLAN_ALL")
         source.append(cases)
         subprocess.run([*cc, *flags, "-x", "c", "-", "-o", exe],
                        input="\n".join(source), text=True, check=True)

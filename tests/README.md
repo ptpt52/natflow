@@ -30,8 +30,8 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | [qos](qos/README.md) | 预约、额度、入队 CPU、热插拔和设备生命周期 |
 | [fastnat-expiry](test-fastnat-expiry.py) | 2/4 路桶、双栈退出快表、碰撞、槽复用、限速与失败重试 |
 | [fastnat-hash](test-fastnat-hash.py) | 双栈端口对和分离端口的哈希一致性，覆盖五种表配置及全部源端口 |
-| [fastnat-ingress](test-fastnat-ingress.py) | 双栈入口判决、PPPoE 偏移、包长边界、回退动作和 conntrack、vline 分流。模拟 PPE 回注和 VLAN 哈希，检查标记、VLAN 恢复、GSO 和过期流对删除 |
-| [fastnat-xmit](test-fastnat-xmit.py) | 双栈单包 Ethernet 头与记账、通用出口接手前的 skb 完整性 |
+| [fastnat-ingress](test-fastnat-ingress.py) | 双栈入口、conntrack 和 vline 分流、过期流对删除。模拟独立标签位和 `vlan_all`，检查 PPE 回注、VLAN 哈希、VID 0 以及普通包、GSO、NO_ARP 的 PPPoE 短包处理 |
+| [fastnat-xmit](test-fastnat-xmit.py) | 双栈单包 Ethernet 头与记账、通用出口接手前的 skb 完整性。模拟两个独立的 GSO 分段，逐段验证 PPPoE 头偏移、协议、SID、长度和回注 VLAN |
 | [ipset](test-ipset.py) | 模拟读写锁、自旋锁、分区锁及稳定版回移边界，检查增删、查询和补写 |
 | [kbuild-compat](test-kbuild-compat.py) | 用 GNU Make 和临时头文件验证 ipset、Netfilter 探测，覆盖两种 `-D` 写法及相似宏名 |
 | [speed](test-speed.py) | HZ 为 100、250、300、1000 时的桶边界、回绕、窗口、延迟回写、10/25/50 Gbit/s 等效字节数，以及重学和硬件卸载动作的阈值与方向 |

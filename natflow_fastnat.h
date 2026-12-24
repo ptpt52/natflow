@@ -93,6 +93,14 @@ static __always_inline void natflow_fastnat_read_output(const natflow_fastnat_no
 	}
 }
 
+/* Call after reading the inner IP length, with skb->data at the Ethernet header. */
+static __always_inline void natflow_pppoe_prepare_xmit(struct sk_buff *skb)
+{
+	skb->protocol = htons(ETH_P_PPP_SES);
+	skb_set_network_header(skb, ETH_HLEN);
+	skb->mac_len = ETH_HLEN;
+}
+
 static __always_inline void natflow_fastnat_put_vlan(struct sk_buff *skb,
         const struct natflow_fastnat_output *output)
 {

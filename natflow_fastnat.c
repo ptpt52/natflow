@@ -106,7 +106,7 @@ noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
 			eth_hdr(skb)->h_proto = protocol;
 		}
 		if (pppoe)
-			skb->protocol = htons(ETH_P_PPP_SES);
+			natflow_pppoe_prepare_xmit(skb);
 		skb->dev = outdev;
 		if (nfn)
 			natflow_fastnat_output_vlan(skb, output);
@@ -188,7 +188,7 @@ static noinline unsigned int natflow_fastnat_hw_xmit(struct sk_buff *skb,
 		skb_reset_mac_header(skb);
 	}
 	if (unlikely(ingress_pad_len == PPPOE_SES_HLEN))
-		skb->protocol = htons(ETH_P_PPP_SES);
+		natflow_pppoe_prepare_xmit(skb);
 	skb->mark = HWNAT_QUEUE_MAPPING_MAGIC;
 	skb->hash = HWNAT_QUEUE_MAPPING_MAGIC;
 	natflow_fastnat_account(nfn, now, last, bytes);
