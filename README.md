@@ -975,7 +975,7 @@ tuple。TCP SYN、ACK 等零 payload 包不会提前终态，LOCAL_OUT 应答当
 原生协议识别需要等待后续报文时，连接会设置 `NF_FF_DPI_USE`。`app_id` 是唯一分类结果。等待期间的状态和并发约束见[固定 DPI 状态机设计](DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。
 
 - `FORWARD` 的 DPI packet 识别预算为每方向 4 个带 payload 的包。一个方向用完后仍可等待另一方向。两边都用完才因预算结束等待。没有按秒计的识别超时。
-- 当前转发 DNS 有一处例外。原始目的端口为 53 时，DNS 解析先于方向预算检查。若另一方向仍在等待，已用完预算的方向仍可能解析并增加 `packet_inspect_*`，但不能再提交该方向的 DNS 协议结果。本机 DNS 使用单独的 `LOCAL_IN` 处理流程。
+- 转发 DNS 的请求和应答也遵守方向预算。一个方向用完后，该方向停止协议解析和检查计数，另一方向仍可提供 DNS 证据。本机 DNS 使用单独的 `LOCAL_IN` 处理流程。
 - `net.netfilter.nf_conntrack_acct` 控制新连接是否分配 accounting 扩展。有该扩展且 DPI packet 仍在处理时，双向总包数超过 256 会结束 packet 等待。第 256 包仍可等待，第 257 包触发兜底。URL 和 DPI domain 可能仍在等待正向 Host/SNI，此时快转发仍需等待。缺少扩展且另一方向预算始终未耗尽时，未命中的连接可能一直等到连接结束。
 
 reply 方向只进入 DPI packet consumer；URL logger、Host ACL、HTTP/TLS/QUIC host 和 DNS QNAME domain 仍只处理 original。DNS reply 必须通过 response header 和第一问结构校验，其他原生协议机器也必须匹配 payload 证据，端口不会直接产生分类。

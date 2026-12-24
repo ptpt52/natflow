@@ -3611,7 +3611,6 @@ unsigned int natflow_dpi_consume_packet_view(
 	unsigned int matched_source = 0;
 	enum natflow_dpi_context_result context_result;
 	bool inspected = false;
-	bool dns_match = false;
 	bool app_committed = false;
 	bool app_exists = false;
 	bool context_cleared = false;
@@ -3646,32 +3645,17 @@ unsigned int natflow_dpi_consume_packet_view(
 	if (payload_linear_len > view->payload_len)
 		payload_linear_len = view->payload_len;
 
-	if (natflow_dpi_dns_candidate(view->l4proto, view->direction,
-	                              server_port) &&
-	        (consumer_mask & NATFLOW_L7_CONSUMER_DPI)) {
-		dns_inspect_len = view->payload_len > NATFLOW_DPI_DNS_INSPECT_MAX ?
-		                  NATFLOW_DPI_DNS_INSPECT_MAX : view->payload_len;
-		if (dns_inspect_len > payload_linear_len)
-			dns_inspect_len = payload_linear_len;
-		if (dns_inspect_len > 0 && payload) {
-			if (consumer_mask & NATFLOW_L7_CONSUMER_DPI_PACKET)
-				inspected = true;
-			if (view->direction == NATFLOW_L7_DIR_ORIGINAL &&
-			        natflow_dpi_classify_dns_query(view->ct, payload,
-			                                       dns_inspect_len, view->l4proto,
-			                                       (consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN) != 0) > 0)
-				dns_match = true;
-			else if (view->direction == NATFLOW_L7_DIR_REPLY &&
-			         natflow_l7_dns_response_parse(payload, dns_inspect_len,
-			                                       view->l4proto) > 0)
-				dns_match = true;
-		}
-		if (consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN)
-			done_mask |= NATFLOW_L7_CONSUMER_DPI_DOMAIN;
+	if (!(consumer_mask & NATFLOW_L7_CONSUMER_DPI_PACKET)) {
+		/* The original QNAME consumer can outlive packet classification. */
+		if (!natflow_dpi_dns_candidate(view->l4proto, view->direction, server_port))
+			return 0;
+		if (payload && payload_linear_len)
+			natflow_dpi_classify_dns_query(view->ct, payload,
+			                               min_t(unsigned int, payload_linear_len,
+			                                     NATFLOW_DPI_DNS_INSPECT_MAX),
+			                               view->l4proto, true);
+		return NATFLOW_L7_CONSUMER_DPI_DOMAIN;
 	}
-
-	if (!(consumer_mask & NATFLOW_L7_CONSUMER_DPI_PACKET))
-		return done_mask;
 	if (!nf) {
 		atomic64_inc(&natflow_dpi_proto_no_session);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
@@ -3679,6 +3663,11 @@ unsigned int natflow_dpi_consume_packet_view(
 	}
 
 	spin_lock_bh(&view->ct->lock);
+	/* Another CPU may have finished while this packet was being prepared. */
+	if (READ_ONCE(nf->status) & NF_FF_L7_DPI_PACKET_DONE) {
+		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
+		goto out_unlock;
+	}
 	if (READ_ONCE(nf->app_id) != 0) {
 		if (natflow_dpi_context_clear_locked(nf))
 			atomic64_inc(&natflow_dpi_context_cleared_app);
@@ -3719,10 +3708,28 @@ unsigned int natflow_dpi_consume_packet_view(
 		        nf, machine_class_mask, view->direction);
 	}
 
-	if (dns_match && (inspect_machine_class_mask &
-	                  NATFLOW_DPI_MACHINE_CLASS_BIT(NATFLOW_DPI_MACHINE_CLASS_DNS)))
-		machine_result = natflow_dpi_native_machine_terminal(
-		                     NATFLOW_DPI_PROTO_DNS);
+	if (inspect_machine_class_mask & NATFLOW_DPI_MACHINE_CLASS_BIT(
+	            NATFLOW_DPI_MACHINE_CLASS_DNS)) {
+		done_mask |= consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN;
+		dns_inspect_len = min_t(unsigned int, payload_linear_len,
+		                        NATFLOW_DPI_DNS_INSPECT_MAX);
+		if (payload && dns_inspect_len) {
+			int ret;
+
+			inspected = true;
+			/* Query classification records intent only, never commits an app. */
+			if (view->direction == NATFLOW_L7_DIR_ORIGINAL)
+				ret = natflow_dpi_classify_dns_query(view->ct, payload,
+				                                     dns_inspect_len, view->l4proto,
+				                                     (consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN) != 0);
+			else
+				ret = natflow_l7_dns_response_parse(payload, dns_inspect_len,
+				                                    view->l4proto);
+			if (ret > 0)
+				machine_result = natflow_dpi_native_machine_terminal(
+				                     NATFLOW_DPI_PROTO_DNS);
+		}
+	}
 
 	if (machine_result.status == NATFLOW_DPI_NATIVE_MACHINE_PENDING &&
 	        (!natflow_dpi_automaton_claimed(automaton) ||

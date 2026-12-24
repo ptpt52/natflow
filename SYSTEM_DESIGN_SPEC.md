@@ -1485,7 +1485,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - 单包原生机器直接从 parser 结果返回 `PENDING` 或 `TERMINAL`；等待 reply、任一方向后续证据或跨包事实时使用 `natflow_t` 尾部 8 字节 context，并设置 `NF_FF_DPI_USE`。当前 RDP、SOCKS 和 WhatsApp 持久认领 compact automaton machine/state。
 - context 存续期间允许 `NF_FF_L7_USE | NF_FF_DPI_USE` 同时设置：L7 bit 保证 shared hook 继续提供 packet view，DPI bit 表示 context owner。arm/terminal 写入顺序不能产生两个 busy bit 都未设置而 context 仍活跃的 fast-path 窗口。
 - `FORWARD` 的 DPI packet 识别预算为 original/reply 各 4 个 payload 包，不设置时间截止点。普通未命中包每方向独立记账，单向耗尽后仍等待另一方向。命中、已有非零 `app_id`、排除已认领的机器、TCP FIN/RST、双向预算耗尽或 acct 双向总包数超过 256 都可结束 packet 等待。
-- 当前实现与预算目标有一处偏差。`natflow_dpi_consume_packet_view()` 在取 `ct->lock` 和检查方向预算前调用 DNS 解析器。原始目的端口为 53 且 packet consumer 未结束时，已耗尽方向仍可能执行解析并增加 `packet_inspect_*`。后续的方向 mask 会阻止该方向再提交 DNS 协议结果。`LOCAL_IN` 的 `natflow_dpi_consume_local_dns_query()` 单独处理本机查询，不走此方向预算。
+- `natflow_dpi_consume_packet_view()` 持有 `ct->lock` 后复查 packet done、传输层状态、acct 和方向预算。仅当剩余候选包含 DNS 时才解析查询或应答并计入 `packet_inspect_*`。查询的域名分支只记录意图，不递归提交应用。`LOCAL_IN` 的 `natflow_dpi_consume_local_dns_query()` 单独处理本机查询，不走此方向预算。
 - 运行时切换 URL 或 DPI 开关不枚举已有连接，也不清理活跃上下文。已设置 L7_SKIP 的连接不重新武装。
 - `app_id` 是唯一常驻分类结果。双向 packet/byte counter 和对齐 32 位 word 低半部的 16 位 discovery/claimed automaton 编码构成瞬态 context。缺少 acct 且任一方向预算未用完时，未命中的 context 可保留至连接结束。第 257 包兜底只作用于仍在运行的 packet consumer。它清理 `NF_FF_DPI_USE`，不会替仍在等待正向 Host/SNI 的 URL 或 DPI domain 写 done。此时 `NF_FF_L7_USE` 仍可阻止快转发。
 

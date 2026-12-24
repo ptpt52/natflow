@@ -879,6 +879,21 @@ write_ctl events_clear
 write_ctl enable=1
 
 if [ "$packet_limit_mode" = 1 ]; then
+	# Reuse one tuple. The fifth query is valid but past the original budget.
+	for i in 1 2 3 4; do
+		inject_case udp original 53 00 46004
+	done
+	inject_case udp original 53 123401000001000000000000076578616d706c6503636f6d0000010001 46004
+	[ "$(field packet_inspect_original)" -eq 4 ] && [ "$(field matches)" -eq 0 ] ||
+		fail "DNS inspected or classified a query after the original budget"
+	# The injected probe also goes forward. The first reply still has budget.
+	inject_case udp reply 53 123481800001000000000000076578616d706c6503636f6d0000010001 46004
+	[ "$(field packet_inspect_original)" -eq 4 ] &&
+		[ "$(field packet_inspect_reply)" -eq 1 ] &&
+		[ "$(field packet_match_reply)" -eq 1 ] && [ "$(field matches_dns)" -eq 1 ] ||
+		fail "DNS reply did not retain its own inspection budget"
+	write_ctl events_clear
+
 	inject_udp_count "$PACKET_LIMIT" "$PACKET_LIMIT_UDP_PORT" \
 		"$PACKET_LIMIT_UDP_SOURCE_PORT"
 	actual_limit=$(field context_cleared_acct_limit)

@@ -68,7 +68,9 @@ sudo tests/dpi/run-corpus.sh --packet-limit
 ```
 
 This IPv4-only mode temporarily enables `net.netfilter.nf_conntrack_acct` and
-restores its original value during cleanup. It sends 256 and 257 empty UDP
+restores its original value during cleanup. On one UDP/53 tuple it checks that
+a fifth query is skipped while a valid reply can still classify the flow.
+It sends 256 and 257 empty UDP
 datagrams on separate single flows to verify the exact boundary, checks that
 `events_clear` resets `context_cleared_acct_limit`, and injects valid
 zero-payload TCP ACKs while the socket remains open. Empty packets must not
