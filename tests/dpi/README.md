@@ -69,7 +69,9 @@ sudo tests/dpi/run-corpus.sh --packet-limit
 
 This IPv4-only mode temporarily enables `net.netfilter.nf_conntrack_acct` and
 restores its original value during cleanup. On one UDP/53 tuple it checks that
-a fifth query is skipped while a valid reply can still classify the flow.
+a fifth query is skipped while a valid reply can classify the flow on payload
+eight. With accounting off, seven originals and one reply must close the
+window after just four original inspections and one reply inspection.
 It sends 256 and 257 empty UDP
 datagrams on separate single flows to verify the exact boundary, checks that
 `events_clear` resets `context_cleared_acct_limit`, and injects valid

@@ -94,6 +94,8 @@ enum natflow_dpi_machine_class_id {
 
 #define NATFLOW_DPI_MACHINE_CLASS_BIT(id) (1U << (id))
 #define NATFLOW_DPI_DIRECTION_PACKET_BUDGET 4
+#define NATFLOW_DPI_FLOW_PACKET_BUDGET \
+	(NF_FF_DIR_MAX * NATFLOW_DPI_DIRECTION_PACKET_BUDGET)
 #define NATFLOW_DPI_CONNTRACK_PACKET_LIMIT 256U
 #define NATFLOW_DPI_HTTP_APP_INSPECT_MAX 512
 #define NATFLOW_DPI_IQIYI_PAYLOAD_MIN 121
@@ -2023,15 +2025,6 @@ static unsigned int natflow_dpi_automaton_word(unsigned int machine,
 	       (state & NATFLOW_DPI_AUTOMATON_STATE_MASK);
 }
 
-static unsigned int natflow_dpi_context_machine_class_mask(const natflow_t *nf)
-{
-	unsigned int automaton = READ_ONCE(nf->dpi_automaton);
-
-	if (natflow_dpi_automaton_claimed(automaton))
-		return 0;
-	return automaton & NATFLOW_DPI_AUTOMATON_DISCOVERY_MASK;
-}
-
 static bool natflow_dpi_context_set_machine_class_mask(natflow_t *nf,
         unsigned int machine_class_mask)
 {
@@ -3185,25 +3178,6 @@ static bool natflow_dpi_machine_class_direction_exhausted(
 	       natflow_dpi_machine_class_byte_budget(machine_class_mask);
 }
 
-static bool natflow_dpi_context_machine_classes_exhausted(
-    const natflow_t *nf, unsigned int automaton)
-{
-	unsigned int machine_class_mask;
-
-	if (natflow_dpi_automaton_claimed(automaton))
-		machine_class_mask =
-		    natflow_dpi_automaton_machine_class_mask(automaton);
-	else
-		machine_class_mask = natflow_dpi_context_machine_class_mask(nf);
-	if (machine_class_mask == 0)
-		return true;
-
-	return natflow_dpi_machine_class_direction_exhausted(
-	           nf, machine_class_mask, NF_FF_DIR_ORIGINAL) &&
-	       natflow_dpi_machine_class_direction_exhausted(
-	           nf, machine_class_mask, NF_FF_DIR_REPLY);
-}
-
 static unsigned int natflow_dpi_context_direction_machine_class_mask(
     const natflow_t *nf, unsigned int machine_class_mask,
     unsigned char direction)
@@ -3275,10 +3249,17 @@ static enum natflow_dpi_context_result natflow_dpi_context_observe(
 	if (context_machine_class_mask == 0)
 		return NATFLOW_DPI_CONTEXT_EMPTY;
 
-	if (payload_len > 0 && observed_machine_class_mask != 0) {
-		if (nf->dpi_packet_count[dir] != 0xff)
-			nf->dpi_packet_count[dir]++;
+	/* Count all payloads toward the flow limit, even after one direction
+	 * stops inspecting. Eligible evidence on the last packet ran above.
+	 */
+	if (payload_len > 0) {
+		nf->dpi_packet_count[dir]++;
+		if (nf->dpi_packet_count[NF_FF_DIR_ORIGINAL] +
+		        nf->dpi_packet_count[NF_FF_DIR_REPLY] >= NATFLOW_DPI_FLOW_PACKET_BUDGET)
+			return NATFLOW_DPI_CONTEXT_EXHAUSTED;
+	}
 
+	if (payload_len > 0 && observed_machine_class_mask != 0) {
 		inspect_len = payload_linear_len;
 		if (inspect_len > payload_len)
 			inspect_len = payload_len;
@@ -3298,10 +3279,6 @@ static enum natflow_dpi_context_result natflow_dpi_context_observe(
 			byte_count += inspect_len;
 		nf->dpi_byte_count[dir] = byte_count;
 	}
-
-	automaton = READ_ONCE(nf->dpi_automaton);
-	if (natflow_dpi_context_machine_classes_exhausted(nf, automaton))
-		return NATFLOW_DPI_CONTEXT_EXHAUSTED;
 
 	if (!(READ_ONCE(nf->status) & NF_FF_L7_USE))
 		simple_set_bit(NF_FF_L7_USE_BIT, &nf->status);

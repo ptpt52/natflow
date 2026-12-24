@@ -886,12 +886,29 @@ if [ "$packet_limit_mode" = 1 ]; then
 	inject_case udp original 53 123401000001000000000000076578616d706c6503636f6d0000010001 46004
 	[ "$(field packet_inspect_original)" -eq 4 ] && [ "$(field matches)" -eq 0 ] ||
 		fail "DNS inspected or classified a query after the original budget"
-	# The injected probe also goes forward. The first reply still has budget.
+	# The probe is the seventh payload. The first reply can match on the eighth.
+	inject_case udp original 53 00 46004
 	inject_case udp reply 53 123481800001000000000000076578616d706c6503636f6d0000010001 46004
 	[ "$(field packet_inspect_original)" -eq 4 ] &&
 		[ "$(field packet_inspect_reply)" -eq 1 ] &&
 		[ "$(field packet_match_reply)" -eq 1 ] && [ "$(field matches_dns)" -eq 1 ] ||
 		fail "DNS reply did not retain its own inspection budget"
+	write_ctl events_clear
+
+	# One reply plus seven originals exhausts the flow even without acct.
+	printf '0\n' >"$ACCT_CTL"
+	inject_case udp reply 46005 00 46006
+	for i in 1 2 3 4 5; do
+		inject_case udp original 46005 00 46006
+	done
+	[ "$(field context_cleared_budget)" -eq 0 ] ||
+		fail "asymmetric flow terminated before its eighth payload"
+	inject_case udp original 46005 00 46006
+	[ "$(field context_cleared_budget)" -eq 1 ] &&
+		[ "$(field packet_inspect_original)" -eq 4 ] &&
+		[ "$(field packet_inspect_reply)" -eq 1 ] ||
+		fail "asymmetric flow did not exit after eight payloads with 4/1 inspections"
+	printf '1\n' >"$ACCT_CTL"
 	write_ctl events_clear
 
 	inject_udp_count "$PACKET_LIMIT" "$PACKET_LIMIT_UDP_PORT" \

@@ -231,7 +231,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - RDP、SOCKS、WhatsApp 使用认领状态。`ct->lock` 串行化同一连接上的 packet 状态机、预算、结果和终态，首个非零 `app_id` 生效，事件在锁外分配。没有 conntrack 销毁事件时，不可由 arm/clear 差值推算活动连接数。
 - 逻辑端口取 original tuple，reply 只进入 DPI packet consumer。DNS response 校验首问。静态域名命中的 DNS 查询增加 `dns_app_intents`，不把目标品牌写到 DNS 流。发往本机的 DNS 查询即使经 REDIRECT 改写到其他端口，仍按原始目的端口 53 判断。
 - TCP packet-only 路径为 HTTP 应用准备最多 512 字节，普通协议解析限于前 96 字节。UDP 爱奇艺候选的完整 payload 限于 121..299 字节。网络协议先于 STUN，NFS 先于 WireGuard/uTP，修改顺序要复测签名冲突。
-- FORWARD 的 DPI packet 每方向有 4 个 payload 包预算。普通未命中要双向耗尽才因预算结束。DNS 协议解析与 `packet_inspect_*` 同受方向预算限制，锁内 QNAME 匹配只记录意图。无 payload 的 TCP 包参与 FIN/RST 和包数检查。acct 双向总数超过 256 只结束仍在运行的 packet consumer，URL/domain 等待仍可阻止快转发。缺少 acct 时未耗尽的上下文可保留到连接结束。
+- FORWARD 的 DPI packet 每方向最多检查 4 个载荷包，合计等待 8 个载荷包。已耗尽方向的后续载荷仍推进总数。第 8 包先尝试识别再判耗尽。DNS 协议解析与 `packet_inspect_*` 同受方向预算限制，锁内 QNAME 匹配只记录意图。无 payload 的 TCP 包参与 FIN/RST 和包数检查。acct 双向总数超过 256 只结束仍在运行的 packet consumer，URL/domain 等待仍可阻止快转发。缺少 acct 时未耗尽的上下文可保留到连接结束。
 - `matches` 在排队前统计，`events` 仅计成功入队。无 reader 或未设置缓存计入 `events_suppressed`，队列满或分配失败计入 `events_lost`。`events_clear` 暂停生产并等待在途 hook 后清事件和计数。测试模式和历史范围见[语料说明](../../tests/dpi/README.md)和[状态机设计](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。
 
 ### 事件采集与配套软件包
