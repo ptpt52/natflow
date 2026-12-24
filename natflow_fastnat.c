@@ -57,10 +57,12 @@ noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
 	bool rewrite_l2 = l2_len && !(output->flags & FASTNAT_L2_FWD);
 	unsigned int bytes = skb->len;
 	struct sk_buff *list = skb;
-	__be16 protocol = ipv6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
-	bool vlan_present = nfn ? output->vlan_present : skb_vlan_tag_present(skb);
+	__be16 protocol = pppoe ? htons(ETH_P_PPP_SES) :
+	                  (ipv6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP));
 
 	if (skb_is_gso(skb)) {
+		bool vlan_present = nfn ? output->vlan_present : skb_vlan_tag_present(skb);
+
 		list = natflow_prepare_gso(skb, outdev, outdev,
 		                           (output->flags & FASTNAT_PROTO_TCP) && l2_len == ETH_HLEN,
 		                           vlan_present, ipv6 ? AF_INET6 : AF_INET);
@@ -85,7 +87,6 @@ noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
 		if (rewrite_l2) {
 			struct ethhdr *eth = eth_hdr(skb);
 
-			skb->mac_len = ETH_HLEN;
 			natflow_fastnat_write_eth(eth, output, protocol);
 			if (pppoe) {
 				struct pppoe_hdr *ph = (void *)eth + ETH_HLEN;
@@ -93,12 +94,13 @@ noinline unsigned int natflow_fastnat_xmit_list(struct sk_buff *skb,
 				                      ntohs(ipv6_hdr(skb)->payload_len) + sizeof(struct ipv6hdr) :
 				                      ntohs(ip_hdr(skb)->tot_len);
 
-				eth->h_proto = htons(ETH_P_PPP_SES);
 				*(__u8 *)ph = 0x11;
 				ph->code = 0;
 				ph->sid = output->pppoe_sid;
 				ph->length = htons(ip_len + 2);
 				*(__be16 *)((void *)ph + sizeof(*ph)) = ipv6 ? htons(PPP_IPV6) : htons(PPP_IP);
+			} else {
+				skb->mac_len = ETH_HLEN;
 			}
 		}
 		if (fake_eth) {

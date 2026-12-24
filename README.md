@@ -57,7 +57,7 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | `NATFLOW_OFFLOAD_HWNAT_FAKE` + (`CONFIG_NET_MEDIATEK_SOC` 或 `CONFIG_NET_AIROHA`) | 使用内核补丁提供的 fake HWNAT ABI；Airoha 支持由 AN7563 PPE 驱动提供。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_16K_4WAY` | 由 MT7987 SDK 的 995 内核补丁导出，选择 16384 项、4-way hash 和 14-bit 回注索引；无需包 Makefile 传入。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
-| `CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH` | MTK 外部设备硬件 offload 使用 VLAN hash 模式；会影响 bridge VLAN filter。 |
+| `CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH` | MTK 外部设备在禁用 WED 时用临时 VLAN 标签传递快表索引，会影响 bridge VLAN filter。 |
 | `CONFIG_HWNAT_EXTDEV_DISABLED` | 禁用部分外部设备硬件 offload 分支。 |
 | `NO_DEBUG=1` | 编译期关闭日志宏，可与 `EXTRA_CFLAGS` 同时使用。快表查询、改写和发包所在的 `natflow_fastnat.o` 使用 `-O2`，其余对象使用 `-Os`。 |
 
@@ -378,9 +378,14 @@ path magic，强制软件连接重学；旧硬件规则由后续 keepalive 撤�
 普通无标签以太网的非 GSO 单包可在软件快表命中后直接重写 MAC 头并发送。
 带 VLAN、需要添加 PPPoE 头或需要分段的报文仍由通用出口处理。两条软件路径都按添加链路层头前的长度记账，每个原始 skb 只记一次。
 
-PPE 回注时，natflow 先取出流表索引并清除回注标记，保留已有的 VLAN 标签，
-按需从出口表项补回缺失的标签。通过 VLAN 传递索引且关闭 WED 时，临时标签会被清除。
+MTK PPE 回注到 CPU 时，接收端应已剥离 VLAN 头（RX VLAN stripping）。
+启用 `CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH` 且 `hwnat_wed_disabled=1` 时，
+外部设备方向的临时标签仅传递快表索引，natflow 清除后无标签发出。
+该模式不支持外部设备出口携带业务 VLAN，有线端仍可使用业务 VLAN。
+普通回注保留已有的业务标签，缺失时按出口表项补齐。
+
 PPPoE 回注包缺少完整的会话头、PPP 协议字段或最小 IP 头时直接丢弃。
+回注路径不额外校验 PPPoE 声明长度。
 出口重建 PPPoE 后，流量分类器可以通过 skb 的网络头偏移读取会话头。
 
 软件 fast path 和硬件 offload 的 keepalive 将 VLAN 接口流量按底层设备、

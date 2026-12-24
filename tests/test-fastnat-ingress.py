@@ -113,10 +113,11 @@ ppe_fixture = r"""
 #define ulongmindiff(a,b) ((a) - (b))
 #ifdef TEST_VLAN_ALL
 #define skb_vlan_tag_present(s) (!!(s)->vlan_all)
+#define __vlan_hwaccel_clear_tag(s) ((s)->vlan_all = 0)
 #else
 #define skb_vlan_tag_present(s) ((s)->tagged)
+#define __vlan_hwaccel_clear_tag(s) ((s)->tagged = false)
 #endif
-#define __vlan_hwaccel_clear_tag(s) do { (s)->tagged = false; (s)->vlan_all = 0; } while (0)
 #define eth_hdr(s) (&(s)->eth)
 #define skb_network_header(s) ((s)->network_header)
 #define skb_mac_header(s) 0
@@ -235,7 +236,9 @@ static void check_ppe(bool ipv6, bool ppp)
     s.eth.h_proto = htons(ETH_P_8021Q);
 #endif
     assert(natflow_path_pre_ct_in_hook(NULL, &s, &state) == NF_STOLEN);
-    assert(sent == 3 && !skb_vlan_tag_present(&s) && !s.vlan_tci);
+    /* Kernels with a separate presence bit can leave the index in the TCI. */
+    assert(sent == 3 && !skb_vlan_tag_present(&s));
+    assert(!(s.vlan_tci & HWNAT_QUEUE_MAPPING_MAGIC));
 #ifdef CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH
     hwnat_wed_disabled = false;
 #endif

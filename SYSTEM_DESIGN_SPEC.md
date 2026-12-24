@@ -109,7 +109,7 @@ DKMS Makefile：
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁；将 fastnat 表固定为 8192 项、4-way，优先于按芯片选择的默认容量。 |
 | `NATFLOW_OFFLOAD_AIROHA_NPU` | 由配套 AN758x 995 内核补丁导出；允许配置无线 offload 开关，向后端传递 WED_DIS/WLAN_CHANGE 并同步撤销 NPU 无线流。 |
 | `CONFIG_NET_MEDIATEK_SOC_WED` | 允许配置 `hwnat_wed_disabled`。 |
-| `CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH` | 硬件外部设备 offload 以 VLAN hash 辅助索引。 |
+| `CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH` | 禁用 WED 时，MTK 外部设备方向通过临时 VLAN 标签传递快表索引，见 [PPE 回注边界](#ppe-reinject)。 |
 | `CONFIG_HWNAT_EXTDEV_DISABLED` | 禁用部分外部设备硬件 offload 分支。 |
 | `CONFIG_NF_CONNTRACK_MARK` | 认证流程可写 `ct->mark`。 |
 | `CONFIG_BRIDGE_NETFILTER` | 用户统计/桥路径有额外物理入出设备判断。 |
@@ -911,9 +911,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 `natflow_path_pre_ct_in_hook()` 在 NETDEV ingress 处理软件 fastnat 命中：
 
 1. 如果 `disabled=1`，直接 accept。
-2. 启用硬件转发且入口设备支持 offload 时，`natflow_ppe_returned()` 同时检查 `skb->hash` 和 `skb->vlan_tci` 的回注标记。IPv4 和 IPv6 共用 `natflow_ppe_reinject()`。回注包已做过地址转换，表项失效时直接丢弃，避免再次进入 NAT。只有地址族匹配、找到反向槽且驱动提供回调时，才请求删除失效的硬件流对。
-   - PPPoE 回注在查槽前检查会话头和 PPP 协议字段，只接受 IPv4 或 IPv6，并保证对应最小 IP 头可读。直接发送保留封装，GSO 和 NO_ARP 进入通用出口前剥离 PPPoE。
-   - 取出回注索引后，`natflow_ppe_restore_vlan()` 先清除 `vlan_tci` 中的 magic，再判断标签是否存在，避免使用 `vlan_all` 的内核把标记本身识别为 VLAN。保留真实标签（包括 VID 0），缺失时按出口补齐。帧内已有 802.1Q 或关闭 WED 的 VLAN 哈希分支不再补标签。回注进入通用出口时以 skb 实际标签判断 GSO 能力，各分段沿用恢复结果。
+2. 启用硬件转发且入口设备支持 offload 时，`natflow_ppe_returned()` 同时检查 `skb->hash` 和 `skb->vlan_tci` 的回注标记。命中后 IPv4 和 IPv6 均由 `natflow_ppe_reinject()` 处理，见 [PPE 回注边界](#ppe-reinject)。其他包继续下列步骤。
 3. PPPoE session 包只解析一次 PPP 协议。IPv4/IPv6 路径按已识别的头长度临时剥离封装，回退时恢复封装和 checksum 状态。
 4. IPv4/IPv6 基本校验：
    - 必须是 TCP 或 UDP。
@@ -939,6 +937,25 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 - 依赖 conntrack 的 IPv4/IPv6 出口共用 GSO 判定。软件分段在逐段封装和 QoS 发送前完成。启用 ingress 时，逐段出口可更新 PPPoE 长度并补账，分段期间保留入口设备指针供 PPP RX 补账判断使用。
 - 软件命中以 `NATFLOW_FF_SAMPLE_TIME = 2s` 或累计 2 GiB 为采样门槛，批量向 conntrack、用户和适用的设备回写累计量，再把当前包交给依赖 conntrack 的转发路径。
 - 依赖 conntrack 的转发路径发现双向累计包数对 256 取余等于 63 时，当前包继续由原生协议栈处理。该检查需要 conntrack accounting 扩展。
+
+<a id="ppe-reinject"></a>
+
+#### PPE 回注边界
+
+这里只处理 PPE 命中后交回 CPU 发往外部设备的包。硬件已完成该方向的转发改写，表项失效时丢弃，避免再次进入 NAT。只有地址族匹配、找到反向槽且驱动提供回调时，才请求删除失效的硬件流对。
+
+MTK 接收端应开启 **RX VLAN stripping**，回注标签由 skb 元数据携带。关闭剥离时的帧内 VLAN 解析不在支持范围内。现有 802.1Q 保护分支仅避免重复补标签。
+
+| 外部设备回注模式 | 索引来源 | 出口 VLAN |
+| --- | --- | --- |
+| 定义 `CONFIG_HWNAT_EXTDEV_USE_VLAN_HASH` 且 `hwnat_wed_disabled=1` | 下发流表时将该方向的快表索引写入 VLAN TCI。回注先从 `skb->hash` 提取索引，结果为零时才从 `skb->vlan_tci` 提取 | 清除临时标签，外部设备出口无标签。有线端仍可使用业务 VLAN |
+| 普通模式，包括 `hwnat_wed_disabled=0` | 从 `skb->hash` 提取索引 | 保留已有业务标签（含 VID 0），缺失时按出口表项补齐 |
+
+取出索引后，`natflow_ppe_restore_vlan()` 先清除 TCI 中的回注 magic，避免 `vlan_all` 将标记识别为标签。标签是否已清除以 `skb_vlan_tag_present()` 为准。用独立字段记录标签状态的内核允许 TCI 低位保留旧值。
+
+**PPPoE 回注**在查槽前确认会话头、PPP 协议字段和对应的最小 IP 头可读，只接受 IPv4 或 IPv6。按 skb 的实际可读范围访问，不额外校验 PPPoE 的 `length` 字段。直接发送保留封装，GSO 或 `FASTNAT_NO_ARP` 包先剥离 PPPoE 再进入通用出口。
+
+**通用出口**仅在 GSO 分支选择用于判断分段能力的 VLAN 状态。软件转发取出口表项，PPE 回注取已恢复的 skb 标签，各分段沿用该结果。`natflow_fastnat_xmit_list()` 重建 PPPoE 时直接写入最终 EtherType，由 `natflow_pppoe_prepare_xmit()` 统一设置 `mac_len` 和网络头偏移。
 
 ### 12.3 建表阶段
 
