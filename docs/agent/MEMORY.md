@@ -226,12 +226,12 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - `CONFIG_NATFLOW_URLLOGGER` 控制 URL logger、Host ACL 和相关 sysctl。
 - L7 shared hook 固定注册 IPv4、IPv6 和 bridge `NF_INET_FORWARD`；URLLogger 和 DPI 共享该完整 FORWARD pipeline，由 active consumer mask 独立启停。`CONFIG_NATFLOW_DPI` 另注册 IPv4/IPv6 `NF_INET_LOCAL_IN` DNS-only 入口，只处理 conntrack original tuple 为 TCP/UDP 目的端口 53 的 original query，不运行 URL/Host ACL、HTTP/TLS/QUIC、其他 packet machine 或 LOCAL_OUT。
 - [DPI 实现规格](../../SYSTEM_DESIGN_SPEC.md#dpi)和[审查清单](DPI_IMPLEMENTATION_CHECKLIST.md)优先于早期草案。固定目录修订号 3，包含 26 个协议和 19 个品牌应用。识别只用于审计，控制口支持开关与 `events_clear`，动态规则命令返回 `-EINVAL`。
-- 启用 URL/DPI 只改变后续报文的 consumer mask，不遍历已有连接。`IPS_NATFLOW_L7_HANDLED` 是全部活跃 consumer 完成后的提示，开关变化不会重新激活这些连接。`NF_FF_L7_USE`、`NF_FF_DPI_USE` 参与 busy mask，三个 done 位独立。
+- 启用 URL/DPI 只改变后续报文的 consumer mask，不遍历已有连接。`IPS_NATFLOW_L7_HANDLED` 是全部活跃 consumer 完成后的提示，开关变化不会重新激活这些连接。`NF_FF_L7_USE`、`NF_FF_DPI_USE` 参与 busy mask，三个 done 位分别记录完成状态。DPI packet 终态在连接锁内同时结束 DPI domain，URL 和 Host ACL 独立完成。
 - `app_id` 是唯一常驻分类结果。其后 12 字节包含双向 byte counter（4 字节）、双向 packet counter（2 字节）、快表重试时间（2 字节）和自然对齐的 `dpi_automaton`（4 字节）。仅低 16 位保存状态，清上下文不得覆盖 `ff_fail_second`。`ppp[2]` 位于 `app_id` 之前。
 - RDP、SOCKS、WhatsApp 使用认领状态。`ct->lock` 串行化同一连接上的 packet 状态机、预算、结果和终态，首个非零 `app_id` 生效，事件在锁外分配。没有 conntrack 销毁事件时，不可由 arm/clear 差值推算活动连接数。
 - 逻辑端口取 original tuple，reply 只进入 DPI packet consumer。DNS response 校验首问。静态域名命中的 DNS 查询增加 `dns_app_intents`，不把目标品牌写到 DNS 流。发往本机的 DNS 查询即使经 REDIRECT 改写到其他端口，仍按原始目的端口 53 判断。
 - TCP packet-only 路径为 HTTP 应用准备最多 512 字节，普通协议解析限于前 96 字节。UDP 爱奇艺候选的完整 payload 限于 121..299 字节。网络协议先于 STUN，NFS 先于 WireGuard/uTP，修改顺序要复测签名冲突。
-- FORWARD 的 DPI packet 每方向最多检查 4 个载荷包，合计等待 8 个载荷包。已耗尽方向的后续载荷仍推进总数。第 8 包先尝试识别再判耗尽。DNS 协议解析与 `packet_inspect_*` 同受方向预算限制，锁内 QNAME 匹配只记录意图。无 payload 的 TCP 包参与 FIN/RST 和包数检查。acct 双向总数超过 256 只结束仍在运行的 packet consumer，URL/domain 等待仍可阻止快转发。缺少 acct 时未耗尽的上下文可保留到连接结束。
+- FORWARD 的 DPI packet 每方向最多检查 4 个载荷包，合计等待 8 个载荷包。已耗尽方向的后续载荷仍推进总数。第 8 包先尝试识别再判耗尽。DNS 协议解析与 `packet_inspect_*` 同受方向预算限制，锁内 QNAME 匹配只记录意图。无 payload 的 TCP 包参与 FIN/RST 和包数检查。acct 双向总数超过 256 也会结束正在等待的 DPI。URL/Host ACL 等待仍可阻止快转发。缺少 acct 时未耗尽的上下文可保留到连接结束。
 - `matches` 在排队前统计，`events` 仅计成功入队。无 reader 或未设置缓存计入 `events_suppressed`，队列满或分配失败计入 `events_lost`。`events_clear` 暂停生产并等待在途 hook 后清事件和计数。测试模式和历史范围见[语料说明](../../tests/dpi/README.md)和[状态机设计](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。
 
 ### 事件采集与配套软件包

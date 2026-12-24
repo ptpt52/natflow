@@ -1052,10 +1052,9 @@ static void natflow_l7_mark_terminal(const struct natflow_l7_packet_view *view,
 	done_mask &= NATFLOW_L7_CONSUMER_URL | NATFLOW_L7_CONSUMER_DPI;
 	if (done_mask & NATFLOW_L7_CONSUMER_URL)
 		simple_set_bit(NF_FF_L7_URL_DONE_BIT, &nf->status);
-	if (done_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN)
+	/* Packet completion publishes both DPI bits under ct->lock. */
+	if ((done_mask & NATFLOW_L7_CONSUMER_DPI) == NATFLOW_L7_CONSUMER_DPI_DOMAIN)
 		simple_set_bit(NF_FF_L7_DPI_DOMAIN_DONE_BIT, &nf->status);
-	if (done_mask & NATFLOW_L7_CONSUMER_DPI_PACKET)
-		simple_set_bit(NF_FF_L7_DPI_PACKET_DONE_BIT, &nf->status);
 
 	natflow_l7_update_skip_hint(view->ct, nf);
 }
@@ -1079,8 +1078,11 @@ static unsigned int natflow_l7_dpi_consume_packet_view_mask(
 		return 0;
 
 	pending_mask = natflow_l7_pending_consumer_mask(nf, consumer_mask);
-	if (!pending_mask)
+	if (!pending_mask) {
+		/* A racing packet may have finished DPI before we set L7_USE. */
+		natflow_l7_update_skip_hint(view->ct, nf);
 		return 0;
+	}
 
 	done_mask = natflow_dpi_consume_packet_view(view, pending_mask);
 	if (done_mask)

@@ -959,7 +959,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogge
 
 需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 19 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。`enable=1` 会直接激活 DPI host/packet consumer 并运行全部内置分类器，不需要任何运行时规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
 
-`/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI packet 结束后，DPI domain 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
+`/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI domain 未命中时，DPI packet 仍可继续识别。DPI packet 命中或结束等待时，DPI domain 也随之结束。若 URL Logger 已启用，URL 和 Host ACL 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
 
 完整 L7 pipeline 继续只运行在 IPv4/IPv6/bridge `FORWARD`。DPI 另有
 IPv4/IPv6 `LOCAL_IN` DNS-only 入口，用于发往本机 dnsmasq/unbound 的
@@ -976,7 +976,7 @@ tuple。TCP SYN、ACK 等零 payload 包不会提前终态，LOCAL_OUT 应答当
 
 - `FORWARD` 中 DPI packet 只在连接最早的 8 个带载荷包内等待，每个方向最多检查 4 包。一侧用完 4 包后，该侧后续载荷仍占用连接的等待预算。第 8 包仍可在有余额的方向命中，未命中则结束等待。没有按秒计的识别超时。
 - 转发 DNS 的请求和应答也遵守方向预算。一个方向用完后，该方向停止协议解析和检查计数，另一方向仍可提供 DNS 证据。本机 DNS 使用单独的 `LOCAL_IN` 处理流程。
-- `net.netfilter.nf_conntrack_acct` 控制新连接是否分配 accounting 扩展。有该扩展且 DPI packet 仍在处理时，双向总包数超过 256 会结束 packet 等待。第 256 包仍可等待，第 257 包触发兜底。URL 和 DPI domain 可能仍在等待正向 Host/SNI，此时快转发仍需等待。空载荷包不消耗 8 包预算。缺少扩展且载荷包不足时，未命中的连接仍可能等到连接结束。
+- `net.netfilter.nf_conntrack_acct` 控制新连接是否分配 accounting 扩展。有该扩展且 DPI packet 仍在处理时，双向总包数超过 256 会结束 packet 等待。第 256 包仍可等待，第 257 包触发兜底。若 URL 和 Host ACL 仍需正向数据，快转发会继续等待。空载荷包不消耗 8 包预算。缺少扩展且载荷包不足时，未命中的连接仍可能等到连接结束。
 
 reply 方向只进入 DPI packet consumer；URL logger、Host ACL、HTTP/TLS/QUIC host 和 DNS QNAME domain 仍只处理 original。DNS reply 必须通过 response header 和第一问结构校验，其他原生协议机器也必须匹配 payload 证据，端口不会直接产生分类。
 

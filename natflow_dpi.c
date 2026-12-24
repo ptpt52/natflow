@@ -1269,7 +1269,7 @@ static atomic64_t natflow_dpi_proto_app_exists;
 static bool natflow_dpi_commit_app(struct nf_conn *ct,
                                    const struct natflow_dpi_app_meta *app,
                                    unsigned int source, unsigned char direction);
-static bool natflow_dpi_context_clear_locked(natflow_t *nf);
+static bool natflow_dpi_finish_locked(natflow_t *nf);
 static bool natflow_dpi_commit_app_locked(natflow_t *nf,
         const struct natflow_dpi_app_meta *app, bool *app_exists,
         bool *context_cleared);
@@ -3048,7 +3048,7 @@ static int natflow_dpi_direction_index(unsigned char direction)
 	return -EINVAL;
 }
 
-static bool natflow_dpi_context_clear_locked(natflow_t *nf)
+static bool natflow_dpi_finish_locked(natflow_t *nf)
 {
 	bool active;
 
@@ -3056,8 +3056,11 @@ static bool natflow_dpi_context_clear_locked(natflow_t *nf)
 		return false;
 
 	active = (READ_ONCE(nf->status) & NF_FF_DPI_USE) != 0;
-	if (active)
-		simple_clear_bit(NF_FF_DPI_USE_BIT, &nf->status);
+	/* Both DPI consumers share one result and one waiting window.
+	 * URL logging and Host ACL retain their own completion bit.
+	 */
+	nf->status = (nf->status & ~NF_FF_DPI_USE) |
+	             NF_FF_L7_DPI_PACKET_DONE | NF_FF_L7_DPI_DOMAIN_DONE;
 	nf->dpi_byte_count[NF_FF_DIR_ORIGINAL] = 0;
 	nf->dpi_byte_count[NF_FF_DIR_REPLY] = 0;
 	nf->dpi_packet_count[NF_FF_DIR_ORIGINAL] = 0;
@@ -3079,16 +3082,17 @@ static bool natflow_dpi_commit_app_locked(natflow_t *nf,
 
 	if (READ_ONCE(nf->app_id) != NATFLOW_DPI_APP_UNKNOWN) {
 		*app_exists = true;
+	} else if (READ_ONCE(nf->status) & NF_FF_L7_DPI_PACKET_DONE) {
+		/* A concurrent host lookup may have started before expiry. */
+		return false;
 	} else if (cmpxchg(&nf->app_id, NATFLOW_DPI_APP_UNKNOWN, app->app_id) ==
 	           NATFLOW_DPI_APP_UNKNOWN) {
 		committed = true;
 	} else {
 		*app_exists = true;
 	}
-	if (committed || *app_exists) {
-		*context_cleared = natflow_dpi_context_clear_locked(nf);
-		simple_set_bit(NF_FF_L7_DPI_PACKET_DONE_BIT, &nf->status);
-	}
+	if (committed || *app_exists)
+		*context_cleared = natflow_dpi_finish_locked(nf);
 	return committed;
 }
 
@@ -3104,7 +3108,7 @@ void natflow_dpi_packet_context_abort(struct nf_conn *ct)
 		return;
 
 	spin_lock_bh(&ct->lock);
-	active = natflow_dpi_context_clear_locked(nf);
+	active = natflow_dpi_finish_locked(nf);
 	spin_unlock_bh(&ct->lock);
 	if (active)
 		atomic64_inc(&natflow_dpi_context_aborted);
@@ -3603,7 +3607,7 @@ unsigned int natflow_dpi_consume_packet_view(
 	consumer_mask &= view->consumer_mask & NATFLOW_L7_CONSUMER_DPI;
 	if (view->direction != NATFLOW_L7_DIR_ORIGINAL)
 		consumer_mask &= ~NATFLOW_L7_CONSUMER_DPI_DOMAIN;
-	if (!consumer_mask)
+	if (!(consumer_mask & NATFLOW_L7_CONSUMER_DPI_PACKET))
 		return 0;
 	if (!natflow_dpi_packet_direction_valid(view->direction))
 		return 0;
@@ -3622,17 +3626,6 @@ unsigned int natflow_dpi_consume_packet_view(
 	if (payload_linear_len > view->payload_len)
 		payload_linear_len = view->payload_len;
 
-	if (!(consumer_mask & NATFLOW_L7_CONSUMER_DPI_PACKET)) {
-		/* The original QNAME consumer can outlive packet classification. */
-		if (!natflow_dpi_dns_candidate(view->l4proto, view->direction, server_port))
-			return 0;
-		if (payload && payload_linear_len)
-			natflow_dpi_classify_dns_query(view->ct, payload,
-			                               min_t(unsigned int, payload_linear_len,
-			                                     NATFLOW_DPI_DNS_INSPECT_MAX),
-			                               view->l4proto, true);
-		return NATFLOW_L7_CONSUMER_DPI_DOMAIN;
-	}
 	if (!nf) {
 		atomic64_inc(&natflow_dpi_proto_no_session);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
@@ -3646,20 +3639,20 @@ unsigned int natflow_dpi_consume_packet_view(
 		goto out_unlock;
 	}
 	if (READ_ONCE(nf->app_id) != 0) {
-		if (natflow_dpi_context_clear_locked(nf))
+		if (natflow_dpi_finish_locked(nf))
 			atomic64_inc(&natflow_dpi_context_cleared_app);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
 	}
 	if (natflow_dpi_packet_is_terminal(view)) {
-		if (natflow_dpi_context_clear_locked(nf))
+		if (natflow_dpi_finish_locked(nf))
 			atomic64_inc(&natflow_dpi_context_cleared_transport);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
 	}
 
 	if (natflow_dpi_conntrack_packet_limit_exceeded(view->ct)) {
-		if (natflow_dpi_context_clear_locked(nf))
+		if (natflow_dpi_finish_locked(nf))
 			atomic64_inc(&natflow_dpi_context_cleared_acct_limit);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
@@ -3668,7 +3661,7 @@ unsigned int natflow_dpi_consume_packet_view(
 	machine_class_mask = natflow_dpi_candidate_machine_class_mask(
 	                         view->l4proto, server_port);
 	if (machine_class_mask == 0) {
-		if (natflow_dpi_context_clear_locked(nf))
+		if (natflow_dpi_finish_locked(nf))
 			atomic64_inc(&natflow_dpi_context_cleared_no_candidate);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
@@ -3729,7 +3722,7 @@ unsigned int natflow_dpi_consume_packet_view(
 	if (payload_app_result.excluded) {
 		if (inspected)
 			atomic64_inc(&natflow_dpi_packet_inspections[dir]);
-		if (natflow_dpi_context_clear_locked(nf))
+		if (natflow_dpi_finish_locked(nf))
 			atomic64_inc(&natflow_dpi_context_cleared_no_candidate);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
@@ -3780,13 +3773,13 @@ unsigned int natflow_dpi_consume_packet_view(
 		goto out_unlock;
 	}
 	if (machine_result.status == NATFLOW_DPI_NATIVE_MACHINE_EXCLUDED) {
-		if (natflow_dpi_context_clear_locked(nf))
+		if (natflow_dpi_finish_locked(nf))
 			atomic64_inc(&natflow_dpi_context_cleared_no_candidate);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
 	}
 	if (READ_ONCE(nf->app_id) != 0) {
-		if (natflow_dpi_context_clear_locked(nf))
+		if (natflow_dpi_finish_locked(nf))
 			atomic64_inc(&natflow_dpi_context_cleared_app);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
@@ -3796,7 +3789,7 @@ unsigned int natflow_dpi_consume_packet_view(
 	                 machine_class_mask, inspect_machine_class_mask,
 	                 view->payload_len, payload_linear_len);
 	if (context_result != NATFLOW_DPI_CONTEXT_WAIT) {
-		if (natflow_dpi_context_clear_locked(nf)) {
+		if (natflow_dpi_finish_locked(nf)) {
 			if (context_result == NATFLOW_DPI_CONTEXT_EXHAUSTED)
 				atomic64_inc(&natflow_dpi_context_cleared_budget);
 			else
@@ -3806,8 +3799,6 @@ unsigned int natflow_dpi_consume_packet_view(
 	}
 
 out_unlock:
-	if (done_mask & NATFLOW_L7_CONSUMER_DPI_PACKET)
-		simple_set_bit(NF_FF_L7_DPI_PACKET_DONE_BIT, &nf->status);
 	spin_unlock_bh(&view->ct->lock);
 	if (app_exists)
 		atomic64_inc(&natflow_dpi_proto_app_exists);

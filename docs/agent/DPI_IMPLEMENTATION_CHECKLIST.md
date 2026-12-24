@@ -40,7 +40,7 @@
 - 原生协议机器的方向约束必须由固定 dispatcher 分支明确编码。允许任一方向提供证据的机器不能因单个方向未命中而让整个 DPI packet consumer 提前终态；要求双向事实的机器必须使用有界、单调、幂等状态转换。
 - 只有等待方向或后续 packet 的原生机器才启用 bounded context；等待时设置 `NF_FF_DPI_USE`。每方向最多检查 4 个载荷包，方向耗尽后仍计入双向 8 个载荷包的等待窗口。第 8 包仍可命中。命中、已有 app、FIN/RST、窗口耗尽或 acct 双向总包数超过 256 时清除。无超时定时器，空载荷不推进窗口。
 - context 存续期间可同时设置 `NF_FF_L7_USE | NF_FF_DPI_USE`，但 arm/terminal 顺序不能出现 context 活跃而两个 busy bit 都未设置的窗口；已有非 0 `app_id` 时 packet consumer 应以 `APP_EXISTS` 终态。
-- 同一 conntrack 的原生协议机器、compact automaton、双向 packet/byte budget、`app_id`、context owner 和 DPI packet done 必须由 `ct->lock` 串行；terminal 必须在解锁前完成 app 提交、owner clear 和 done 写入，不能留下终态后重新 arm context 的窗口。事件分配和入队应放在解锁后，避免扩大 conntrack 临界区。
+- 同一 conntrack 的原生协议机器、compact automaton、双向 packet/byte budget、`app_id`、context owner 和 DPI packet done 必须由 `ct->lock` 串行；packet 终态必须在解锁前清理 owner 并写入两个 DPI done 位，不能再次 arm 或被迟到的域名提交覆盖。反向首包命中后应结束 DPI 等待，仍需等待的 URL/Host ACL 不得被提前完成。事件分配和入队应放在解锁后，避免扩大 conntrack 临界区。
 - IPv4/IPv6 TCP 只有 DPI packet consumer 激活时，只拉取有界前缀，HTTP 应用输入最多 512 字节，普通原生协议解析限于前 96 字节；只有 URL 或 DPI domain host consumer 激活时才允许按现有 HTTP/TLS producer 需求线性化完整 TCP payload。
 - IPv4、IPv6 和 bridge FORWARD hook 必须沿用 `IPS_NATFLOW_SKIP_BRIDGE` 去重，避免 `br_netfilter` 让同一包重复消费预算、推进 automaton 或累计统计；修改 hook 兼容包装时要覆盖旧内核 hook 签名。
 - 检查 LOCAL_IN 仅处理 original 方向的本机 DNS 查询，DNAT/REDIRECT 后端口取 original tuple。FORWARD 的 reply 只进入 DPI packet consumer；URL logger、Host ACL、HTTP/TLS/QUIC host producer 和 DNS QNAME domain 保持 original-only，除非后续单独修改并审核其外部行为。

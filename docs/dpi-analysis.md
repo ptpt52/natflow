@@ -1,6 +1,20 @@
 # Natflow DPI 实现分析
 
-分析基线为 `44cb13a`。本文区分源码行为、隔离转发实验和改进建议。部署命令见[使用手册](../README.md#dpi)，接口与并发约束见[系统规格](../SYSTEM_DESIGN_SPEC.md#dpi)。
+部署命令见[使用手册](../README.md#dpi)，接口与并发约束见[系统规格](../SYSTEM_DESIGN_SPEC.md#dpi)。
+
+## 修复后复测
+
+以下三项沿用基线实验的流量和虚拟机环境。运行时切换开关仍不扫描或清理既有连接。
+
+| 问题 | 修复方案 | 复测结果 |
+| --- | --- | --- |
+| 转发 DNS 超出方向预算 | [先检查方向预算再解析](../natflow_dpi.c#L3681)，首次 QNAME 仍可记录意图 | 实验 B 的正向检查从 255 次降至 4 次。单独测试中，第 5 个正向查询跳过，第 8 个载荷包是第 1 个应答，仍能识别 DNS |
+| 不对称流量等待过久 | [复用两个方向计数器](../natflow_dpi.c#L3256)，单向最多检查 4 个载荷包，总共等待 8 个载荷包 | 实验 B 的普通 UDP 在有、无 acct 时，经过 FORWARD 的包数分别从 257、300 降为 8。第 8 个载荷包之后才到达的证据不再参与 DPI |
+| packet 完成后 domain 仍占用快转发路径 | [在连接锁下同时结束两个 DPI 消费者](../natflow_dpi.c#L3051)，保留 URL 和 Host ACL 的独立状态 | 只开启 DPI 时，反向 SSH 首包命中、反向第 8 个未知载荷包、空 ACK 触发第 257 包兜底，三组在各自终态都观察到两个忙标记清零。开启 URL 后，SSH 命中仍保留 URL 等待，正向 HTTP 请求到达后才放行 |
+
+识别结果保存在 conntrack 扩展的 [`natflow_t.app_id`](../natflow.h#L118)。同一条 STUN 连接在 `events_clear` 和 `enable=0` 后分别从反向、正向观察，仍为 `app_id=4`。换源端口建立的新连接收到未知载荷后为 0。清理临时识别状态不会清除已提交的应用 ID。
+
+以下第 1 至 8 节保留 `44cb13a` 的原始分析、实验数据和当时的改进建议，方便对照修复前行为。
 
 **判断一个连接是否能快转发，需要分别看分类结果、DPI packet 状态和整个 L7 的等待状态。** 例如，服务端先发 SSH banner 后，连接已有 `app_id=2`，DPI packet 已完成。只要客户端尚未发送应用数据，DPI domain 仍可能等待 Host/SNI，连接继续走慢路径。
 
@@ -17,7 +31,7 @@ Natflow 在连接早期提取协议和应用证据，给一个 conntrack 连接�
 
 当前结果用于审计。DPI 负责写连接标签、统计和发布事件。Host ACL 在 URL Logger 路径里执行，认证和 QoS 也各有自己的判断条件。当前代码没有按这个 `app_id` 直接限速、阻断、路由或累计字节数的逻辑。一个连接上复用的多次请求共享同一个结果，因此用事件数统计应用使用次数或带宽会失真。
 
-源码入口包括[固定 ID 和事件定义](../natflow_dpi.h#L13)、[静态目录](../natflow_dpi.c#L189)、[URL 和 Host ACL 分发](../natflow_urllogger.c#L1324)。
+源码入口包括[固定 ID 和事件定义](../natflow_dpi.h#L13)、[静态目录](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L189)、[URL 和 Host ACL 分发](../natflow_urllogger.c#L1324)。
 
 ## 2. 从收包到完成识别
 
@@ -49,7 +63,7 @@ flowchart LR
 
 还有一条独立入口。IPv4/IPv6 `LOCAL_IN` 只处理 original 目的端口为 53 的 TCP/UDP 查询，适用于网关本机 DNS 以及 REDIRECT 到本机其他端口的 DNS。它不经过通用协议状态机，也没有配套的 `LOCAL_OUT` 应答分类。IPv6 只处理固定头后直接跟 TCP/UDP 的情形。
 
-对应[入口注册](../natflow_l7.c#L2445)、[转发分发](../natflow_l7.c#L2209)、[本机 DNS](../natflow_l7.c#L2304)、[消费者终态](../natflow_l7.c#L1004)和[逻辑端口](../natflow_l7.h#L81)。
+对应[入口注册](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L2445)、[转发分发](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L2209)、[本机 DNS](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L2304)、[消费者终态](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L1004)和[逻辑端口](../natflow_l7.h#L81)。
 
 ## 3. 证据如何竞争
 
@@ -69,7 +83,7 @@ HTTP 有两处解析逻辑。共享 L7 提取 GET、POST、HEAD 的 Host 和 URI
 | 首次 GET 为未知域名，第二次 GET 为 YouTube | `domain_lookups=1`，`domain_matches=0`，`matches_http=1` | 第二个请求由 packet 路径提交 |
 | 完整 ClientHello，或在 SNI 前的第 80 字节拆成两个有序段 | 两组均为 `matches_tls=1` | TLS 有专用拼接逻辑，不能外推到任意乱序或跨 CPU 情形 |
 
-对应[域名表查找](../natflow_dpi.c#L609)、[共享 HTTP](../natflow_l7.c#L2724)、[packet HTTP](../natflow_dpi.c#L885)、[应用特征](../natflow_dpi.c#L1103)和[TCP 分支](../natflow_l7.c#L1659)。
+对应[域名表查找](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L609)、[共享 HTTP](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L2724)、[packet HTTP](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L885)、[应用特征](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L1103)和[TCP 分支](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L1659)。
 
 ### 协议识别和多包状态
 
@@ -87,7 +101,7 @@ HTTP 有两处解析逻辑。共享 L7 提取 GET、POST、HEAD 的 Host 和 URI
 
 在同一连接上，`ct->lock` 串行化 packet 状态、预算和结果提交。`cmpxchg()` 保证 `app_id` 只从 0 提交一次。事件分配和队列操作在释放连接锁后执行。用“服务端先发 SSH banner，客户端再发送带 YouTube Host 的 HTTP 请求”构造证据冲突，得到 `matches_ssh=1`、`domain_matches=1`、`proto_app_exists=1`，总 `matches=1`。这验证了先提交者保留结果，也说明域名命中和成功分类应分开统计。
 
-对应[原生协议分发](../natflow_dpi.c#L3348)、[认领状态](../natflow_dpi.c#L2908)、[结果提交](../natflow_dpi.c#L3076)和[域名计数](../natflow_dpi.c#L1564)。
+对应[原生协议分发](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3348)、[认领状态](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L2908)、[结果提交](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3076)和[域名计数](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L1564)。
 
 ## 4. 哪些状态会阻止快转发
 
@@ -129,7 +143,7 @@ IPv4、IPv6 慢路径均先调用 `natflow_session_learn()`，再判断 `NF_FF_B
 
 ### DNS 预算偏差的直接原因
 
-在[转发 DPI 入口](../natflow_dpi.c#L3649)，原始目的端口为 53 的包先解析 query 或 response，并把 `inspected` 设为真。随后才取连接锁、检查 acct、读取当前方向剩余预算。预算耗尽后[方向掩码](../natflow_dpi.c#L3710)为零，DNS 识别结果无法提交，但[检查计数](../natflow_dpi.c#L3783)仍可增加。第 257 包走 acct 提前退出分支，因此计数也不能精确代表解析函数调用次数。
+在[转发 DPI 入口](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3649)，原始目的端口为 53 的包先解析 query 或 response，并把 `inspected` 设为真。随后才取连接锁、检查 acct、读取当前方向剩余预算。预算耗尽后[方向掩码](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3710)为零，DNS 识别结果无法提交，但[检查计数](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3783)仍可增加。第 257 包走 acct 提前退出分支，因此计数也不能精确代表解析函数调用次数。
 
 另一次关闭 acct 的验证中，先发送 9 个非 DNS 载荷，再在同一方向发送 1 个合法 DNS 查询。连接内计数停在 `4/0`，控制口 `packet_inspect_original=10`，`matches=0`。这定位了实际解析与提交预算的差异。本机 DNS 入口使用不同流程。
 
@@ -137,7 +151,7 @@ IPv4、IPv6 慢路径均先调用 `natflow_session_learn()`，再判断 `NF_FF_B
 
 让 TCP 服务端连续发送 150 段未知数据，客户端只回 ACK，启用 acct 并关闭 URL Logger。超过包数阈值后，观测到 `context_cleared_acct_limit=1`、`DPI_USE=0`、`L7_USE=1`，DPI domain 尚未完成。直到客户端方向 FIN 到达，L7 才释放等待。换成 SSH 服务端首包也会出现已分类和 L7 等待并存的窗口。
 
-对应[方向预算](../natflow_dpi.c#L3178)、[包数兜底](../natflow_dpi.c#L3323)、[TCP 空载荷处理](../natflow_l7.c#L1684)、[IPv4 快转发](../natflow_path.c#L2481)、[IPv6 快转发](../natflow_path.c#L3632)和[异步硬件准入](../natflow_async.h#L116)。
+对应[方向预算](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3178)、[包数兜底](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3323)、[TCP 空载荷处理](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L1684)、[IPv4 快转发](../natflow_path.c#L2481)、[IPv6 快转发](../natflow_path.c#L3632)和[异步硬件准入](../natflow_async.h#L116)。
 
 ## 5. 内存和 CPU 开销
 
@@ -152,7 +166,7 @@ IPv4、IPv6 慢路径均先调用 `natflow_session_learn()`，再判断 `NF_FF_B
 
 两项优化值得先测量。其一，未命中 HTTP 请求可能重复查静态域名表，且第二次查表位于连接锁内。其二，方向预算用完后，L7 仍可能在进入 packet 状态判断前准备载荷。优化时需要保留 PUT、后续完整 HTTP 请求以及独立 URL/Host ACL 的处理能力。
 
-对应[连接布局](../natflow.h#L106)、[载荷准备](../natflow_dpi.c#L3561)、[预算记账](../natflow_dpi.c#L3278)、[共享缓存](../natflow_l7.c#L86)和[TCP 数据准备](../natflow_l7.c#L1932)。
+对应[连接布局](../natflow.h#L106)、[载荷准备](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3561)、[预算记账](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L3278)、[共享缓存](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L86)和[TCP 数据准备](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_l7.c#L1932)。
 
 ## 6. 如何读统计和事件
 
@@ -165,7 +179,7 @@ IPv4、IPv6 慢路径均先调用 `natflow_session_learn()`，再判断 `NF_FF_B
 
 `/dev/natflow_dpi_queue` 只允许一个 reader。打开后需用同一文件描述符写入正数 `cache=N`，再用 poll/read 消费固定 78 字节的 v3 事件。事件包含原始五元组、证据方向、来源、应用和类别，`generation=3`、`rule_id=0`。时间戳按启动后秒数计算。`events_clear` 暂停生产、等待在途 hook、清队列和计数器，再恢复开关。它不会清除连接上的 `app_id`，也不会回放历史命中。
 
-对应[事件生产](../natflow_dpi.c#L1390)、[计数清理](../natflow_dpi.c#L1511)、[队列读取](../natflow_dpi.c#L1898)和[用户态解码示例](../tools/natflow-dpi-reader.c)。
+对应[事件生产](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L1390)、[计数清理](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L1511)、[队列读取](https://github.com/ptpt52/natflow/blob/44cb13ab4b61337911a64eb689100ac0ef1191be/natflow_dpi.c#L1898)和[用户态解码示例](../tools/natflow-dpi-reader.c)。
 
 ## 7. 后续工作优先级
 

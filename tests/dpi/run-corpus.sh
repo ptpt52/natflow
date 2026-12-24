@@ -879,6 +879,14 @@ write_ctl events_clear
 write_ctl enable=1
 
 if [ "$packet_limit_mode" = 1 ]; then
+	# Server-first SSH completes DPI before the client's HTTP Host arrives.
+	ssh_banner=5353482d322e302d4f70656e5353485f392e360d0a
+	http_get=474554202f20485454502f312e310d0a486f73743a207777772e796f75747562652e636f6d0d0a0d0a
+	inject_case tcp reply 46007 "seq:r$ssh_banner,s$http_get"
+	[ "$(field matches_ssh)" -eq 1 ] && [ "$(field domain_lookups)" -eq 0 ] ||
+		fail "DPI domain lookup continued after the SSH reply classified the flow"
+	write_ctl events_clear
+
 	# Reuse one tuple. The fifth query is valid but past the original budget.
 	for i in 1 2 3 4; do
 		inject_case udp original 53 00 46004
