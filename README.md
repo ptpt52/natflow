@@ -957,7 +957,9 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogge
 
 ## DPI 应用与协议分类
 
-需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 19 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。`enable=1` 会直接激活 DPI host/packet consumer 并运行全部内置分类器，不需要任何运行时规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时直接写固定 `app_id` 和 category；钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可由 nDPI 来源的直接 payload 签名终态。`/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中：URL 失败不会关闭 DPI，DPI packet 结束不会关闭仍在等待 Host/SNI 的 DPI domain，DPI domain 完成也不会影响 URL；当前 active consumer 全部完成后才释放 fast path，并设置 `IPS_NATFLOW_L7_HANDLED` 作为后续包的 L7_SKIP 快速短路 hint。
+需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 19 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。`enable=1` 会直接激活 DPI host/packet consumer 并运行全部内置分类器，不需要任何运行时规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
+
+`/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI packet 结束后，DPI domain 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
 
 完整 L7 pipeline 继续只运行在 IPv4/IPv6/bridge `FORWARD`。DPI 另有
 IPv4/IPv6 `LOCAL_IN` DNS-only 入口，用于发往本机 dnsmasq/unbound 的
@@ -972,9 +974,9 @@ tuple。TCP SYN、ACK 等零 payload 包不会提前终态，LOCAL_OUT 应答当
 
 原生协议识别需要等待后续报文时，连接会设置 `NF_FF_DPI_USE`。`app_id` 是唯一分类结果。等待期间的状态和并发约束见[固定 DPI 状态机设计](DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。
 
-- 每个方向最多检查 4 个带 payload 的包。没有按秒计的识别超时。
-- 连接带有 conntrack accounting 扩展时，双向累计包数超过 256 会结束等待。第 256 包仍可等待，第 257 包触发兜底。
-- `net.netfilter.nf_conntrack_acct` 控制新连接是否分配该扩展。已有连接缺少扩展且所需方向一直没有 payload 时，等待状态可能保留到连接结束。
+- `FORWARD` 的 DPI packet 识别预算为每方向 4 个带 payload 的包。一个方向用完后仍可等待另一方向。两边都用完才因预算结束等待。没有按秒计的识别超时。
+- 当前转发 DNS 有一处例外。原始目的端口为 53 时，DNS 解析先于方向预算检查。若另一方向仍在等待，已用完预算的方向仍可能解析并增加 `packet_inspect_*`，但不能再提交该方向的 DNS 协议结果。本机 DNS 使用单独的 `LOCAL_IN` 处理流程。
+- `net.netfilter.nf_conntrack_acct` 控制新连接是否分配 accounting 扩展。有该扩展且 DPI packet 仍在处理时，双向总包数超过 256 会结束 packet 等待。第 256 包仍可等待，第 257 包触发兜底。URL 和 DPI domain 可能仍在等待正向 Host/SNI，此时快转发仍需等待。缺少扩展且另一方向预算始终未耗尽时，未命中的连接可能一直等到连接结束。
 
 reply 方向只进入 DPI packet consumer；URL logger、Host ACL、HTTP/TLS/QUIC host 和 DNS QNAME domain 仍只处理 original。DNS reply 必须通过 response header 和第一问结构校验，其他原生协议机器也必须匹配 payload 证据，端口不会直接产生分类。
 
@@ -1013,7 +1015,8 @@ cat /dev/natflow_dpi_ctl
 - B 级原生协议机器仍为 audit-only：除原有文本、数据库和 Microsoft 协议外，NTP、SNMP、RADIUS、LDAP 和 CoAP 使用任一端点端口加结构/长度证据；TFTP RRQ/WRQ 需要端点 69，严格 OACK 支持动态 TID；NFS 使用 RPC record/program/version，不限制端口。强结构 network/NFS parser 先于 WireGuard/uTP，避免合法 RPC 或基础协议被较弱的 uTP 头抢先分类。BER length 拒绝 indefinite、超过 4 字节、非最短编码和越界。SOCKS4/5 必须先看到 original negotiation，再由 reply 的固定应答终态，claimed 后只运行 SOCKS machine。RDP 仍要求 original request 与 reply confirm 两个事实汇合。新增协议复用现有 TEXT/BINARY machine class，不扩大 context。
 - nDPI payload App 机器在任一方向识别：钉钉 TCP 固定前缀、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP magic、Spotify TCP/双端 57621 UDP、Zoom 任一端点 8801..8810 的 UDP SFU 前缀；WhatsApp TCP 的新前缀可在同一方向的既有 4 包预算内连续匹配，首段至少需要 2 个匹配字节才认领 machine，旧前缀单包终态。它们不新增 detector 表，也不扩大 `natflow_t` 的 8 字节 context。
 - `cat /dev/natflow_dpi_ctl` 中，`matches`/`matches_*` 统计全部分类终态，不依赖 queue reader；`events`/`events_*` 只统计成功入队，`events_suppressed` 表示没有 reader 或 `cache=0`，`events_lost` 表示分配失败或队列已满。稳定采样区间内应满足 `matches = events + events_suppressed + events_lost`；新的并发 producer 在 match 计数和最终入队结果之间仍允许短暂不一致，`events_clear` 返回后不会混入复位前 producer 的延迟结果。
-- `domain_lookups`/`domain_matches` 统计 静态域名查找和产生应用终态的命中；`dns_app_intents` 统计 QNAME 命中静态应用域名但未写 resident app 的次数；`packet_inspect_original/reply` 按实际进入有界 App/协议 parser 的 packet 计数，每包最多增加一次，不按机器数量累加；`packet_match_original/reply` 统计直接 App/协议证据方向。
+- `domain_lookups` 统计共享域名分类入口的查找。`domain_matches` 在尝试提交应用前计数，即使该连接已有其他 `app_id` 也可能增加。DPI packet 内的 HTTP Host 查表不经过这两个计数器。
+- `dns_app_intents` 统计参与域名分类且命中静态应用域名的 QNAME。DNS 连接完成分类后，复用该连接的后续查询不会逐条计数。`packet_inspect_original/reply` 按进入 App/协议解析的包计数，每包最多增加一次。`packet_match_original/reply` 记录直接 App/协议证据方向。
 - `context_armed` 和各 `context_cleared_*` 记录 bounded context 的累计状态转换；`context_cleared_acct_limit` 表示 acct 双向包数首次超过 256 时清除了活跃 context，`events_clear` 会把它复位。`context_aborted` 表示 L7 强制终态清理。conntrack 自然销毁不会回调 DPI，因此这些累计值不能相减推导当前活跃 context 数。`proto_no_session` 和 `proto_app_exists` 解释原生协议机器未产生新分类结果的原因；固定映射不存在 `proto_no_rule`。
 
 可运行 `tools/natflow-dpi-ctl-smoke.sh` 验证 enable、catalog、`events_clear`、未知命令以及全部已删除规则命令。脚本会清空事件统计并临时切换 enable，退出时恢复原 enable 状态。
