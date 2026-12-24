@@ -241,7 +241,8 @@ AI 重建时必须保留换行结束、上述长度上限、per-open 半行状�
 | `-ENOENT` | 用户控制命令找不到指定 fakeuser。 |
 | `-ENODEV` | vline/relay 应用时找不到配置的 endpoint 设备。 |
 | `-EAGAIN` | 分批扫描尚未完成、暂时无可读数据、互斥锁被信号中断等。 |
-| `-EBUSY` | `/dev/natflow_userinfo_queue`、`/dev/natflow_urllogger_queue` 或 `/dev/natflow_dpi_queue` 已有 reader。 |
+| `-EBUSY` | 事件队列已有 reader，或尝试在连接扫描结束前切换 DPI 输出格式。 |
+| `-EOPNOTSUPP` | 例如未编译 DPI 时向 `natflow_conntrackinfo_ctl` 写入 `dpi=1`。 |
 | `-EBADF` | 读接口缺少 per-open 私有数据。 |
 
 读接口分为三类：
@@ -504,10 +505,14 @@ simple QoS 是首个 userinfo hotplug consumer：
 - 扫描 conntrack hash。
 - 跳过 reply 方向、已过期 conntrack、fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`)。
 - 输出类似 `/proc/net/nf_conntrack` 的文本，包括 l3/l4、超时、tuple、协议私有状态、acct、`[UNREPLIED]`、`[ASSURED]`、mark、use 等。
+- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `app_id=%u category_id=%u dpi_state=%s`，为每行额外预留两个十进制 u32、最长状态名及分隔符的空间。
+- 在持有 conntrack 引用期间，用 `natflow_session_get_safe()` 读取已有会话。在 `ct->lock` 下只复制 `app_id` 和 `status`，锁外按固定目录查询类别并格式化。查询不创建会话、不修改包处理状态、不读事件队列。类别 ID 不常驻连接，目录中查不到时为 0。
+- 状态按优先级取值。非零 `app_id` 为 `matched`。否则 `NF_FF_L7_DPI_PACKET_DONE` 为 `unknown`，`NF_FF_DPI_USE` 为 `pending`，其余情况（含无会话）为 `untracked`。共享的 `NF_FF_L7_USE` 也可能由 URL 或 Host ACL 持有，不能据此推断 DPI 正在等待。全局开关不改变快照判定。
 
 写命令：
 
-- 只识别精确命令 `kickall`；调用者必须在 `init_net` 所属 user namespace
+- `dpi=1` 和 `dpi=0` 选择当前 open 的扩展或默认格式。输入按行解析，值非法返回 `-EINVAL`，未编译 `CONFIG_NATFLOW_DPI` 时开启返回 `-EOPNOTSUPP`。格式与扫描游标共用 `user->lock`。从开始扫描到返回 EOF 期间更改格式返回 `-EBUSY`，重复选择当前格式成功。EOF 重置游标并保留格式，独立 open 互不影响。
+- 精确命令 `kickall` 要求调用者在 `init_net` 所属 user namespace
   中具有 `CAP_NET_ADMIN`，否则返回 `-EPERM`。
 - `kickall` 通过 conntrack core cleanup iterator 同步删除 `init_net` 中除
   fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`) 外的所有
@@ -711,7 +716,7 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 - `status`：`NF_FF_*` 状态位。
 - `rroute[2]`：两个方向的 `natflow_route_t`。
 - `ppp[2]`：逻辑 PPP 接口的 ifindex，索引与 `rroute[]` 一致，用于接口补账。
-- `app_id`：DPI 的常驻应用分类结果；`0` 表示 unknown、未分类或没有结果。当前 L7 shared hook 在解析前会先确保 natflow session；静态域名应用和固定原生协议/App machine 只有在结构化证据终态时写入非 0 `app_id`，其他 DPI 细节只进入事件。
+- `app_id` 是 DPI 的常驻应用分类结果。L7 shared hook 在解析前先确保 natflow session，静态域名和固定协议或应用状态机只在确认命中后提交非零 ID。连接快照结合状态位解释 `app_id=0`，证据来源和方向见 DPI 事件。
 - `dpi_byte_count[2]`、`dpi_packet_count[2]`、`dpi_automaton`：仅在 `NF_FF_DPI_USE` 有效，保存 8 字节有效瞬态方向状态；16 位 automaton 编码存放在自然对齐的 32 位 `dpi_automaton` 中，高 16 位保留为零。`bit15=0` 时低 8 位保存 discovery machine-class mask，`bit15=1` 时 `bits14..8` 保存 claimed machine、`bits7..0` 保存 state。RDP、SOCKS 和 WhatsApp 使用 claimed machine，整个 32 位存储 word 通过 `cmpxchg()` 更新；这些字段不属于分类结果或事件 ABI。
 
 重要 `NF_FF_*` 位：

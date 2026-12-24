@@ -45,6 +45,22 @@ sudo tests/dpi/run-corpus.sh --ipv6 tests/dpi/cases/*.cases
 IPv6 mode uses documentation-prefix addresses, `ip6tables`, and the IPv6
 forwarding sysctl. It verifies the full 16-byte original tuple in each event.
 
+## Connection snapshots
+
+Run these tests on the same isolated host with `dd` and read/write access to
+[`/dev/natflow_conntrackinfo_ctl`](../../README.md#conntrack).
+
+```sh
+sudo tests/dpi/run-corpus.sh --conntrack
+sudo tests/dpi/run-corpus.sh --ipv6 --conntrack
+```
+
+The test reads a connection created with DPI disabled, follows an unknown UDP
+flow from `pending` to `unknown`, and checks the app and category IDs for STUN
+and YouTube. It verifies that a match survives clearing events and disabling
+DPI. It also checks independent opens, invalid input, a one-byte read, mode
+changes during a scan and after EOF, and repeated scans on the same fd.
+
 ## Local DNS and packet limits
 
 Locally terminated DNS has a separate IPv4 integration test.

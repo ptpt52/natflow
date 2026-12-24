@@ -6,6 +6,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 CTL=${NATFLOW_DPI_CTL:-/dev/natflow_dpi_ctl}
 QUEUE=${NATFLOW_DPI_QUEUE:-/dev/natflow_dpi_queue}
+CONNTRACK_CTL=${NATFLOW_CONNTRACK_CTL:-/dev/natflow_conntrackinfo_ctl}
 ACCT_CTL=${NATFLOW_CONNTRACK_ACCT_CTL:-/proc/sys/net/netfilter/nf_conntrack_acct}
 CC=${CC:-cc}
 CLIENT_IP=198.18.0.2
@@ -30,6 +31,7 @@ PRESSURE_CACHE_DEFAULT=8
 PRESSURE_EVENTS_DEFAULT=32
 PRESSURE_PORT_BASE=42000
 PRESSURE_PAYLOAD=000100002112a442000102030405060708090a0b
+YOUTUBE_GET=474554202f20485454502f312e310d0a486f73743a207777772e796f75747562652e636f6d0d0a0d0a
 STREAM_CACHE_DEFAULT=64
 STREAM_EVENTS_DEFAULT=128
 STREAM_PARALLEL_DEFAULT=16
@@ -53,6 +55,7 @@ stream_cache=$STREAM_CACHE_DEFAULT
 stream_events=$STREAM_EVENTS_DEFAULT
 stream_parallel=$STREAM_PARALLEL_DEFAULT
 ipv6_mode=0
+conntrack_mode=0
 packet_limit_mode=0
 tcp_ack_server_pid=
 tcp_ack_client_pid=
@@ -64,6 +67,7 @@ usage()
 Usage: $0 case-file [case-file ...]
        $0 --check case-file [case-file ...]
        $0 --ipv6 case-file [case-file ...]
+       $0 [--ipv6] --conntrack
        $0 --queue-pressure [cache [generated]]
        $0 --queue-stream [cache [generated [parallel]]]
        $0 --packet-limit
@@ -545,6 +549,63 @@ inject_case()
 	wait "$server_pid" || fail "traffic server failed"
 }
 
+expect_conntrack_dpi()
+{
+	awk -v tuple="sport=$1 dport=$2 " \
+		-v fields="app_id=$3 category_id=$4 dpi_state=$5 " '
+		index($0, tuple) { seen++; if (index($0, fields)) matched++ }
+		END { exit !(seen == 1 && matched == 1) }
+	' <&3 || fail "expected $5 ($3/$4) on $1 -> $2"
+}
+
+expect_plain_conntrack()
+{
+	awk '/ (app_id|category_id|dpi_state)=/ { bad++ }
+		END { exit (NR == 0 || bad) }' ||
+		fail "missing conntrack rows or unexpected DPI fields"
+}
+
+check_conntrack()
+{
+	# Avoid stale tuples when re-running the test on the same host.
+	base=$((47000 + ($$ % 1000) * 4))
+	write_ctl enable=0
+	inject_case udp original 46100 00 "$base"
+	write_ctl enable=1
+	inject_case udp original 46100 00 "$((base + 1))"
+	inject_case udp original 46100 "$PRESSURE_PAYLOAD" "$((base + 2))"
+	inject_case tcp original 46101 "$YOUTUBE_GET" "$((base + 3))"
+
+	exec 3<>"$CONNTRACK_CTL"
+	if printf 'dpi=2\n' >&3 2>/dev/null; then
+		fail "invalid DPI display mode accepted"
+	fi
+	printf 'dpi=1\n' >&3
+	expect_plain_conntrack <"$CONNTRACK_CTL"
+	dd bs=1 count=1 <&3 >"$TMP_DIR/first" 2>/dev/null
+	if printf 'dpi=0\n' >&3 2>/dev/null; then
+		fail "format changed during a short read"
+	fi
+	cat <&3 >>"$TMP_DIR/first"
+	awk '!/^ipv[46] .* dpi_state=[a-z]+ use=[0-9]+$/ { bad++ }
+		END { exit (NR < 4 || bad) }' "$TMP_DIR/first" ||
+		fail "incomplete extended conntrack rows after a short read"
+	expect_conntrack_dpi "$base" 46100 0 0 untracked
+	expect_conntrack_dpi "$((base + 1))" 46100 0 0 pending
+	expect_conntrack_dpi "$((base + 2))" 46100 4 4 matched
+	expect_conntrack_dpi "$((base + 3))" 46101 4097 11 matched
+	for i in 2 3 4 5 6 7 8; do
+		inject_case udp original 46100 00 "$((base + 1))"
+	done
+	expect_conntrack_dpi "$((base + 1))" 46100 0 0 unknown
+	write_ctl events_clear
+	write_ctl enable=0
+	expect_conntrack_dpi "$((base + 2))" 46100 4 4 matched
+	printf 'dpi=0\n' >&3
+	expect_plain_conntrack <&3
+	exec 3>&-
+}
+
 inject_pressure()
 {
 	count=$1
@@ -729,6 +790,16 @@ if [ "$1" = --ipv6 ]; then
 	esac
 fi
 
+if [ "${1:-}" = --conntrack ]; then
+	conntrack_mode=1
+	shift
+	[ "$#" -eq 0 ] || fail "conntrack mode accepts no arguments"
+	if [ ! -r "$CONNTRACK_CTL" ] || [ ! -w "$CONNTRACK_CTL" ]; then
+		fail "$CONNTRACK_CTL is not readable and writable"
+	fi
+	need_command dd
+fi
+
 if [ "${1:-}" = --packet-limit ]; then
 	packet_limit_mode=1
 	shift
@@ -878,11 +949,17 @@ write_ctl enable=0
 write_ctl events_clear
 write_ctl enable=1
 
+if [ "$conntrack_mode" = 1 ]; then
+	check_conntrack
+	finish_cleanup
+	printf 'PASS: conntrack DPI snapshots and per-open format\n'
+	exit 0
+fi
+
 if [ "$packet_limit_mode" = 1 ]; then
 	# Server-first SSH completes DPI before the client's HTTP Host arrives.
 	ssh_banner=5353482d322e302d4f70656e5353485f392e360d0a
-	http_get=474554202f20485454502f312e310d0a486f73743a207777772e796f75747562652e636f6d0d0a0d0a
-	inject_case tcp reply 46007 "seq:r$ssh_banner,s$http_get"
+	inject_case tcp reply 46007 "seq:r$ssh_banner,s$YOUTUBE_GET"
 	[ "$(field matches_ssh)" -eq 1 ] && [ "$(field domain_lookups)" -eq 0 ] ||
 		fail "DPI domain lookup continued after the SSH reply classified the flow"
 	write_ctl events_clear

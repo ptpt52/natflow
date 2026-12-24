@@ -159,6 +159,7 @@ struct natflow_dpi_event_hdr {
 
 extern int natflow_dpi_init(void);
 extern void natflow_dpi_exit(void);
+extern unsigned int natflow_dpi_category_by_id(unsigned int app_id);
 extern int natflow_dpi_consumer_enabled(void);
 extern int natflow_dpi_host_consumer_enabled(void);
 extern int natflow_dpi_packet_consumer_enabled(void);

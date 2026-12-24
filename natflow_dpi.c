@@ -581,6 +581,22 @@ natflow_dpi_app_by_id(unsigned int app_id)
 	}
 }
 
+/* Snapshot lookup covers both protocols and brands. Protocol numbers are
+ * internal and need not match the published application IDs.
+ */
+unsigned int natflow_dpi_category_by_id(unsigned int app_id)
+{
+	unsigned int i;
+
+	if (app_id != NATFLOW_DPI_APP_UNKNOWN) {
+		for (i = 0; i < ARRAY_SIZE(natflow_dpi_app_catalog); i++) {
+			if (natflow_dpi_app_catalog[i].app_id == app_id)
+				return natflow_dpi_app_catalog[i].category_id;
+		}
+	}
+	return NATFLOW_DPI_CATEGORY_UNKNOWN;
+}
+
 static int natflow_dpi_app_catalog_validate(void)
 {
 	unsigned int i;

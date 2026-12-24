@@ -40,6 +40,7 @@
 #include "natflow_control.h"
 #include "natflow_common.h"
 #include "natflow_conntrack.h"
+#include "natflow_dpi.h"
 #include "natflow_path.h"
 
 static const int number_of_devices = 1;
@@ -55,6 +56,8 @@ struct conntrackinfo {
 };
 #define CONNTRACKINFO_MEMSIZE ALIGN(sizeof(struct conntrackinfo), 4096)
 #define CONNTRACKINFO_DATALEN (CONNTRACKINFO_MEMSIZE - sizeof(struct conntrackinfo))
+#define CONNTRACKINFO_LINE_MAX 448
+#define CONNTRACKINFO_DPI_EXTRA sizeof("app_id=4294967295 category_id=4294967295 dpi_state=untracked ")
 
 struct conntrackinfo_user {
 	struct natflow_ctl_input input;
@@ -63,6 +66,7 @@ struct conntrackinfo_user {
 	unsigned int next_bucket;
 	unsigned int count;
 	unsigned int status;
+	bool show_dpi;
 };
 
 static int conntrackinfo_kickall_match(struct nf_conn *ct, void *data)
@@ -95,6 +99,27 @@ static int conntrackinfo_apply_line(struct file *file, char *data)
 {
 	int err = 0;
 
+	if (strncmp(data, "dpi=", 4) == 0) {
+		struct conntrackinfo_user *user = file->private_data;
+		bool enable = strcmp(data, "dpi=1") == 0;
+
+		if (!enable && strcmp(data, "dpi=0") != 0)
+			return -EINVAL;
+#ifndef CONFIG_NATFLOW_DPI
+		if (enable)
+			return -EOPNOTSUPP;
+#endif
+		/* Never mix two formats in a partially consumed scan. */
+		mutex_lock(&user->lock);
+		if (enable != user->show_dpi &&
+		        (user->status || user->next_bucket || !list_empty(&user->head)))
+			err = -EBUSY;
+		else
+			user->show_dpi = enable;
+		mutex_unlock(&user->lock);
+		return err;
+	}
+
 	if (strcmp(data, "kickall") == 0) {
 		if (!ns_capable(init_net.user_ns, CAP_NET_ADMIN))
 			return -EPERM;
@@ -108,15 +133,10 @@ static int conntrackinfo_apply_line(struct file *file, char *data)
 #ifdef CONFIG_NATFLOW_PATH
 		natflow_path_kickall_end();
 #endif
-		goto done;
+		return 0;
 	}
 
 	NATFLOW_println("ignoring line: [%s]", data);
-	if (err != 0) {
-		return err;
-	}
-
-done:
 	return 0;
 }
 
@@ -214,6 +234,35 @@ static const char* l4proto_name(u16 proto)
 }
 
 
+#ifdef CONFIG_NATFLOW_DPI
+static unsigned int conntrackinfo_print_dpi(char *buf, struct nf_conn *ct)
+{
+	natflow_t *nf = natflow_session_get_safe(ct);
+	unsigned int app_id = NATFLOW_DPI_APP_UNKNOWN;
+	unsigned int status = 0;
+	const char *state;
+
+	if (nf) {
+		/* Pair the result with the completion bits from the same update. */
+		spin_lock_bh(&ct->lock);
+		app_id = nf->app_id;
+		status = READ_ONCE(nf->status);
+		spin_unlock_bh(&ct->lock);
+	}
+	if (app_id)
+		state = "matched";
+	else if (status & NF_FF_L7_DPI_PACKET_DONE)
+		state = "unknown";
+	else if (status & NF_FF_DPI_USE)
+		state = "pending";
+	else
+		state = "untracked";
+
+	return sprintf(buf, "app_id=%u category_id=%u dpi_state=%s ",
+	               app_id, natflow_dpi_category_by_id(app_id), state);
+}
+#endif
+
 /* read one and clear one */
 static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
                                   size_t count, loff_t *ppos)
@@ -241,7 +290,10 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 		const struct nf_conntrack_tuple *tuple;
 		struct nf_conn_acct *acct;
 		struct nf_conn_counter *counter;
+		unsigned int line_max = CONNTRACKINFO_LINE_MAX;
 
+		if (user->show_dpi)
+			line_max += CONNTRACKINFO_DPI_EXTRA;
 		user->status = 1;
 		rcu_read_lock();
 
@@ -268,7 +320,7 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 					continue;
 				}
 
-				if (!ct_i || ct_i->len + 448 > CONNTRACKINFO_DATALEN) {
+				if (!ct_i || ct_i->len + line_max > CONNTRACKINFO_DATALEN) {
 					ct_i = kmalloc(CONNTRACKINFO_MEMSIZE, GFP_ATOMIC);
 					if (!ct_i) {
 						nf_ct_put(ct);
@@ -524,6 +576,10 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 				ct_i->len += sprintf(ct_i->data + ct_i->len, "mark=%u ", ct->mark);
 #endif
 
+#ifdef CONFIG_NATFLOW_DPI
+				if (user->show_dpi)
+					ct_i->len += conntrackinfo_print_dpi(ct_i->data + ct_i->len, ct);
+#endif
 				ct_i->len += sprintf(ct_i->data + ct_i->len, "use=%u\n", REFCOUNT_read(&ct->ct_general.use));
 
 				nf_ct_put(ct);
@@ -590,6 +646,7 @@ static int conntrackinfo_open(struct inode *inode, struct file *file)
 	user->next_bucket = 0;
 	user->count = 0;
 	user->status = 0;
+	user->show_dpi = false;
 	INIT_LIST_HEAD(&user->head);
 
 	file->private_data = user;

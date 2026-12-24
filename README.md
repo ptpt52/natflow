@@ -323,7 +323,7 @@ natflow 对各端口组合使用同一套双向请求，由 ZTE 驱动根据实�
 | [`/dev/natflow_userinfo_ctl`](#userinfo) | 基础 | 用户快照、认证状态、单用户限速、踢用户 |
 | [`/dev/natflow_userinfo_queue`](#userinfo-events) | 基础 | 用户认证和来源变化事件 |
 | [`/dev/natflow_qos_ctl`](#qos) | 基础 | 全局 QoS 规则、缓存延迟和 classid 模式 |
-| [`/dev/natflow_conntrackinfo_ctl`](#conntrack) | 基础 | 连接快照和连接清理 |
+| [`/dev/natflow_conntrackinfo_ctl`](#conntrack) | 基础 | 连接快照、可选 DPI 分类和连接清理 |
 | [`/dev/hostacl_ctl`](#hostacl) | URLLOGGER | 主机访问规则和默认动作 |
 | [`/dev/natflow_urllogger_queue`](#url) | URLLOGGER | URL、SNI 和 ACL 事件 |
 | [`/proc/sys/urllogger_store/*`](#url) | URLLOGGER | URL 与 Host ACL 开关、合并窗口、队列条数 |
@@ -957,6 +957,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogge
 
 ## DPI 应用与协议分类
 
+要查一条现有连接识别出了什么应用，可直接读取[带 DPI 字段的连接快照](#conntrack)。要订阅后续命中事件，使用 `/dev/natflow_dpi_queue`。
+
 需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 19 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。`enable=1` 会直接激活 DPI host/packet consumer 并运行全部内置分类器，不需要任何运行时规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
 
 `/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI domain 未命中时，DPI packet 仍可继续识别。DPI packet 命中或结束等待时，DPI domain 也随之结束。若 URL Logger 已启用，URL 和 Host ACL 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
@@ -1099,6 +1101,32 @@ cat /dev/natflow_conntrackinfo_ctl
 ```
 
 该接口按批输出 L3/L4 协议、地址端口、timeout、计数和状态标记。支持短读，零长度读取不推进游标。大表扫描若返回 `EAGAIN`，采集程序应在同一 fd 上继续读取，普通 `cat` 可能提前退出。读到 EOF 后再次读取会从表头开始。
+
+### 查询连接的 DPI 分类
+
+编译了 `CONFIG_NATFLOW_DPI` 时，可以用同一个读写 fd 开启扩展输出。下面的命令适合查看小表。
+
+```sh
+(
+    exec 3<>/dev/natflow_conntrackinfo_ctl
+    printf 'dpi=1\n' >&3 && cat <&3
+)
+```
+
+每条连接的正反向共用一个分类结果。在行尾的 `use=` 前增加三个字段，例如 YouTube 连接会显示 `app_id=4097 category_id=11 dpi_state=matched`。两个 ID 均为十进制。应用目录中的 `0x1001` 等于十进制的 `4097`。
+
+| `dpi_state` | 含义 | `app_id` / `category_id` |
+| --- | --- | --- |
+| `matched` | 已提交第一个识别结果 | 应用或协议 ID / 目录中的类别 ID |
+| `pending` | 连接仍保留 DPI 识别上下文 | 0 / 0 |
+| `unknown` | DPI 已结束，未识别出应用 | 0 / 0 |
+| `untracked` | 没有可见的 DPI 状态，例如尚未开始检测或没有 Natflow 会话 | 0 / 0 |
+
+`dpi=1` 只选择当前打开实例的显示格式，不会开启[全局 DPI 识别](#dpi)或消费事件。清空事件或关闭识别后，存活连接上已提交的结果仍可查到。快照反映逐条读取时的状态，快转发的包数和字节数可能延迟回写。
+
+独立打开的 fd 默认保持原格式。读到 EOF 后可继续使用同一格式，或写入 `dpi=0` 恢复默认格式。扫描途中切换格式返回 `EBUSY`，无效的 `dpi=` 值返回 `EINVAL`。未编译 DPI 时，`dpi=1` 返回 `EOPNOTSUPP`。
+
+### 清理连接
 
 **以下命令会中断现有连接，可能断开远程管理会话。**
 
