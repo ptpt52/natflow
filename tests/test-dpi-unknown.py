@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Exercise the offline report and replay the target-side read protocol without SSH."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+tool = root / "tools/natflow-dpi-unknown.py"
+rules = root / "natflow_dpi_lib.c"
+client, server = "192.0.2.8", "198.51.100.9"
+v6client, v6server = "2001:db8::1", "2001:db8::2"
+
+
+def live(port, **extra):
+    return dict({"dpi_state": "unknown", "app_id": 0, "protocol": 6, "user_ip": client,
+                 "upload_dir": 0, "original": {"src": client, "sport": port, "dst": server,
+                 "dport": 443, "bytes": "65535"}, "reply": {"bytes": "1"}}, **extra)
+
+
+def url(port, name, kind="HTTPS", src=client, dst=server, stamp="2026-01-01 00:00:00"):
+    return f'{stamp},-,{src},{port},{dst},443,-,-,{kind},-,-,"{name}/private?secret=1"\n'
+
+
+with tempfile.TemporaryDirectory() as directory:
+    tmp = Path(directory)
+    raw, closed, log = (tmp / name for name in ("raw.json", "closed", "url.log"))
+    rows = [live(1, upload_dir=1, user_ip="192.0.2.9"),
+            live(2, dpi_end="transport", dpi_miss="http"), live(3), live(4), live(5),
+            live(6, user_ip=None), live(7, upload_dir=None), live(8, reply={"bytes": None}),
+            live(9, dpi_state="matched", app_id=1), live(10, dpi_state="pending"),
+            live(11, dpi_state="untracked"), live(12, reply={"bytes": "0"})]
+    data = {"meta": {"library_generation": 2}, "connections": rows, "history": [{"app_id": 0}]}
+    raw.write_text(json.dumps(data))
+    header = "# min_bytes=1024 recorded=3 capacity=2\n"
+    first = (f"ended=100 protocol=17 user_ip={v6client} src={v6client} dst={v6server} "
+             "sport=7 dport=443 upload_dir=1 upload_bytes=18446744073709551615 "
+             "download_bytes=1 dpi_end=budget dpi_miss=quic\n")
+    second = (f"ended=90 protocol=6 user_ip={client} src={client} dst={server} "
+              "sport=5 dport=443 upload_dir=0 upload_bytes=10 download_bytes=2000 "
+              "dpi_end=no_candidate dpi_miss=none\n")
+    closed.write_text(header + first + second)
+    log.write_text(url(1, "YouTu.Be.") + url(2, "conflict.invalid") +
+                   url(3, "youtu.be") + url(3, "multiple.invalid") + url(4, "notyoutube.com") +
+                   url(5, "reused.invalid") + url(7, "m.youtube.com", "QUIC", "2001:db8:0::1", v6server))
+
+    def run(*args, offline=True, valid=True):
+        opts = ["--snapshot", raw] if offline else []
+        r = subprocess.run([sys.executable, tool, "--json", *opts, *args], text=True,
+                           capture_output=True, cwd=tmp, env=dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"]))
+        assert (r.returncode == 0) == valid and "Traceback" not in r.stderr, r.stderr
+        assert "secret" not in r.stdout and "private" not in r.stdout
+        if valid:
+            return json.loads(r.stdout)
+
+    opts = ["--closed", closed, "--url-log", log, "--rules", rules]
+    result = run(*opts)
+    meta = result["meta"]
+    assert meta["library_generation"] == 2 and meta["closed"]["overwritten"] == 1
+    assert meta["qualifying"] == meta["returned"] == 6 and meta["live_skipped"] == 3
+    v6, reverse, conflict, multiple, missing, reused = result["connections"]
+    assert v6["total_bytes"] == str(2**64) and v6["scope"] == "closed" and v6["ended_uptime"] == 100
+    assert v6["dpi_miss"] == v6["host_source"] == "quic" and v6["rule_app"] == "YOUTUBE"
+    assert reverse["user_ip"] == "192.0.2.9" and reverse["src"] == client
+    assert reverse["upload_bytes"] == "1" and reverse["download_bytes"] == "65535"
+    assert reverse["host"] == "youtu.be" and reverse["rule_check"] == "covered"
+    assert reverse["dpi_end"] == reverse["dpi_miss"] == "unavailable"
+    assert conflict["log_evidence"] == "source_conflict" and conflict["host"] is None
+    assert multiple["log_evidence"] == reused["log_evidence"] == "ambiguous"
+    assert missing["rule_check"] == "missing" and missing["log_evidence"] == "tuple_only"
+    assert run(*opts, "--top", "1")["connections"] == [v6]
+    assert run(*opts, "--user", v6client)["connections"] == [v6]
+    assert run("--min-bytes", "0")["meta"]["qualifying"] == 6
+    assert run()["meta"]["closed"] is None
+    log.write_text(url(1, "sub.youtu.be"))
+    assert run(*opts)["connections"][1]["rule_check"] == "missing"
+
+    # Replay a compact log newer than the connection's unlink time.
+    ssh = tmp / "ssh"
+    ssh.write_text('#!/bin/sh\ncat >/dev/null\ncat target\n')
+    ssh.chmod(0o700)
+    target = tmp / "target"
+    prefix = closed.read_text() + "---live---\n" + raw.read_text() + "\n---log---\n"
+    target.write_text(prefix + "2026-01-01 00:02:00\n120.0\n"
+                      f"2026-01-01 00:01:59,{v6client},7,{v6server},443,QUIC,late.invalid\n")
+    assert run("--ssh", "mock", "--with-log", offline=False)["connections"][0]["log_evidence"] == "not_found"
+    target.write_text(prefix + "tuple_mode\n")
+    assert run("--ssh", "mock", "--with-log", offline=False)["meta"]["log"] == "tuple_mode"
+
+    closed.write_text(header + first)
+    run("--closed", closed, valid=False)
+    run("--rules", rules, valid=False)
+    for invalid in ([], {"connections": [live(1, dpi_end="aborted")]},
+                    {"connections": [live(1, upload_dir=2)]}, {"connections": [live(1, app_id=1)]}):
+        raw.write_text(json.dumps(invalid))
+        run(valid=False)
+print("PASS unknown report, direction, thresholds, IPv6, stale/conflicting evidence and legacy snapshots")

@@ -20,7 +20,7 @@ natflow_probe_flags := $(subst -D ,-D,$(strip $(EXTRA_CFLAGS)))
 natflow_has_define = $(filter -D$(1) -D$(1)=%,$(natflow_probe_flags))
 
 ifneq ($(call natflow_has_define,CONFIG_NATFLOW_DPI),)
-natflow-y += natflow_dpi.o natflow_dpi_provider.o
+natflow-y += natflow_dpi.o natflow_dpi_provider.o natflow_unknown.o
 obj-m += natflow_dpi_lib.o
 endif
 
@@ -52,6 +52,7 @@ endif
 # budget is reviewed separately with compiler-generated .su files.
 CFLAGS_natflow_l7.o += -Werror=frame-larger-than=512
 CFLAGS_natflow_dpi.o += -Werror=frame-larger-than=512
+CFLAGS_natflow_unknown.o += -Werror=frame-larger-than=512
 CFLAGS_natflow_dpi_lib.o += -Werror=frame-larger-than=512
 CFLAGS_natflow_urllogger.o += -Werror=frame-larger-than=512
 

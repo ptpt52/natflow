@@ -149,7 +149,7 @@ Natflow 分为控制面、策略面、数据面和观测面。
 
 控制面：
 
-- 字符设备：`/dev/natflow_ctl`、`/dev/natflow_zone_ctl`、`/dev/natflow_user_ctl`、`/dev/natflow_qos_ctl`、`/dev/natflow_userinfo_ctl`、`/dev/natflow_userinfo_queue`、`/dev/natflow_conntrackinfo_ctl`、`/dev/hostacl_ctl`、`/dev/natflow_urllogger_queue`、`/dev/natflow_dpi_ctl`、`/dev/natflow_dpi_catalog`、`/dev/natflow_dpi_queue` 和可选的 `/dev/natflow_dpi_history`。
+- 字符设备：`/dev/natflow_ctl`、`/dev/natflow_zone_ctl`、`/dev/natflow_user_ctl`、`/dev/natflow_qos_ctl`、`/dev/natflow_userinfo_ctl`、`/dev/natflow_userinfo_queue`、`/dev/natflow_conntrackinfo_ctl`、`/dev/hostacl_ctl`、`/dev/natflow_urllogger_queue`、`/dev/natflow_dpi_ctl`、`/dev/natflow_dpi_catalog`、`/dev/natflow_dpi_queue` 和可选的 `/dev/natflow_dpi_history`、`/dev/natflow_dpi_unknown`。
 - sysctl：`/proc/sys/urllogger_store/*`。
 - ipset：认证白名单、旁路名单、QoS 集合、vline 过滤集合、host ACL 过滤集合。
 
@@ -251,7 +251,7 @@ AI 重建时必须保留换行结束、上述长度上限、per-open 半行状�
 
 读接口分为三类：
 
-- `seq_file` 配置接口：`natflow_ctl`、`natflow_zone_ctl`、`natflow_user_ctl`、`natflow_qos_ctl`、`hostacl_ctl`、`natflow_dpi_ctl`。只读的 `natflow_dpi_catalog` 和 `natflow_dpi_history` 也用 `seq_file` 分批输出。
+- `seq_file` 配置接口：`natflow_ctl`、`natflow_zone_ctl`、`natflow_user_ctl`、`natflow_qos_ctl`、`hostacl_ctl`、`natflow_dpi_ctl`。只读的 `natflow_dpi_catalog`、`natflow_dpi_history` 和 `natflow_dpi_unknown` 也用 `seq_file` 分批输出。
 - 支持 partial read 的流接口：`natflow_conntrackinfo_ctl` 和 `natflow_userinfo_ctl`，都使用 per-open residual buffer 把一条长记录分多次 copy 到用户 buffer。
 - 不支持 partial record 的接口：三个 `natflow_*_queue` 不拆分单条二进制记录，用户 buffer 小于单条记录时返回 `-EINVAL`，buffer 足够时一次 `read()` 可返回多条完整记录。
 
@@ -511,10 +511,10 @@ simple QoS 是首个 userinfo hotplug consumer：
 - 三个入口通过 `natflow_ct_scan_get()` 取得非零引用后复核 `IPS_CONFIRMED`，防止 RCU 遍历中槽位复用后访问未确认对象。`refcount_t` 分支补 acquire 屏障，旧 `atomic_inc_not_zero()` 成功时已有序。只处理 original 方向，确认后通过读屏障再访问超时和扩展，内核提供 `nf_ct_is_expired()` 时过滤过期项。过滤分支释放已取引用，成功时交给调用方释放。
 - 连接列表跳过 fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`)。用户列表与用户 `kickall` 只处理 fakeuser。
 - 输出类似 `/proc/net/nf_conntrack` 的文本，包括 l3/l4、超时、tuple、协议私有状态、acct、`[UNREPLIED]`、`[ASSURED]`、mark、use 等。
-- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。行长上界额外计入最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
+- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。当且仅当状态为 `unknown`，在 `user_ip` 前再输出 [`dpi_end=%s dpi_miss=%s`](#dpi-unknown)。行长上界额外计入最长诊断名称、最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
 - 对 `init_net` 已确认的 TCP/UDP 业务连接，快照与[摘链结算](#ct-final)共用 `natflow_ct_user()` 和 `natflow_ct_upload_dir()`。用户 IP 按历史表格式输出 IPv4 或压缩 IPv6 地址。只有用户地址唯一匹配原始或应答元组的源地址时，才输出对应方向 `0` 或 `1`。方向不明时保留已知用户并输出 `upload_dir=-`，没有归属时两个字段均为 `-`。归属查询独立于分类与 accounting，不依赖 `nf_ct_unlink_api`。
 - 两组 `packets` 和 `bytes` 沿用原始、应答顺序，`upload_dir` 指向上传组，另一组为下载。无 accounting 时两组均省略。用户态[先读历史再读连接](README.md#dpi-aggregate)，按地址族、用户地址、应用和分类状态重算本轮结果。两个接口无跨表锁或共同采样时点。
-- 在持有 conntrack 引用期间，用 `natflow_session_get_safe()` 读取已有会话。在 `ct->lock` 下只复制 `app_id` 和 `status`，锁外按主模块保留的目录查询类别并格式化。查询不创建会话、不修改包处理状态、不读事件队列。类别 ID 不常驻连接，目录中查不到时为 0。
+- 在持有 conntrack 引用期间，用 `natflow_session_get_safe()` 读取已有会话。在 `ct->lock` 下复制 `app_id`、`status`、结束原因和首次域名未命中来源，锁外按主模块保留的目录查询类别并格式化。查询不创建会话、不修改包处理状态、不读事件队列。类别 ID 不常驻连接，目录中查不到时为 0。
 - 状态按优先级取值。非零 `app_id` 为 `matched`。否则 `NF_FF_L7_DPI_PACKET_DONE` 为 `unknown`，`NF_FF_DPI_USE` 为 `pending`，其余情况（含无会话）为 `untracked`。共享的 `NF_FF_L7_USE` 也可能由 URL 或 Host ACL 持有，不能据此推断 DPI 正在等待。全局开关不改变快照判定。
 
 写命令：
@@ -561,7 +561,7 @@ X-WRT 的 `999-Z-0400-netfilter-conntrack-unlink-callback.patch` 为 6.18 和 7.
 
 1. 只处理 `init_net` 的 TCP/UDP 业务连接。排除 fakeuser、NATCAP peer、无
    natflow 会话和 `untracked`。在途包仍可完成识别，摘链回调和连接快照共用
-   `natflow_ct_dpi_state()`，持 `ct->lock` 成对读取应用 ID 和状态，释放锁后再汇总。
+   `natflow_ct_dpi_state()`，持 `ct->lock` 一并读取应用 ID、状态和诊断字段，释放锁后再汇总。
    即使识别已关闭也处理此前参与过 DPI 的连接。
 2. 最多沿 `master` 读取两级，校验 `IPS_NATFLOW_USER`。已进入 DYING 的用户仍由
    master 链持有，只取原始地址族和地址。禁止重查同 IP 的新用户或刷新保活。
@@ -569,6 +569,7 @@ X-WRT 的 `999-Z-0400-netfilter-conntrack-unlink-callback.patch` 为 6.18 和 7.
    无用户、方向不唯一或不匹配、无 accounting。成功时复制用户 IP、地址族、
    应用 ID、分类状态及上传下载的 64 位包数和字节数。记录只在栈上存在，
    回调不额外持有连接引用、不分配、不睡眠。全局结算后将同一份记录交给[用户应用历史表](#dpi-history)。
+   对 `unknown` 另用这份记录和原始元组做[可选采样](#dpi-unknown)。
 4. 摘链时分别读取双向 64 位包数和字节数，各字段独立原子采样。接受在途包和硬件
    回写在采样后更新计数造成的尾量遗漏，最终释放时不补差。外部清零、超过软件补账窗口
    或提前删除导致未回写的流量也无法恢复。注销本身不触发存活连接的结算。
@@ -677,16 +678,28 @@ struct natflow_urllogger_event_hdr {
 
 ### 7.10 DPI 控制与事件
 
-`CONFIG_NATFLOW_DPI` 注册控制、只读目录和事件设备。历史设备还要求可用的摘链结算接口。控制命令与事件定义分别见 [natflow_dpi.c](natflow_dpi.c) 和 [natflow_dpi.h](natflow_dpi.h)。
+`CONFIG_NATFLOW_DPI` 注册控制、只读目录和事件设备。历史和未知连接采样设备还要求可用的摘链结算接口。控制命令与事件定义分别见 [natflow_dpi.c](natflow_dpi.c) 和 [natflow_dpi.h](natflow_dpi.h)。
 
 | 设备 | 写入 | 读取 |
 | --- | --- | --- |
-| `/dev/natflow_dpi_ctl` | `enable=1` 或 `enable`，`enable=0` 或 `disable`，`events_clear` 和下述历史命令 | 开关、目录修订号、条目数与统计，按 seq_file 输出 |
+| `/dev/natflow_dpi_ctl` | `enable=1` 或 `enable`，`enable=0` 或 `disable`，`events_clear`、`unknown_min_bytes=N` 和下述历史命令 | 开关、目录修订号、条目数与统计，按 seq_file 输出 |
 | `/dev/natflow_dpi_catalog` | 只读 | 每次打开固定一份按 ID 排序的目录，每行 `app_id=N category_id=N name=NAME` |
 | `/dev/natflow_dpi_history` | 只读 | 按用户 IP、应用、状态输出已摘链连接的累计值 |
+| `/dev/natflow_dpi_unknown` | 只读 | 按摘链顺序倒序输出最近 128 条达标的未知连接 |
 | `/dev/natflow_dpi_queue` | `cache=N` | v3 固定 78 字节记录，连接身份取 original tuple，`evidence_dir` 单独记录证据方向 |
 
 DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂停生产、等待在途 hook 退出、清队和清分类计数，再恢复开关状态。保留已写入连接的 `app_id` 和[连接结算统计](#ct-final)。分类路径及计数口径见[第 15.4 节](#dpi)。
+
+<a id="dpi-unknown"></a>
+
+#### 未知连接诊断
+
+- [主模块](natflow_dpi.c)在 `ct->lock` 内复用 `dpi_automaton` 的高半部。位 16..23 记录首次未得到有效应用 ID 的 HTTP Host、TLS SNI 或 QUIC SNI 来源，沿用事件源编号 1..3。仅处理已注册库实际查过的主机名，不含 DNS 查询。位 24..31 记录首次结束原因，取值和文本见 [natflow_history.h](natflow_history.h)、[字段说明](README.md#dpi-unknown)。没有来源时显示 `none`，没有结束原因时显示 `unavailable`。
+- 识别库仅收发低 16 位。等待时保留已记录的来源。未命中终态清除预算和低 16 位，保留诊断信息。命中清除整个状态字。终态后的清理和迟到的域名结果均不能改写诊断。两个字段不参与应用判定、加速准入或事件编码。在线诊断随 DPI 编译，独立于摘链接口和采样开关。
+- [摘链采样](natflow_unknown.c)在 v1 回调注册成功后独立注册 0400 的 misc 设备。不可用时 `unknown_available=0`，设置阈值返回 `-EOPNOTSUPP`，不影响全局结算和历史。设置阈值和打开设备都检查 `ns_capable(&init_user_ns, CAP_NET_ADMIN)`。默认 `unknown_min_bytes=0` 不分配常驻缓存。启用时写十进制 u32 正数，输出 `unknown_capacity=128`、`unknown_recorded` 和 `unknown_overwritten` 等状态。
+- 只采集成功结算的 `unknown`。按上传和下载字节之和判断是否达到阈值，使用差值比较避免 u64 回绕。先用 `READ_ONCE` 快速排除，再持 `raw_spin_lock_irqsave` 复核缓存及阈值，直接覆盖最旧槽。按值保存用户、原始五元组、上传方向、上下行字节、诊断字段和摘链时的运行秒数。回调不分配、格式化或持有指针。读取量与历史表大小无关。
+- 配置写由 mutex 串行，先分配新缓存，再持自旋锁交换，释放锁后回收旧缓存。分配失败或重复写原值保留旧样本。换阈值清空计数，设零停采并释放。改 DPI 开关、换库、清队或清历史均不清样本。每次打开先分配一份有界快照，在自旋锁下复制，锁外用 `seq_file` 输出，关闭时释放。已打开的快照不随新写入或停采改变。卸载时先注销摘链回调再销毁设备和缓存。
+- [管理端工具](tools/natflow-dpi-unknown.py)先读已摘链样本，再读一次 `--raw --app 0` 并筛出未知连接。跨表读取可能短暂漏掉刚摘链的记录。样本不能再叠加到历史流量。可选 X-WRT 日志只按原始五元组关联，在线采集时还排除显著晚于摘链时刻的日志。重复元组、多个主机或来源冲突不选域名。本地源码对照仅说明该份静态域名表是否覆盖候选，不能证明连接使用了同一版本的库。
 
 <a id="dpi-history"></a>
 
@@ -736,7 +749,7 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - 64 KiB 缓冲按换行分割，跨 read 保留未完成行。`EINTR` 和 `EAGAIN` 在同一 fd 重试，写操作遇到 `EAGAIN` 重发完整命令。缺失必需字段、只有一组计数、记录截断或数值越界使本轮失败。输出从采集、复核和所需汇总全部成功后开始。
 - 汇总模式的用户应用表按 16 字节二进制地址、地址族、u32 应用 ID、分类状态索引，按需扩容。每个值分别保存历史和当前连接的五项 u64 统计。新连接行贡献一个当前连接，历史行取 `connections`，累计溢出报错。跳过 `untracked`、无用户、无方向、无计数的连接。保留 ID 为 0 的 `unknown` 和 `pending` 两组。全局结算和历史溢出计数不参与分组。
 - 汇总时先按可选的地址和应用筛选，再从所有命中分组按应用及状态生成合计。两表各自按双向总字节数降序，同值按应用 ID、状态、地址族、地址升序。`--top` 仅限制输出。内存随分组数增长，不保存整张连接表。
-- [`--raw`](README.md#dpi-raw) 共用采集和重试流程，跳过分组和排序。按扫描顺序每 128 行分配一块，暂存筛选后的二进制记录。内存随输出行数增长。复核通过后一次输出 `meta/history/connections`，重试时释放本轮全部记录。历史沿用已结算的用户应用行，连接保留原始和应答两个方向、计数和上传方向，未纳入汇总的连接仍可查，缺失值用 `null`。原始输出不支持 `--top` 或 `--apps`。
+- [`--raw`](README.md#dpi-raw) 共用采集和重试流程，跳过分组和排序。按扫描顺序每 128 行分配一块，暂存筛选后的二进制记录。内存随输出行数增长。复核通过后一次输出 `meta/history/connections`，重试时释放本轮全部记录。历史沿用已结算的用户应用行，连接保留原始和应答两个方向、计数和上传方向，未纳入汇总的连接仍可查，缺失值用 `null`。仅在内核提供时为未知连接透传成对的 `dpi_end` 和 `dpi_miss`，其他状态、旧内核格式和汇总输出保持不变。原始输出不支持 `--top` 或 `--apps`。
 - [前端示例](docs/examples/dpi-usage.mjs)每次刷新只解析一份全量响应。按用户建立连接引用索引，用 `BigInt` 计算各用户和全网的应用排行。后续按用户、应用、状态、协议筛选和分页均在本地完成。回归入口为 [test-dpi-usage.py](tests/test-dpi-usage.py)。
 
 <a id="sysctl"></a>
@@ -822,7 +835,7 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 - `rroute[2]`：两个方向的 `natflow_route_t`。
 - `ppp[2]`：逻辑 PPP 接口的 ifindex，索引与 `rroute[]` 一致，用于接口补账。
 - `app_id` 是 DPI 的常驻应用分类结果。L7 shared hook 在解析前先确保 natflow session，静态域名和固定协议或应用状态机只在确认命中后提交非零 ID。连接快照结合状态位解释 `app_id=0`，证据来源和方向见 DPI 事件。
-- `dpi_byte_count[2]`、`dpi_packet_count[2]`、`dpi_automaton`：仅在 `NF_FF_DPI_USE` 有效，保存 8 字节有效瞬态方向状态；16 位 automaton 编码存放在自然对齐的 32 位 `dpi_automaton` 中，高 16 位保留为零。`bit15=0` 时低 8 位保存 discovery machine-class mask，`bit15=1` 时 `bits14..8` 保存 claimed machine、`bits7..0` 保存 state。RDP、SOCKS 和 WhatsApp 使用 claimed machine，整个 32 位存储 word 通过 `cmpxchg()` 更新；这些字段不属于分类结果或事件 ABI。
+- `dpi_byte_count[2]`、`dpi_packet_count[2]` 和自然对齐的 `dpi_automaton` 低 16 位共 8 字节，保存等待期间的检测预算和识别库状态。低半部 `bit15=0` 时低 8 位保存 discovery machine-class mask，`bit15=1` 时 `bits14..8` 保存 claimed machine、`bits7..0` 保存 state。RDP、SOCKS 和 WhatsApp 使用 claimed machine。高 16 位保存[主模块诊断信息](#dpi-unknown)。整个字在 `ct->lock` 内更新，不属于事件 ABI。
 
 重要 `NF_FF_*` 位：
 
@@ -968,7 +981,7 @@ fakeuser 不是普通用户态对象，而是特殊 conntrack：
 - `ct->ext->len` 超过 `NATCAP_MAX_OFF = 512` 不支持。
 - `natflow_session_get()` 会校验 status bit、ext、magic、ext_magic 和 offset；任何不匹配均视为无 natflow 会话。
 - `static_fixed_ext_off` 会在 `natflow_probe_ct_ext()` 中通过构造临时 conntrack 并添加所有扩展来探测；探测失败时使用默认 `256 / NATCAP_FACTOR`。
-- 编译期通过 `BUILD_BUG_ON()` 验证 L7/DPI busy/done bit、`NF_FF_BUSY_USE`，并确认 `app_id` 后的 DPI 尾部布局为 4 字节 byte counters、2 字节 packet counters、2 字节快表失败时间 `ff_fail_second` 和 4 字节自然对齐的 `dpi_automaton`。automaton 使用低 16 位编码，高 16 位保留为零。DPI 尾部共 12 字节。conntrack ext 分配长度按目标 ABI 的 `sizeof(natflow_t)` 和对齐计算，包含 `ppp[2]`。`natflow_ct_ext_layout_validate()` 在运行期校验探测得到的 `nat_key_t` 偏移和 `natflow_off`。
+- 编译期通过 `BUILD_BUG_ON()` 验证 L7/DPI busy/done bit、`NF_FF_BUSY_USE`，并确认 `app_id` 后的 DPI 尾部布局为 4 字节 byte counters、2 字节 packet counters、2 字节快表失败时间 `ff_fail_second` 和 4 字节自然对齐的 `dpi_automaton`。automaton 使用低 16 位编码，高 16 位为主模块保留的来源和结束原因。DPI 尾部共 12 字节。conntrack ext 分配长度按目标 ABI 的 `sizeof(natflow_t)` 和对齐计算，包含 `ppp[2]`。`natflow_ct_ext_layout_validate()` 在运行期校验探测得到的 `nat_key_t` 偏移和 `natflow_off`。
 
 AI 重建实现时必须显式处理 conntrack ext 内存布局，不能把 `natflow_t` 放进独立哈希表后声称兼容。
 
@@ -1607,7 +1620,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 当前发布的识别库含 48 个品牌应用和 26 个协议条目。下述数量及协议覆盖对应目录修订号 5。
 
-- `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear` 和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
+- `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
 - 固定 protocol app ID 为 1..26，品牌应用使用分组稳定编号。修订号 4 加入 ChatGPT（`0x6001`，类别 15）。修订号 5 增加 28 个应用和 74 条域名规则，新增云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。[应用 ID 对照表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出所有分组。已发布 ID 不改号、不复用。
 - `natflow_dpi_app_catalog` 的 74 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。模块初始化时校验两项约束。域名命中、直接负载应用和快照类别查询按 ID 二分查找元数据。域名记录只能引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。

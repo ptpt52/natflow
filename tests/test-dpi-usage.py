@@ -288,6 +288,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert many["connections"] == [first] * 257 and many["history"] == raw["history"][:1] * 129
     print("PASS raw history and individual connections, nulls, filters, tuples and block boundaries")
 
+    plain = current(ipv4, 0, 12, 34, state="unknown")
+    data(plain)
+    assert "dpi_end" not in run("--raw")["connections"][0]
+    for end in ("budget", "transport", "no_candidate", "acct_limit", "aborted", "unavailable"):
+        data(plain.replace("user_ip=", f"dpi_end={end} dpi_miss=tls user_ip="))
+        conn = run("--raw")["connections"][0]
+        assert conn["dpi_end"] == end and conn["dpi_miss"] == "tls"
+    for bad in ("dpi_end=transport", "dpi_miss=none", 'dpi_end=x" dpi_miss=tls',
+                "dpi_end=budget dpi_miss=tls dpi_miss=quic"):
+        data(plain.replace("user_ip=", bad + " user_ip="))
+        run("--raw", code=1)
+    print("PASS optional unknown-flow evidence and terminal reason")
+
     data(current(ipv4, 0x6001, 3, 4).replace("category_id=0", "category_id=15"),
          history(ipv4, 0x6001, 10))
     chat = run("--raw")

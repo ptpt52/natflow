@@ -88,7 +88,12 @@ flow from `pending` to `unknown`, and checks the app and category IDs for STUN
 and YouTube. It verifies that a match survives clearing events and disabling
 DPI. It also checks independent opens, invalid input, a one-byte read, mode
 changes during a scan and after EOF, and repeated scans on the same fd.
-Only extended rows include `user_ip` and `upload_dir`. For direction checks
+Only extended rows include `user_ip` and `upload_dir`. Unknown rows also
+report [the detection outcome](../../README.md#dpi-unknown). The test checks
+`budget/none` for UDP, `transport/http` for an unmatched HTTP Host and
+`no_candidate/none` for an invalid SOCKS5 reply. Library reload checks
+`aborted/none`, and the packet limit test checks `acct_limit/none`.
+For direction checks
 with SNAT and DNAT and for [bulk export](../README.md#conntrack-export),
 see the gateway tests in the [test guide](../README.md#forwarding).
 
@@ -210,6 +215,12 @@ Sender affinity is only a proxy for the receive CPU on this veth setup.
 
 The split result documents a current limitation. Single-datagram handshakes
 and handshakes with the complete SNI in the first datagram do not exercise it.
+
+For the diagnostic fields, send both Initial datagrams for `test.invalid`
+on the same CPU. Use the same tuple for another six one-byte UDP payloads.
+Check `dpi_end=budget dpi_miss=quic` in the extended connection row.
+On a separate tuple, send a TLS ClientHello with an unmatched SNI over TCP
+and close the connection. Expect `dpi_end=transport dpi_miss=tls`.
 
 ## Fixture coverage
 

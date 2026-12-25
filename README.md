@@ -328,9 +328,10 @@ natflow 对各端口组合使用同一套双向请求，由 ZTE 驱动根据实�
 | [`/dev/hostacl_ctl`](#hostacl) | URLLOGGER | 主机访问规则和默认动作 |
 | [`/dev/natflow_urllogger_queue`](#url) | URLLOGGER | URL、SNI 和 ACL 事件 |
 | [`/proc/sys/urllogger_store/*`](#url) | URLLOGGER | URL 与 Host ACL 开关、合并窗口、队列条数 |
-| [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、识别库状态、计数、事件清理和历史统计控制 |
+| [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、识别库状态、计数、事件清理、历史统计和[未知连接采样](#dpi-unknown) |
 | [`/dev/natflow_dpi_catalog`](#dpi-library) | DPI | 只读应用目录，含当前主模块运行期间保留的旧 ID |
 | [`/dev/natflow_dpi_history`](#dpi-history) | DPI，`history_available=1` | 按用户 IP 和应用累计已结算的连接数、包数和字节数 |
+| [`/dev/natflow_dpi_unknown`](#dpi-unknown) | DPI，`unknown_available=1` | 最近摘链的大流量未知连接，采样默认关闭 |
 | [`/dev/natflow_dpi_queue`](#dpi) | DPI | 应用和协议匹配事件 |
 
 **同名命令的作用范围**
@@ -1290,7 +1291,7 @@ cat /dev/natflow_conntrackinfo_ctl
 )
 ```
 
-每条连接只输出一行。正反向共用一个分类结果。开启扩展输出后，在 `use=` 前增加以下五个字段。下面是一条通过 DNAT 访问内网服务器的 STUN 连接。
+每条连接只输出一行。正反向共用一个分类结果。开启扩展输出后，在 `use=` 前增加以下五个基础字段。仅 `unknown` 行还会在 `user_ip` 前显示 [`dpi_end` 和 `dpi_miss`](#dpi-unknown)。下面是一条通过 DNAT 访问内网服务器的 STUN 连接。
 
 ```text
 user_ip=198.18.0.2 upload_dir=1 app_id=4 category_id=4 dpi_state=matched
@@ -1444,6 +1445,46 @@ const firstPage = rows.slice(0, 20);
 原始数据保留未跟踪、缺少用户、方向或计数的连接。缺失值为 `null`，64 位计数为十进制字符串，零值为 `"0"`。[示例代码](docs/examples/dpi-usage.mjs)用 `BigInt` 累加，沿用 `--json` 的统计口径，按上传加下载的总字节数降序排列。明细仍可查看未纳入排行的连接，例如 `view.selectConnections({ ip: null })` 可列出未关联用户的连接。`state` 可区分 `app_id=0` 的不同状态。
 
 `--raw` 自带 JSON 输出，不接受 `--apps` 或 `--top`。要在本地任意切换用户和应用，请全量采集。可选的 `--user` 和 `--app` 会裁剪两个数组。采集端暂存的行数和响应大小随导出的记录数增长。两表遵循上文的采集和重试规则，存在跨表采样误差。
+
+<a id="dpi-unknown"></a>
+
+### 调查大流量未知连接
+
+在管理电脑上用 Python 3 运行[诊断工具](tools/natflow-dpi-unknown.py)。目标设备应有 `natflow-dpi-usage`，SSH 使用已验证的主机密钥和非交互登录。第一条命令只读连接和已有的摘链样本。第二条命令额外核对 X-WRT 域名日志和本地规则。
+
+```sh
+python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1
+python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
+    --rules natflow_dpi_lib.c --top 20 --min-bytes 65536 --json
+```
+
+工具先读可用的摘链样本，再调用一次 `natflow-dpi-usage --raw --app 0`。仅选 `dpi_state=unknown` 的 TCP/UDP 连接。按用户上传加下载的总字节数降序排列，默认至少 64 KiB，最多显示 20 条。可用 `--user IP` 限定用户。缺少用户、方向或字节计数的未知连接计入 `live_skipped`。在设备本地运行可省略 `--ssh`。离线分析用 `--snapshot raw.json`，可附加 `--closed closed.txt` 和 `--url-log url.log`，分别对应原始 JSON、下方设备输出和原始方向的 X-WRT 日志。
+
+**先看内核记录了什么。** 扩展连接行和新版 `--raw` 的未知连接含以下两个字段。旧版缺少字段时工具显示 `unavailable`。在线连接的诊断不依赖摘链补丁。要获取新增字段，请更新 `natflow.ko` 和 `natflow-dpi-usage`。识别库接口保持兼容，单独替换 `natflow_dpi_lib.ko` 无法增加这些字段。
+
+| 字段 | 读法 |
+| --- | --- |
+| `dpi_end` | `budget` 耗尽双向共 8 个载荷包的检测预算，`transport` 收到 TCP FIN/RST，`acct_limit` 双向记账包数超过 256，`no_candidate` 识别库未留下候选状态，`aborted` 由主模块终止检测（例如缺库时遇到后续包），`unavailable` 无结束原因 |
+| `dpi_miss` | `http`、`tls`、`quic` 分别表示首次送到识别库却未得到有效应用的 HTTP Host、TLS SNI、QUIC SNI。排除 DNS 查询。`none` 仅表示未记录这类未命中 |
+
+例如 `dpi_end=budget dpi_miss=tls` 表明曾解析出 TLS SNI 并查过库，检测持续到包数上限。若 `dpi_miss=none`，仅凭这两个字段无法区分未携带域名、解析失败或检测窗口内没有看到相关报文。
+
+**按需保留已摘链的连接。** 在设备上确认 `unknown_available=1` 后设置采样阈值。采样要求 [v1 摘链接口](#ct-final)、用户归属、确定的上传方向和连接记账，独立于历史表开关。控制和读取需要初始用户命名空间的 `CAP_NET_ADMIN`。
+
+```sh
+grep '^unknown_' /dev/natflow_dpi_ctl
+echo unknown_min_bytes=65536 >/dev/natflow_dpi_ctl
+# 等待目标连接摘链后查看快照
+cat /dev/natflow_dpi_unknown
+```
+
+- `unknown_min_bytes` 默认 0。设为 1 到 4294967295 之间的十进制数，采集摘链时上传加下载达到该字节数的未知连接。重复写相同值保留样本。更改阈值重新计数并清空旧样本。用 `echo unknown_min_bytes=0 >/dev/natflow_dpi_ctl` 停止并释放缓存。已打开的快照仍可读。
+- `unknown_capacity=128`，按摘链顺序保留最近 128 条，最新在前。`unknown_recorded` 为本轮累计采样数，`unknown_overwritten` 为已覆盖数。设备首行给出 `min_bytes`、`recorded` 和 `capacity`。每行包含摘链时的系统运行秒数 `ended`、原始五元组、用户、方向、双向字节和诊断字段。缓存不保存域名、URL 或载荷。
+- 工具标明 `scope=live` 或 `closed`。两次读取有时间差。样本已包含在相应的历史汇总中，不能再次相加。降低工具侧阈值无法找回内核未采集或已覆盖的记录。
+
+**最后核对域名。** `--with-log` 只在 `tuple_type=0` 时从设备读取现有 `/tmp/url.log` 中的时间、原始五元组和主机名。工具不会开启日志或传回请求路径。`log_evidence=tuple_only` 表示五元组相同，仍可能发生端口复用。多个候选或来源冲突时显示 `ambiguous` 或 `source_conflict` 并隐藏域名。日志缺失、轮转和合并都可能导致无法关联。
+
+`--rules` 按所给源码中的精确和域名后缀规则检查候选主机名。`rule_check=missing` 表示该份域名表没有覆盖，`covered` 会附带候选应用名，`unchecked` 表示未比较。换库或日志关联偏差都可能造成结果与连接分类不一致。工具不修改分类。输出可能含用户 IP 和域名，请限制报告的读取权限。
 
 ### 清理连接
 

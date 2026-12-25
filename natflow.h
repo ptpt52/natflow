@@ -119,6 +119,7 @@ typedef struct natflow_t {
 	unsigned short dpi_byte_count[NF_FF_DIR_MAX];
 	unsigned char dpi_packet_count[NF_FF_DIR_MAX];
 	unsigned short ff_fail_second;
+	/* Low 16 bits belong to the classifier. High 16 bits are core diagnostics. */
 	unsigned int dpi_automaton;
 } natflow_t;
 

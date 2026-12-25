@@ -15,6 +15,7 @@ sh tests/qos/run.sh
 python3 tests/test-ct-final.py
 python3 tests/test-ct-scan.py
 python3 tests/test-dpi-usage.py
+python3 tests/test-dpi-unknown.py
 python3 tests/test-fastnat-expiry.py
 python3 tests/test-fastnat-hash.py
 python3 tests/test-fastnat-ingress.py
@@ -35,7 +36,8 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | [ct-final](test-ct-final.py) | 缺少摘链接口、版本不匹配、注册冲突和注销顺序。覆盖快照与结算共享的双栈归属、方向歧义、两级 master、DYING、锁内读取分类、64 位流量和跳过原因 |
 | [ct-scan](test-ct-scan.py) | 模拟单锁、分桶锁和内核锁函数，验证全局表与桶数同步取样、旧表桶头复制及缩容边界。覆盖两种引用计数 API、确认与超时检查顺序、零引用、未确认、反向和过期项的引用平衡 |
 | [dpi-usage](test-dpi-usage.py) | GNU ld `--wrap` 模拟三个设备，运行真实 CLI。验证短读写、正常时每表一次扫描、换表重试、无补丁、双栈、DNAT、64 位计数、分组扩容、排行、原始及汇总 JSON。使用 ASan 和 UBSan。安装 Node.js 时还核对前端本地筛选和两级排行 |
-| [history](test-history.py) | 固定冲突链、共享池耗尽、32,768 条记录、双栈键、64 位溢出统计、分配失败、并发写入、暂停及换表清空。使用 ASan 和 UBSan |
+| [dpi-unknown](test-dpi-unknown.py) | 未知连接按双向总量筛选，覆盖 DNAT、IPv6、旧版字段、五元组复用、域名冲突、日志晚于摘链、精确和后缀规则、残缺快照 |
+| [history](test-history.py) | 未知连接采样阈值、u64 边界、覆盖顺序、重复设置、分配失败与停采。历史表覆盖固定冲突链、共享池耗尽、32,768 条记录、双栈键、64 位溢出统计、分配失败、并发写入、暂停及换表清空。使用 ASan 和 UBSan |
 | [fastnat-expiry](test-fastnat-expiry.py) | 2/4 路桶、双栈退出快表、碰撞、限速与重试。保留有效的繁忙对端，失效对端可重建。待结算槽禁止复用，同桶前面有空槽时也不能重复发布同一方向 |
 | [fastnat-hash](test-fastnat-hash.py) | 双栈端口对和分离端口的哈希一致性，覆盖五种表配置及全部源端口 |
 | [fastnat-ingress](test-fastnat-ingress.py) | 双栈入口、conntrack 和 vline 分流、过期流对删除。模拟独立标签位和 `vlan_all`，检查 PPE 回注、VLAN 哈希、VID 0 以及普通包、GSO、NO_ARP 的 PPPoE 短包处理 |
@@ -188,6 +190,8 @@ make -C "$dkms_src"
 ### 应用流量工具
 
 按[使用手册](../README.md#dpi-aggregate)编译 `natflow-dpi-usage`，只在隔离环境生成连接及切换历史状态。
+
+在隔离网关验证[未知连接采样](../README.md#dpi-unknown)。有 v1 摘链接口时，先开启用户识别、记账和 DPI，确认 `unknown_available=1`、`unknown_min_bytes=0`。保持历史关闭，设置阈值 240。使用不同源端口分别发送 8 个 IPv4 UDP 包，每包载荷 1、2、3 字节，禁止目标回复。等连接摘链，232 字节的流应被过滤，240 和 248 字节的流应记录 `budget/none`。累计 136 条达标记录后确认保留最新 128 条，覆盖 8 条。打开只读 fd 后改阈值，旧 fd 的内容应稳定，新读为空。写 0 停采。无补丁时应保留在线诊断，控制口显示 `unknown_available=0`，设置阈值失败。
 
 使用 [X-WRT 配套包](../README.md#dpi-xwrt)时，先确认出厂配置下 DPI 关闭且未分配历史表。在有、无摘链补丁的内核分别启用识别和历史，验证当前连接均可查询，后者显示 `unavailable`。已有记录时更改容量并重载，确认原容量、代次和数据保留。暂停再恢复应保留旧记录。在 LuCI 验证保存并应用、只读权限、刷新失败保留上次数据，以及连续筛选和翻页不再调用采集程序。
 

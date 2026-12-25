@@ -12,6 +12,9 @@ source = (root / "natflow_history.c").read_text()
 prod = header[header.index("enum natflow_flow_state {"):header.index("extern const char")]
 prod += source[source.index("#define HISTORY_MIN_ENTRIES"):source.index("/* One seq_file record")]
 prod += source[source.index("void natflow_history_init("):source.index("#else")] + "#endif\n"
+ring = (root / "natflow_unknown.c").read_text()
+prod += ring[ring.index("#define UNKNOWN_SLOTS"):ring.index("void natflow_unknown_show(")]
+prod += ring[ring.index("static void *unknown_start("):ring.index("static void unknown_stop(")]
 
 model = r"""
 #include <assert.h>
@@ -28,6 +31,18 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 union nf_inet_addr { u32 ip, all[4]; struct in6_addr in6; };
+struct nf_conntrack_tuple {
+    struct { union nf_inet_addr u3; struct { u16 all; } u; u8 protonum; } src, dst;
+};
+struct seq_file { void *private; };
+#define SEQ_START_TOKEN ((void *)1)
+#define READ_ONCE(n) __atomic_load_n(&(n), __ATOMIC_RELAXED)
+#define WRITE_ONCE(n, v) __atomic_store_n(&(n), (v), __ATOMIC_RELAXED)
+#define DEFINE_RAW_SPINLOCK(m) raw_spinlock_t m
+#define HZ 100
+#define INITIAL_JIFFIES 0
+#define get_jiffies_64() 300
+#define div_u64(n, d) ((n)/(d))
 #define U16_MAX UINT16_MAX
 #define BUILD_BUG_ON(x) _Static_assert(!(x), #x)
 #define struct_size(p, member, n) (sizeof(*(p)) + (n) * sizeof((p)->member[0]))
@@ -140,8 +155,54 @@ static void concurrent(bool reset)
     }
 }
 
+static void check_unknown(void)
+{
+    struct natflow_final_flow f = {.upload_bytes = 19, .download_bytes = 20,
+        .family = AF_INET6, .state = NATFLOW_FLOW_UNKNOWN, .host_miss = 3,
+        .end = NATFLOW_DPI_END_BUDGET};
+    struct nf_conntrack_tuple t = {.dst.protonum = IPPROTO_UDP};
+    assert(natflow_unknown_control("1") == -EPERM);
+    authorized = true;
+    assert(natflow_unknown_control("1") == -EOPNOTSUPP);
+    available = true;
+    assert(natflow_unknown_control("42x") == -EINVAL);
+    natflow_unknown_account(&t, &f, 1);
+    assert(!samples && !cutoff);
+    assert(!natflow_unknown_control("40"));
+    natflow_unknown_account(&t, &f, 1);
+    assert(!samples->recorded);
+    f.upload_bytes++;
+    natflow_unknown_account(&t, &f, 1);
+    assert(samples->recorded == 1);
+    f.download_bytes = UINT64_MAX;
+    for (int i = 1; i <= 135; ++i) {
+        t.src.u.all = htons(i);
+        natflow_unknown_account(&t, &f, 1);
+    }
+    fail_at = 1;
+    assert(natflow_unknown_control("41") == -ENOMEM);
+    assert(!natflow_unknown_control("40"));
+    assert(samples->recorded == 136 && cutoff == 40);
+    struct seq_file m = {.private = samples};
+    loff_t pos = 0;
+    void *v = unknown_start(&m, &pos);
+    assert(v == SEQ_START_TOKEN);
+    for (int i = 135; i >= 8; --i) {
+        v = unknown_next(&m, v, &pos);
+        const struct unknown_entry *e = v;
+        assert(e && e->sport == i && e->proto == IPPROTO_UDP && e->upload == 1);
+        assert(e->up == 20 && e->down == UINT64_MAX && e->ended == 3);
+        assert(e->miss == 3 && e->end == NATFLOW_DPI_END_BUDGET);
+    }
+    assert(!unknown_next(&m, v, &pos));
+    assert(!natflow_unknown_control("41") && !samples->recorded);
+    assert(!natflow_unknown_control("0") && !samples && !cutoff);
+    authorized = false;
+}
+
 int main(void)
 {
+    check_unknown();
     struct natflow_final_flow f = sample;
     struct history_dump dump;
     command("history_enable=1", -EOPNOTSUPP);
@@ -237,4 +298,5 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2", "-pthread",
                     "-fsanitize=address,undefined", "-no-pie", str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+    print("PASS unknown sampling threshold, allocation failure, newest 128, reset and disable")
     print("PASS DPI history collisions, pool exhaustion, 64-bit totals, pause, clear and concurrency")

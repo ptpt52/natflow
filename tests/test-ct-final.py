@@ -14,7 +14,17 @@ prod = types[types.index("enum natflow_flow_state {"):types.index("extern const 
 prod += r"""
 #if NF_CT_UNLINK_API_VERSION == 1
 static struct natflow_final_flow history[3];
-static unsigned records;
+static unsigned records, unknown_records;
+static void natflow_unknown_init(void) { assert(active); }
+static void natflow_unknown_exit(void) { assert(!active); }
+static void natflow_unknown_account(const struct nf_conntrack_tuple *t,
+                                    const struct natflow_final_flow *flow, unsigned upload)
+{
+    assert(!locked && t->dst.protonum == IPPROTO_UDP && upload == 1);
+    assert(flow->state == NATFLOW_FLOW_UNKNOWN && flow->end == NATFLOW_DPI_END_BUDGET);
+    assert(flow->host_miss == 2 && flow->upload_bytes == 80);
+    ++unknown_records;
+}
 static bool started, stopped;
 static void natflow_history_init(void)
 {
@@ -68,7 +78,7 @@ union nf_inet_addr { u32 ip; struct in6_addr in6; };
 #define IPS_NATFLOW_USER 1
 #define IPS_NATCAP_PEER 2
 #define IPS_DYING 4
-typedef struct { u32 app_id, status; } natflow_t;
+typedef struct { u32 app_id, status, dpi_automaton; } natflow_t;
 struct nf_conntrack_tuple {
     struct { union nf_inet_addr u3; int l3num; } src;
     struct { int protonum; } dst;
@@ -192,10 +202,10 @@ static void check_attribution(void)
 int main(void)
 {
     check_attribution();
-    unsigned int app_id = 4;
+    struct natflow_final_flow flow = {.app_id = 4};
     struct nf_conn empty = {0};
-    assert(natflow_ct_dpi_state(&empty, &app_id) == NATFLOW_FLOW_UNTRACKED);
-    assert(!app_id && !locked);
+    assert(natflow_ct_dpi_state(&empty, &flow) == NATFLOW_FLOW_UNTRACKED);
+    assert(!flow.app_id && !locked);
     assert(!strcmp(natflow_flow_states[natflow_flow_state(0, 0)], "untracked"));
     assert(!strcmp(natflow_flow_states[natflow_flow_state(0, NF_FF_DPI_USE)], "pending"));
     assert(!strcmp(natflow_flow_states[natflow_flow_state(0, NF_FF_DPI_USE | NF_FF_L7_DPI_PACKET_DONE)], "unknown"));
@@ -223,7 +233,7 @@ int main(void)
     natflow_ct_unlink_init();
     assert(refs == 1 && active);
 
-    natflow_t nf = {0, NF_FF_DPI_USE};
+    natflow_t nf = {.status = NF_FF_DPI_USE};
     struct nf_conn_acct acct = {.counter = {{10, 5000000000ULL}, {2, 80}}};
     struct nf_conn user = {.status = IPS_NATFLOW_USER | IPS_DYING};
     struct nf_conn parent = {.master = &user};
@@ -246,6 +256,7 @@ int main(void)
     assert(history[0].upload_bytes == 5000000000ULL && history[0].download_bytes == 80);
     acct.counter[0].bytes -= 40;
     nf.app_id = 0;
+    nf.dpi_automaton = (NATFLOW_DPI_END_BUDGET << 24) | (2U << 16);
     ct.master = &parent;
     orig->dst.protonum = IPPROTO_UDP;
     orig->src.l3num = reply->src.l3num = AF_INET6;
@@ -288,7 +299,7 @@ int main(void)
            "ct_final_no_user=1\nct_final_bad_direction=2\nct_final_no_acct=1\n"
            "ct_final_upload_packets=14\nct_final_upload_bytes=5000000160\n"
            "ct_final_download_packets=22\nct_final_download_bytes=10000000080\n");
-    assert(records == 3 && started && !stopped);
+    assert(records == 3 && unknown_records == 1 && started && !stopped);
     natflow_ct_unlink_exit();
     assert(!refs && !active && stopped);
 #endif

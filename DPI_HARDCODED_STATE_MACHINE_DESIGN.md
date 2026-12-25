@@ -312,7 +312,7 @@ natflow_dpi_tls_app_step(struct natflow_dpi_flow *flow,
 | 0..3 | `dpi_byte_count[2]` | 双向字节预算 |
 | 4..5 | `dpi_packet_count[2]` | 双向包数预算 |
 | 6..7 | `ff_fail_second` | 快表失败时间，独立于 DPI。清理上下文时必须保留 |
-| 8..11 | `dpi_automaton` | 自然对齐的 32 位字，使用低 16 位，高 16 位保留为零 |
+| 8..11 | `dpi_automaton` | 低 16 位为识别库状态，位 16..23 为首次域名未命中来源，位 24..31 为结束原因 |
 
 概念编码：
 
@@ -331,7 +331,7 @@ bit 15 = 1: claimed machine/state
 
 同一连接的两个方向可以在不同 CPU 上处理。`ct->lock` 串行化 packet 状态机、预算、结果提交和终态更新。`natflow_dpi_commit_app_locked()` 通过 `cmpxchg` 从未知值提交结果，首个非零 `app_id` 保留。已有结果也会清理活跃的 packet context 并写入 packet done。终态处理在释放连接锁前完成，事件分配和入队在锁外执行。
 
-RDP、SOCKS 和 WhatsApp 使用认领状态。转换按完整的 `dpi_automaton` 字执行，不能分两次写 machine 和 state。共享解析与 DPI 等待状态分别由 `NF_FF_L7_USE`、`NF_FF_DPI_USE` 阻止提前加速。软件快表的同方向单 CPU 假设不能代替这里的双向同步。
+RDP、SOCKS 和 WhatsApp 使用认领状态。主模块在连接锁内合并识别库返回的 16 位状态和[诊断字段](SYSTEM_DESIGN_SPEC.md#dpi-unknown)，不能分两次写 machine 和 state。未命中终态保留来源和结束原因，命中后清整个字。共享解析与 DPI 等待状态分别由 `NF_FF_L7_USE`、`NF_FF_DPI_USE` 阻止提前加速。软件快表的同方向单 CPU 假设不能代替这里的双向同步。
 
 ## 8. 控制面和事件 ABI
 
@@ -341,7 +341,7 @@ RDP、SOCKS 和 WhatsApp 使用认领状态。转换按完整的 `dpi_automaton`
 
 - `enable=0|1`；
 - 配置状态、识别库版本和代次、目录修订号、当前条目数、保留条目数和 counters；
-- `events_clear`。
+- `events_clear`、[历史统计](README.md#dpi-history)和[未知连接采样阈值](README.md#dpi-unknown)。
 
 删除：
 

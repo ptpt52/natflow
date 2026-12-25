@@ -42,6 +42,7 @@
 #include "natflow_common.h"
 #include "natflow_conntrack.h"
 #include "natflow_history.h"
+#include "natflow_unknown.h"
 #include "natflow_dpi.h"
 #include "natflow_path.h"
 
@@ -59,7 +60,7 @@ struct conntrackinfo {
 #define CONNTRACKINFO_MEMSIZE ALIGN(sizeof(struct conntrackinfo), 4096)
 #define CONNTRACKINFO_DATALEN (CONNTRACKINFO_MEMSIZE - sizeof(struct conntrackinfo))
 #define CONNTRACKINFO_LINE_MAX 448
-#define CONNTRACKINFO_DPI_EXTRA sizeof("user_ip=ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255 upload_dir=0 " \
+#define CONNTRACKINFO_DPI_EXTRA sizeof("dpi_end=no_candidate dpi_miss=http user_ip=ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255 upload_dir=0 " \
                                        "app_id=4294967295 category_id=4294967295 dpi_state=untracked ")
 
 struct conntrackinfo_user {
@@ -257,20 +258,22 @@ static enum natflow_flow_state natflow_flow_state(unsigned int app_id, unsigned 
 }
 
 /* In-flight packets may still finish classification after hash removal. */
-static enum natflow_flow_state natflow_ct_dpi_state(struct nf_conn *ct, unsigned int *app_id)
+static enum natflow_flow_state natflow_ct_dpi_state(struct nf_conn *ct, struct natflow_final_flow *flow)
 {
 	const natflow_t *nf = natflow_session_get_safe(ct);
 	unsigned int status;
 
 	if (!nf) {
-		*app_id = NATFLOW_DPI_APP_UNKNOWN;
+		flow->app_id = NATFLOW_DPI_APP_UNKNOWN;
 		return NATFLOW_FLOW_UNTRACKED;
 	}
 	spin_lock_bh(&ct->lock);
-	*app_id = nf->app_id;
+	flow->app_id = nf->app_id;
+	flow->host_miss = (u8)(nf->dpi_automaton >> NATFLOW_DPI_MISS_SHIFT);
+	flow->end = (u8)(nf->dpi_automaton >> NATFLOW_DPI_END_SHIFT);
 	status = READ_ONCE(nf->status);
 	spin_unlock_bh(&ct->lock);
-	return natflow_flow_state(*app_id, status);
+	return natflow_flow_state(flow->app_id, status);
 }
 
 static bool natflow_ct_business(const struct nf_conn *ct)
@@ -330,18 +333,21 @@ static int natflow_ct_upload_dir(const struct nf_conn *ct, const struct natflow_
 static unsigned int conntrackinfo_print_dpi(char *buf, struct nf_conn *ct)
 {
 	struct natflow_final_flow flow;
-	unsigned int len;
+	unsigned int len = 0;
 	int upload = -EINVAL;
 
-	flow.state = natflow_ct_dpi_state(ct, &flow.app_id);
+	flow.state = natflow_ct_dpi_state(ct, &flow);
+	if (flow.state == NATFLOW_FLOW_UNKNOWN)
+		len = sprintf(buf, "dpi_end=%s dpi_miss=%s ",
+		              natflow_unknown_end(flow.end), natflow_unknown_miss(flow.host_miss));
 	if (natflow_ct_business(ct) && natflow_ct_user(ct, &flow)) {
 		upload = natflow_ct_upload_dir(ct, &flow);
 		if (flow.family == AF_INET)
-			len = sprintf(buf, "user_ip=%pI4 ", &flow.user_ip.ip);
+			len += sprintf(buf + len, "user_ip=%pI4 ", &flow.user_ip.ip);
 		else
-			len = sprintf(buf, "user_ip=%pI6c ", &flow.user_ip.in6);
+			len += sprintf(buf + len, "user_ip=%pI6c ", &flow.user_ip.in6);
 	} else {
-		len = sprintf(buf, "user_ip=- ");
+		len += sprintf(buf + len, "user_ip=- ");
 	}
 	return len + sprintf(buf + len, "upload_dir=%c app_id=%u category_id=%u dpi_state=%s ",
 	                     upload < 0 ? '-' : '0' + upload, flow.app_id,
@@ -378,7 +384,7 @@ static void natflow_ct_unlink(struct nf_conn *ct)
 
 	if (!natflow_ct_business(ct))
 		return;
-	flow.state = natflow_ct_dpi_state(ct, &flow.app_id);
+	flow.state = natflow_ct_dpi_state(ct, &flow);
 	if (flow.state == NATFLOW_FLOW_UNTRACKED)
 		return;
 	if (!natflow_ct_user(ct, &flow)) {
@@ -400,6 +406,8 @@ static void natflow_ct_unlink(struct nf_conn *ct)
 	flow.download_packets = atomic64_read(&acct->counter[!upload].packets);
 	flow.download_bytes = atomic64_read(&acct->counter[!upload].bytes);
 	natflow_final_account(&flow);
+	if (flow.state == NATFLOW_FLOW_UNKNOWN)
+		natflow_unknown_account(&ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple, &flow, upload);
 }
 
 static void natflow_ct_unlink_init(void)
@@ -417,6 +425,7 @@ static void natflow_ct_unlink_init(void)
 	natflow_unlink_api = api;
 	natflow_final_status = "ready";
 	natflow_history_init();
+	natflow_unknown_init();
 	return;
 put_api:
 	symbol_put(nf_ct_unlink_api);
@@ -426,6 +435,7 @@ static void natflow_ct_unlink_exit(void)
 {
 	if (natflow_unlink_api) {
 		natflow_unlink_api->unregister_cb(natflow_ct_unlink);
+		natflow_unknown_exit();
 		natflow_history_exit();
 		symbol_put(nf_ct_unlink_api);
 	}

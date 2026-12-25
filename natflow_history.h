@@ -11,11 +11,27 @@ enum natflow_flow_state {
 	NATFLOW_FLOW_PENDING,
 };
 
+/* High half of dpi_automaton: first host miss, then the terminal reason.
+ * Zero also covers pre-upgrade connections that have no such evidence. */
+#define NATFLOW_DPI_MISS_SHIFT 16
+#define NATFLOW_DPI_MISS_MASK (0xffU << NATFLOW_DPI_MISS_SHIFT)
+#define NATFLOW_DPI_END_SHIFT 24
+
+enum natflow_dpi_end {
+	NATFLOW_DPI_END_NONE,
+	NATFLOW_DPI_END_BUDGET,
+	NATFLOW_DPI_END_TRANSPORT,
+	NATFLOW_DPI_END_ACCT_LIMIT,
+	NATFLOW_DPI_END_NO_CANDIDATE,
+	NATFLOW_DPI_END_ABORTED,
+};
+
 /* Only copy values. Borrowed pointers expire when the callback returns. */
 struct natflow_final_flow {
 	union nf_inet_addr user_ip;
 	u32 app_id;
 	u8 family;
+	u8 host_miss, end;
 	enum natflow_flow_state state;
 	u64 upload_packets, upload_bytes;
 	u64 download_packets, download_bytes;

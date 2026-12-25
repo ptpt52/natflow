@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Rank unknown connections using one Natflow snapshot and optional host evidence."""
+import argparse
+from collections import Counter
+import csv
+from datetime import datetime, timedelta
+from ipaddress import ip_address
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+# Read completed rows first. A connection that unlinks in between can be
+# missed for one poll, but it cannot be counted in both tables for that poll.
+# No user argument is interpolated into a remote command.
+READ = r"""
+set -e
+if test -c /dev/natflow_dpi_unknown; then cat /dev/natflow_dpi_unknown; fi
+echo '---live---'
+natflow-dpi-usage --raw --app 0
+echo
+echo '---log---'
+"""
+
+# Never transfer URI, query string, MAC or cookies. X-WRT tuple mode 0
+# stores the original direction even for DNAT. Ignore malformed log lines.
+READ_LOG = r"""
+if ! test -r /tmp/url.log; then echo 'unavailable'
+elif test "$(cat /proc/sys/urllogger_store/tuple_type)" != 0; then echo 'tuple_mode'
+else
+    date '+%Y-%m-%d %H:%M:%S'
+    cut -d' ' -f1 /proc/uptime
+    awk -F, 'NF>=12 && ($9=="HTTPS" || $9=="QUIC" || $9=="HTTP") &&
+        $1 ~ /^[0-9: -]+$/ && $3 ~ /^[0-9a-fA-F:.]+$/ && $5 ~ /^[0-9a-fA-F:.]+$/ &&
+        $4 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+$/ {
+        sub(/^"/,"",$12)
+        split($12,h,"[/?:#]")
+        if (h[1] ~ /^[A-Za-z0-9._-]+$/ && length(h[1])<=254)
+            print $1 "," $3 "," $4 "," $5 "," $6 "," $9 "," h[1]
+    }' /tmp/url.log
+fi
+"""
+
+SOURCES = {"HTTP": ("http", 6), "HTTPS": ("tls", 6), "QUIC": ("quic", 17)}
+ENDS = {"unavailable", "budget", "transport", "acct_limit", "no_candidate", "aborted"}
+DATE = "%Y-%m-%d %H:%M:%S"
+
+
+def uint(value, limit=2**64 - 1):
+    if not re.fullmatch(r"[0-9]{1,20}", str(value)) or int(value) > limit:
+        raise ValueError("invalid unsigned counter or port")
+    return int(value)
+
+
+def address(value):
+    if not isinstance(value, str) or "%" in value:
+        raise ValueError("expected an unscoped IP address")
+    return ip_address(value)
+
+
+def tuple_key(proto, src, sport, dst, dport):
+    src, dst = address(src), address(dst)
+    if src.version != dst.version or proto not in (6, 17):
+        raise ValueError("invalid connection tuple")
+    return proto, str(src), uint(sport, 65535), str(dst), uint(dport, 65535)
+
+
+def flow(r, key, up, down, ended=None):
+    end, miss = r.get("dpi_end", "unavailable"), r.get("dpi_miss", "unavailable")
+    if (("dpi_end" in r) != ("dpi_miss" in r) or end not in ENDS or
+            miss not in ("none", "http", "tls", "quic", "unavailable")):
+        raise ValueError("invalid diagnostic field")
+    user = address(r["user_ip"])
+    direction = uint(r["upload_dir"], 1)
+    if user.version != ip_address(key[1]).version:
+        raise ValueError("inconsistent user address family")
+    up, down = uint(up), uint(down)
+    return dict(scope="live" if ended is None else "closed", user_ip=str(user),
+                protocol=key[0], src=key[1], sport=key[2], dst=key[3], dport=key[4],
+                upload_dir=direction, upload_bytes=str(up), download_bytes=str(down),
+                total_bytes=str(up + down), dpi_end=end, dpi_miss=miss, ended_uptime=ended)
+
+
+def read_closed(text, meta):
+    if not text:
+        meta["closed"] = None
+        return
+    lines = text.splitlines()
+    if not lines[0].startswith("# "):
+        raise ValueError("invalid closed snapshot header")
+    header = dict(item.split("=", 1) for item in lines[0][2:].split())
+    info = {k: uint(header[k]) for k in ("min_bytes", "recorded", "capacity")}
+    if len(lines) - 1 != min(info["recorded"], info["capacity"]):
+        raise ValueError("incomplete closed snapshot")
+    info["overwritten"] = max(0, info["recorded"] - info["capacity"])
+    meta["closed"] = info
+    for line in lines[1:]:
+        r = dict(item.split("=", 1) for item in line.split())
+        key = tuple_key(int(r["protocol"]), r["src"], r["sport"], r["dst"], r["dport"])
+        yield key, flow(r, key, r["upload_bytes"], r["download_bytes"], uint(r["ended"]))
+
+
+def read_live(data, meta):
+    meta["live_skipped"] = 0
+    for r in data["connections"]:
+        if r["dpi_state"] != "unknown":
+            continue
+        if r["app_id"] != 0:
+            raise ValueError("unknown connection has a nonzero application ID")
+        orig, reply = r["original"], r["reply"]
+        if (r["user_ip"] is None or r["upload_dir"] is None or
+                orig["bytes"] is None or reply["bytes"] is None or r["protocol"] not in (6, 17)):
+            meta["live_skipped"] += 1
+            continue
+        key = tuple_key(r["protocol"], orig["src"], orig["sport"], orig["dst"], orig["dport"])
+        a, b = (reply, orig) if uint(r["upload_dir"], 1) else (orig, reply)
+        yield key, flow(r, key, a["bytes"], b["bytes"])
+
+
+def rules(path):
+    # Explicit offline comparison only. A hot-reloaded library can differ.
+    source = path.read_text(encoding="utf-8")
+    _, start, rest = source.partition("natflow_dpi_static_domains[] = {")
+    block, end, _ = rest.partition("};")
+    entries = re.findall(r'NATFLOW_DPI_STATIC_DOMAIN\("([a-z0-9.-]+)",\s*'
+                         r'NATFLOW_DPI_DOMAIN_(EXACT|SUFFIX),\s*NATFLOW_DPI_APP_([A-Z0-9_]+)\)', block)
+    if not start or not end or not entries or len(entries) != block.count("NATFLOW_DPI_STATIC_DOMAIN("):
+        raise ValueError("cannot parse domain table in --rules")
+    return entries
+
+
+def candidate(host, table):
+    for name, kind, app in table:
+        if host == name or (kind == "SUFFIX" and host.endswith("." + name)):
+            return app
+    return None
+
+
+def log_rows(lines, compact):
+    for row in csv.reader(lines):
+        if not compact:
+            if len(row) != 12:
+                continue
+            row = [row[i] for i in (0, 2, 3, 4, 5, 8, 11)]
+        if len(row) != 7 or row[5] not in SOURCES:
+            continue
+        source, proto = SOURCES[row[5]]
+        host = re.split(r"[/?:#]", row[6], 1)[0].lower().rstrip(".")
+        if not re.fullmatch("[a-z0-9._-]{1,253}", host):
+            continue
+        try:
+            stamp = datetime.strptime(row[0], DATE)
+            key = tuple_key(proto, *row[1:5])
+        except ValueError:
+            continue
+        yield key, stamp, source, host
+
+
+def correlate(selected, counts, log, clock, meta, table):
+    wanted = {key: row for key, row in selected if counts[key] == 1}
+    hosts = {}
+    for key, stamp, source, host in log:
+        row = wanted.get(key)
+        if not row:
+            continue
+        if clock and row["ended_uptime"] is not None:
+            now, uptime = clock
+            if stamp > now - timedelta(seconds=max(0, uptime - row["ended_uptime"])) + timedelta(seconds=1):
+                continue
+        # Keep one candidate or mark ambiguity. Never pick a winner on tuple reuse.
+        if key not in hosts:
+            hosts[key] = source, host
+        elif hosts[key] != (source, host):
+            hosts[key] = None
+    for key, row in selected:
+        evidence = meta["log"]
+        row.update(host=None, host_source=None, rule_check="unchecked", rule_app=None)
+        if evidence == "available":
+            if counts[key] != 1 or (key in hosts and hosts[key] is None):
+                evidence = "ambiguous"
+            elif key not in hosts:
+                evidence = "not_found"
+            else:
+                source, host = hosts[key]
+                if row["dpi_miss"] not in ("unavailable", "none", source):
+                    evidence = "source_conflict"
+                else:
+                    evidence = "tuple_only"
+                    row.update(host=host, host_source=source)
+                    if table:
+                        app = candidate(host, table)
+                        row.update(rule_check="covered" if app else "missing", rule_app=app)
+        row["log_evidence"] = evidence
+
+
+def collect(args):
+    meta = {"log": "disabled", "min_bytes": str(args.min_bytes)}
+    log, clock = (), None
+    if args.snapshot:
+        if args.snapshot == "-":
+            data = json.load(sys.stdin)
+        else:
+            with Path(args.snapshot).open(encoding="utf-8") as f:
+                data = json.load(f)
+        closed = args.closed.read_text() if args.closed else ""
+    else:
+        cmd = ["sh", "-s"]
+        if args.ssh:
+            ssh = ["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                   "-oClearAllForwardings=yes", "-oConnectTimeout=8"]
+            if args.ssh_config:
+                ssh.extend(["-F", str(args.ssh_config)])
+            cmd = ssh + ["--", args.ssh] + cmd
+        result = subprocess.run(cmd, input=READ + (READ_LOG if args.with_log else ""),
+                                text=True, encoding="utf-8", capture_output=True,
+                                timeout=60, check=True)
+        closed, rest = result.stdout.split("---live---\n", 1)
+        raw, text = rest.split("\n---log---\n", 1)
+        data = json.loads(raw)
+        if args.with_log:
+            if text.strip() in ("unavailable", "tuple_mode"):
+                meta["log"] = text.strip()
+            else:
+                lines = iter(text.splitlines())
+                clock = datetime.strptime(next(lines), DATE), float(next(lines))
+                meta["log"] = "available"
+                log = log_rows(lines, True)
+    if (not isinstance(data, dict) or not isinstance(data.get("connections"), list) or
+            not isinstance(data.get("meta", {}), dict)):
+        raise ValueError("expected a natflow-dpi-usage --raw snapshot")
+    meta["library_version"] = data.get("meta", {}).get("library_version")
+    meta["library_generation"] = data.get("meta", {}).get("library_generation")
+    counts = Counter()
+    selected = []
+    for group in (read_closed(closed, meta), read_live(data, meta)):
+        for key, row in group:
+            counts[key] += 1
+            if int(row["total_bytes"]) < args.min_bytes:
+                continue
+            if args.user and str(args.user) != row["user_ip"]:
+                continue
+            selected.append((key, row))
+    selected.sort(key=lambda p: (-int(p[1]["total_bytes"]), p[0]))
+    meta["qualifying"] = len(selected)
+    selected = selected[:args.top]
+    meta["returned"] = len(selected)
+    table = rules(args.rules) if args.rules else None
+    if args.url_log:
+        meta["log"] = "available"
+        with args.url_log.open(encoding="utf-8", newline="") as f:
+            correlate(selected, counts, log_rows(f, False), None, meta, table)
+    else:
+        correlate(selected, counts, log, clock, meta, table)
+    return {"meta": meta, "connections": [r for _, r in selected]}
+
+
+def report(result):
+    meta = result["meta"]
+    info = meta["closed"]
+    print("live_skipped=%d qualifying=%d returned=%d log=%s" %
+          (meta["live_skipped"], meta["qualifying"], meta["returned"], meta["log"]))
+    if info:
+        print("closed_min_bytes={min_bytes} recorded={recorded} overwritten={overwritten}".format(**info))
+    else:
+        print("closed=unavailable")
+    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS LOG HOST RULE_CHECK")
+    for r in result["connections"]:
+        proto = "TCP" if r["protocol"] == 6 else "UDP"
+        def endpoint(addr, port):
+            return f"[{addr}]:{port}" if ":" in addr else f"{addr}:{port}"
+        orig = endpoint(r["src"], r["sport"]) + "->" + endpoint(r["dst"], r["dport"])
+        host = (r["host_source"] + "/" + r["host"]) if r["host"] else "-"
+        print(r["total_bytes"], r["upload_bytes"], r["download_bytes"], r["scope"],
+              r["user_ip"], proto, orig, r["dpi_end"], r["dpi_miss"],
+              r["log_evidence"], host, r["rule_app"] or r["rule_check"])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--snapshot", metavar="FILE", help="offline natflow-dpi-usage --raw JSON, or -")
+    mode.add_argument("--ssh", metavar="DEST", help="use an existing SSH login instead of local devices")
+    p.add_argument("--ssh-config", type=Path, help="SSH client configuration for --ssh")
+    p.add_argument("--closed", type=Path, help="offline /dev/natflow_dpi_unknown snapshot")
+    logs = p.add_mutually_exclusive_group()
+    logs.add_argument("--with-log", action="store_true", help="read X-WRT host log on target (tuple_type=0)")
+    logs.add_argument("--url-log", type=Path,
+                      help="local X-WRT CSV in original tuple mode")
+    p.add_argument("--rules", type=Path, help="compare log hosts to a supplied natflow_dpi_lib.c")
+    p.add_argument("--min-bytes", type=int, default=65536, help="minimum total bytes (default 65536)")
+    p.add_argument("--top", type=int, default=20, help="maximum rows (default 20)")
+    p.add_argument("--user", type=address, help="user IPv4 or IPv6 address")
+    p.add_argument("--json", action="store_true")
+    args = p.parse_args()
+    if args.min_bytes < 0 or args.top < 1:
+        p.error("expected --min-bytes >= 0 and --top >= 1")
+    if (args.closed and not args.snapshot) or (args.snapshot and args.with_log):
+        p.error("use --closed with --snapshot and --with-log only on a live target")
+    if args.ssh_config and not args.ssh:
+        p.error("--ssh-config requires --ssh")
+    if args.rules and not (args.url_log or args.with_log):
+        p.error("--rules requires a host log")
+    try:
+        data = collect(args)
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"collection failed (exit {exc.returncode}): {exc.stderr.strip()}")
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, csv.Error, subprocess.TimeoutExpired) as exc:
+        sys.exit(f"invalid or incomplete diagnostic input: {exc}")
+    if args.json:
+        print(json.dumps(data, separators=(",", ":")))
+    else:
+        report(data)
+
+
+if __name__ == "__main__":
+    main()

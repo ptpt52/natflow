@@ -20,6 +20,7 @@
 #include "natflow_common.h"
 #include "natflow_conntrack.h"
 #include "natflow_history.h"
+#include "natflow_unknown.h"
 #include "natflow_control.h"
 #include "natflow_dpi.h"
 #include "natflow_l7.h"
@@ -144,7 +145,7 @@ static atomic64_t natflow_dpi_proto_app_exists;
 static bool natflow_dpi_commit_app(struct nf_conn *ct,
                                    const struct natflow_dpi_hit *app,
                                    unsigned int source, unsigned char direction);
-static bool natflow_dpi_finish_locked(natflow_t *nf);
+static bool natflow_dpi_finish_locked(natflow_t *nf, enum natflow_dpi_end end);
 static bool natflow_dpi_commit_app_locked(natflow_t *nf,
         const struct natflow_dpi_hit *app, bool *app_exists,
         bool *context_cleared);
@@ -416,6 +417,19 @@ void natflow_dpi_classify_host_normalized(struct nf_conn *ct,
 	rcu_read_lock();
 	ops = rcu_dereference(natflow_dpi_library);
 	found = ops && natflow_dpi_lookup_host(ops, host, host_len, source, &hit);
+	if (ops && !found && source >= NATFLOW_DPI_EVENT_SOURCE_HTTP &&
+	        source <= NATFLOW_DPI_EVENT_SOURCE_QUIC) {
+		natflow_t *nf = natflow_session_get(ct);
+
+		/* No hostname or library pointer survives the lookup. */
+		if (nf) {
+			spin_lock_bh(&ct->lock);
+			if (!(READ_ONCE(nf->status) & NF_FF_L7_DPI_PACKET_DONE) &&
+			        !(nf->dpi_automaton & NATFLOW_DPI_MISS_MASK))
+				nf->dpi_automaton |= source << NATFLOW_DPI_MISS_SHIFT;
+			spin_unlock_bh(&ct->lock);
+		}
+	}
 	rcu_read_unlock();
 	if (found)
 		natflow_dpi_commit_app(ct, &hit, source, NATFLOW_L7_DIR_ORIGINAL);
@@ -509,6 +523,7 @@ static int natflow_dpi_ctl_show(struct seq_file *m, void *v)
 	           "# Usage:\n"
 	           "#    enable=0|1\n"
 	           "#    events_clear\n"
+	           "#    unknown_min_bytes=N (0 stops and clears)\n"
 	           "#    history_enable=0|1 history_capacity=N history_clear\n"
 	           "# Event ABI:\n"
 	           "#    version=%u header_len=%u\n"
@@ -573,6 +588,7 @@ static int natflow_dpi_ctl_show(struct seq_file *m, void *v)
 	mutex_unlock(&natflow_dpi_lock);
 	natflow_ct_final_show(m);
 	natflow_history_show(m);
+	natflow_unknown_show(m);
 	return 0;
 }
 
@@ -609,6 +625,8 @@ static int natflow_dpi_ctl_apply_line(struct file *file, char *data)
 
 	if (!strncmp(data, "history_", sizeof("history_") - 1))
 		return natflow_history_control(data);
+	if (!strncmp(data, "unknown_min_bytes=", sizeof("unknown_min_bytes=") - 1))
+		return natflow_unknown_control(data + sizeof("unknown_min_bytes=") - 1);
 
 	mutex_lock(&natflow_dpi_lock);
 	if (strcmp(data, "enable=1") == 0 || strcmp(data, "enable") == 0) {
@@ -755,13 +773,15 @@ static int natflow_dpi_direction_index(unsigned char direction)
 	return -EINVAL;
 }
 
-static bool natflow_dpi_finish_locked(natflow_t *nf)
+static bool natflow_dpi_finish_locked(natflow_t *nf, enum natflow_dpi_end end)
 {
 	bool active;
 
 	if (!nf)
 		return false;
 
+	if (READ_ONCE(nf->status) & NF_FF_L7_DPI_PACKET_DONE)
+		return false;
 	active = (READ_ONCE(nf->status) & NF_FF_DPI_USE) != 0;
 	/* Both DPI consumers share one result and one waiting window.
 	 * URL logging and Host ACL retain their own completion bit.
@@ -772,7 +792,9 @@ static bool natflow_dpi_finish_locked(natflow_t *nf)
 	nf->dpi_byte_count[NF_FF_DIR_REPLY] = 0;
 	nf->dpi_packet_count[NF_FF_DIR_ORIGINAL] = 0;
 	nf->dpi_packet_count[NF_FF_DIR_REPLY] = 0;
-	WRITE_ONCE(nf->dpi_automaton, 0);
+	/* A match discards diagnostics, a miss keeps its evidence only. */
+	nf->dpi_automaton = end ? (nf->dpi_automaton & NATFLOW_DPI_MISS_MASK) |
+	                    ((u32)end << NATFLOW_DPI_END_SHIFT) : 0;
 	return active;
 }
 
@@ -799,7 +821,7 @@ static bool natflow_dpi_commit_app_locked(natflow_t *nf,
 		*app_exists = true;
 	}
 	if (committed || *app_exists)
-		*context_cleared = natflow_dpi_finish_locked(nf);
+		*context_cleared = natflow_dpi_finish_locked(nf, NATFLOW_DPI_END_NONE);
 	return committed;
 }
 
@@ -815,7 +837,7 @@ void natflow_dpi_packet_context_abort(struct nf_conn *ct)
 		return;
 
 	spin_lock_bh(&ct->lock);
-	active = natflow_dpi_finish_locked(nf);
+	active = natflow_dpi_finish_locked(nf, NATFLOW_DPI_END_ABORTED);
 	spin_unlock_bh(&ct->lock);
 	if (active)
 		atomic64_inc(&natflow_dpi_context_aborted);
@@ -840,7 +862,7 @@ static enum natflow_dpi_context_result natflow_dpi_context_observe(
 {
 	if (!state)
 		return NATFLOW_DPI_CONTEXT_EMPTY;
-	WRITE_ONCE(nf->dpi_automaton, state);
+	nf->dpi_automaton = (nf->dpi_automaton & NATFLOW_DPI_MISS_MASK) | state;
 
 	/* Count all payloads toward the flow limit, even after one direction
 	 * stops inspecting. Eligible evidence on the last packet ran above.
@@ -1066,20 +1088,20 @@ unsigned int natflow_dpi_consume_packet_view(
 		goto out_unlock;
 	}
 	if (READ_ONCE(nf->app_id) != 0) {
-		if (natflow_dpi_finish_locked(nf))
+		if (natflow_dpi_finish_locked(nf, NATFLOW_DPI_END_NONE))
 			atomic64_inc(&natflow_dpi_context_cleared_app);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
 	}
 	if (natflow_dpi_packet_is_terminal(view)) {
-		if (natflow_dpi_finish_locked(nf))
+		if (natflow_dpi_finish_locked(nf, NATFLOW_DPI_END_TRANSPORT))
 			atomic64_inc(&natflow_dpi_context_cleared_transport);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
 	}
 
 	if (natflow_dpi_conntrack_packet_limit_exceeded(view->ct)) {
-		if (natflow_dpi_finish_locked(nf))
+		if (natflow_dpi_finish_locked(nf, NATFLOW_DPI_END_ACCT_LIMIT))
 			atomic64_inc(&natflow_dpi_context_cleared_acct_limit);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
@@ -1087,12 +1109,12 @@ unsigned int natflow_dpi_consume_packet_view(
 
 	ops = rcu_dereference(natflow_dpi_library);
 	if (!ops) {
-		if (natflow_dpi_finish_locked(nf))
+		if (natflow_dpi_finish_locked(nf, NATFLOW_DPI_END_ABORTED))
 			atomic64_inc(&natflow_dpi_context_aborted);
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
 	}
-	packet.state = READ_ONCE(nf->dpi_automaton);
+	packet.state = (u16)nf->dpi_automaton;
 	packet.client_port = natflow_l7_packet_client_port(view);
 	packet.server_port = natflow_l7_packet_server_port(view);
 	packet.direction = view->direction;
@@ -1139,7 +1161,8 @@ unsigned int natflow_dpi_consume_packet_view(
 	context_result = natflow_dpi_context_observe(nf, dir, result.state,
 	                 packet.payload_len, packet.inspect_len);
 	if (context_result != NATFLOW_DPI_CONTEXT_WAIT) {
-		if (natflow_dpi_finish_locked(nf)) {
+		if (natflow_dpi_finish_locked(nf, context_result == NATFLOW_DPI_CONTEXT_EXHAUSTED ?
+		                              NATFLOW_DPI_END_BUDGET : NATFLOW_DPI_END_NO_CANDIDATE)) {
 			if (context_result == NATFLOW_DPI_CONTEXT_EXHAUSTED)
 				atomic64_inc(&natflow_dpi_context_cleared_budget);
 			else
