@@ -41,6 +41,41 @@ struct counters {
 	uint64_t v[METRICS];
 };
 
+struct tuple {
+	unsigned char src[16], dst[16];
+	uint16_t sport, dport;
+};
+
+struct connection {
+	uint64_t packets[2], bytes[2];
+	struct tuple tuple[2];
+	uint32_t category, timeout, mark;
+	char transport_state[24];
+	uint16_t family;
+	uint8_t protocol, addresses;
+	int8_t upload;
+	bool accounted, ports, has_mark, assured, unreplied;
+};
+
+/* Keep binary rows in scan order until the generation check succeeds. */
+struct raw_row {
+	struct key key;
+	union {
+		struct counters history;
+		struct connection conn;
+	};
+};
+
+struct raw_block {
+	struct raw_block *next;
+	size_t count;
+	struct raw_row rows[128];
+};
+
+struct raw_table {
+	struct raw_block *head, *tail;
+};
+
 struct row {
 	struct key key;
 	struct counters history, live;
@@ -69,6 +104,7 @@ struct control {
 
 struct report {
 	struct table users, apps;
+	struct raw_table history, connections;
 	struct control ctl;
 	size_t history_rows, live_rows;
 	size_t untracked, no_user, no_direction, no_acct;
@@ -76,7 +112,7 @@ struct report {
 
 static struct {
 	struct key filter;
-	bool app, apps_only, json;
+	bool app, apps_only, json, raw;
 	size_t top;
 } opt;
 
@@ -219,18 +255,134 @@ static int control_line(char *line, struct control *ctl)
 	return 0;
 }
 
-/* Protocol-specific tokens, flags and mark may vary. Only the two pairs
- * of accounting fields are positional (original followed by reply).
+static int append_raw(struct raw_table *table, const struct key *key,
+                      const struct counters *history, const struct connection *conn)
+{
+	struct raw_block *block = table->tail;
+	struct raw_row *row;
+
+	if (!block || block->count == ARRAY_SIZE(block->rows)) {
+		struct raw_block *next = malloc(sizeof(*next));
+
+		if (!next)
+			return -ENOMEM;
+		next->count = 0;
+		next->next = NULL;
+		if (block)
+			block->next = next;
+		else
+			table->head = next;
+		table->tail = block = next;
+	}
+	row = &block->rows[block->count++];
+	row->key = *key;
+	if (conn)
+		row->conn = *conn;
+	else
+		row->history = *history;
+	return 0;
+}
+
+static void free_raw(struct raw_table *table)
+{
+	while (table->head) {
+		struct raw_block *next = table->head->next;
+
+		free(table->head);
+		table->head = next;
+	}
+}
+
+/* L3 name, family, L4 name, protocol, remaining seconds and optional state. */
+static int connection_header(char **line, struct connection *conn)
+{
+	char *save, *token;
+	uint64_t value;
+
+	conn->assured = strstr(*line, " [ASSURED] ") != NULL;
+	conn->unreplied = strstr(*line, " [UNREPLIED] ") != NULL;
+	if (!strtok_r(*line, " ", &save))
+		return -EPROTO;
+	token = strtok_r(NULL, " ", &save);
+	if (!token || !number(token, &value, 10) || value > UINT16_MAX)
+		return -EPROTO;
+	conn->family = value;
+	if (!strtok_r(NULL, " ", &save))
+		return -EPROTO;
+	token = strtok_r(NULL, " ", &save);
+	if (!token || !number(token, &value, 10) || value > UINT8_MAX)
+		return -EPROTO;
+	conn->protocol = value;
+	token = strtok_r(NULL, " ", &save);
+	if (!token || !number(token, &value, 10) || value > UINT32_MAX)
+		return -EPROTO;
+	conn->timeout = value;
+	if (save && *save >= 'A' && *save <= 'Z') {
+		token = strtok_r(NULL, " ", &save);
+		if (strlen(token) >= sizeof(conn->transport_state) ||
+		        token[strspn(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")])
+			return -EPROTO;
+		strcpy(conn->transport_state, token);
+	}
+	*line = save;
+	return 0;
+}
+
+struct tuple_fields {
+	const char *src[2], *dst[2], *sport[2], *dport[2];
+};
+
+static int connection_tuples(struct connection *conn, const struct tuple_fields *f)
+{
+	unsigned int i;
+	uint64_t port;
+
+	/* For an unsupported L4 protocol the kernel can print only reply
+	 * addresses. Never represent that pair as the original direction.
+	 */
+	conn->addresses = (f->src[0] != NULL) + (f->src[1] != NULL);
+	conn->ports = f->sport[1] != NULL;
+	if ((conn->ports && conn->addresses != 2) ||
+	        (!conn->ports && (conn->protocol == IPPROTO_TCP || conn->protocol == IPPROTO_UDP)))
+		return -EPROTO;
+	for (i = 0; i < 2; i++) {
+		struct tuple *t = &conn->tuple[conn->addresses == 1 ? 1 : i];
+
+		if (!!f->src[i] != !!f->dst[i] || !!f->sport[i] != conn->ports ||
+		        !!f->dport[i] != conn->ports)
+			return -EPROTO;
+		if (f->src[i] && (inet_pton(conn->family, f->src[i], t->src) != 1 ||
+		                  inet_pton(conn->family, f->dst[i], t->dst) != 1))
+			return -EPROTO;
+		if (conn->ports) {
+			if (!number(f->sport[i], &port, 10) || port > UINT16_MAX)
+				return -EPROTO;
+			t->sport = port;
+			if (!number(f->dport[i], &port, 10) || port > UINT16_MAX)
+				return -EPROTO;
+			t->dport = port;
+		}
+	}
+	return 0;
+}
+
+/* Protocol-specific tokens and flags vary. Tuple and accounting fields
+ * appear in original, then reply order.
  */
 static int traffic_line(char *line, struct report *report, bool live)
 {
 	struct key key = {0};
 	struct counters c = {0};
+	struct connection conn = { .upload = -1 };
+	struct tuple_fields f = { .src = {NULL} };
 	const char *ip = NULL, *app = NULL, *state = NULL, *dir = NULL;
-	uint64_t id, packets[2], bytes[2];
+	const char *category = NULL;
+	uint64_t id;
 	unsigned int np = 0, nb = 0, seen = 0, i;
 	char *value;
 
+	if (opt.raw && live && connection_header(&line, &conn))
+		return -EPROTO;
 	while (line && (value = strchr(line, '='))) {
 		const char **field = NULL;
 		char *token = value;
@@ -252,13 +404,29 @@ static int traffic_line(char *line, struct report *report, bool live)
 			if (!strcmp(token, "upload_dir")) {
 				field = &dir;
 			} else if (!strcmp(token, "packets")) {
-				if (np == 2 || np != nb || !number(value, &packets[np], 10))
+				if (np == 2 || np != nb || !number(value, &conn.packets[np], 10))
 					return -EPROTO;
 				np++;
 			} else if (!strcmp(token, "bytes")) {
-				if (nb >= np || !number(value, &bytes[nb], 10))
+				if (nb >= np || !number(value, &conn.bytes[nb], 10))
 					return -EPROTO;
 				nb++;
+			} else if (opt.raw) {
+				if (!strcmp(token, "mark")) {
+					if (conn.has_mark || !number(value, &id, 10) || id > UINT32_MAX)
+						return -EPROTO;
+					conn.mark = id;
+					conn.has_mark = true;
+				} else if (!strcmp(token, "category_id"))
+					field = &category;
+				else if (!strcmp(token, "src"))
+					field = &f.src[f.src[0] != NULL];
+				else if (!strcmp(token, "dst"))
+					field = &f.dst[f.dst[0] != NULL];
+				else if (!strcmp(token, "sport"))
+					field = &f.sport[f.sport[0] != NULL];
+				else if (!strcmp(token, "dport"))
+					field = &f.dport[f.dport[0] != NULL];
 			}
 		} else {
 			for (i = 0; i < METRICS; i++) {
@@ -294,7 +462,15 @@ static int traffic_line(char *line, struct report *report, bool live)
 		if (!dir || (strcmp(dir, "0") && strcmp(dir, "1") && strcmp(dir, "-")) ||
 		        np != nb || (np && np != 2))
 			return -EPROTO;
-		if (key.state == UNTRACKED)
+		if (opt.raw) {
+			if (!category || !number(category, &id, 10) || id > UINT32_MAX ||
+			        connection_tuples(&conn, &f))
+				return -EPROTO;
+			conn.category = id;
+			if (*dir != '-')
+				conn.upload = *dir - '0';
+			conn.accounted = np != 0;
+		} else if (key.state == UNTRACKED)
 			report->untracked++;
 		else if (!key.family)
 			report->no_user++;
@@ -305,12 +481,12 @@ static int traffic_line(char *line, struct report *report, bool live)
 		else {
 			up = *dir == '1';
 			c.v[CONNECTIONS] = 1;
-			c.v[UP_PACKETS] = packets[up];
-			c.v[UP_BYTES] = bytes[up];
-			c.v[DOWN_PACKETS] = packets[!up];
-			c.v[DOWN_BYTES] = bytes[!up];
+			c.v[UP_PACKETS] = conn.packets[up];
+			c.v[UP_BYTES] = conn.bytes[up];
+			c.v[DOWN_PACKETS] = conn.packets[!up];
+			c.v[DOWN_BYTES] = conn.bytes[!up];
 		}
-		if (!c.v[CONNECTIONS])
+		if (!opt.raw && !c.v[CONNECTIONS])
 			return 0;
 	} else {
 		if (!key.family || key.state == UNTRACKED || seen != (1U << METRICS) - 1)
@@ -323,6 +499,9 @@ static int traffic_line(char *line, struct report *report, bool live)
 	if (opt.filter.family && (opt.filter.family != key.family ||
 	                          memcmp(opt.filter.ip, key.ip, sizeof(key.ip))))
 		return 0;
+	if (opt.raw)
+		return live ? append_raw(&report->connections, &key, NULL, &conn) :
+		       append_raw(&report->history, &key, &c, NULL);
 	return add(&report->users, &key, &c, live);
 }
 
@@ -468,6 +647,8 @@ static int collect(struct report *report, const char **source)
 	        before.v[ALLOCATED] != report->ctl.v[ALLOCATED] ||
 	        before.v[ACTIVE] != report->ctl.v[ACTIVE])
 		return -ESTALE;
+	if (opt.raw)
+		return 0;
 	*source = "application totals";
 	return aggregate(report);
 }
@@ -529,10 +710,109 @@ static void print_meta(const struct report *r)
 		else
 			printf(",\"%s\":%" PRIu64, fields[i], v[i]);
 	}
-	printf(",\"history_rows\":%zu,\"live_rows\":%zu,\"user_app_groups\":%zu,\"app_groups\":%zu,"
+	printf(",\"history_rows\":%zu,\"live_rows\":%zu", r->history_rows, r->live_rows);
+	if (opt.raw) {
+		putchar('}');
+		return;
+	}
+	printf(",\"user_app_groups\":%zu,\"app_groups\":%zu,"
 	       "\"skipped\":{\"untracked\":%zu,\"no_user\":%zu,\"no_direction\":%zu,\"no_acct\":%zu}}",
-	       r->history_rows, r->live_rows, r->users.used, r->apps.used,
+	       r->users.used, r->apps.used,
 	       r->untracked, r->no_user, r->no_direction, r->no_acct);
+}
+
+static void print_app(uint32_t app)
+{
+	const char *name = app_name(app);
+
+	printf("\"app_id\":%" PRIu32 ",\"app_name\":", app);
+	if (name)
+		printf("\"%s\"", name);
+	else
+		printf("null");
+}
+
+static void print_address(int family, const unsigned char *ip)
+{
+	char buf[INET6_ADDRSTRLEN];
+
+	if (family && inet_ntop(family, ip, buf, sizeof(buf)))
+		printf("\"%s\"", buf);
+	else
+		printf("null");
+}
+
+static void print_connection(const struct connection *conn)
+{
+	unsigned int i;
+
+	printf(",\"category_id\":%" PRIu32 ",\"upload_dir\":", conn->category);
+	if (conn->upload < 0)
+		printf("null");
+	else
+		printf("%d", conn->upload);
+	printf(",\"family\":%s,\"protocol\":%u", conn->family == AF_INET ? "4" :
+	       conn->family == AF_INET6 ? "6" : "null", conn->protocol);
+	printf(",\"timeout\":%" PRIu32 ",\"transport_state\":", conn->timeout);
+	if (*conn->transport_state)
+		printf("\"%s\"", conn->transport_state);
+	else
+		printf("null");
+	printf(",\"assured\":%s,\"unreplied\":%s,\"mark\":",
+	       conn->assured ? "true" : "false", conn->unreplied ? "true" : "false");
+	if (conn->has_mark)
+		printf("%" PRIu32, conn->mark);
+	else
+		printf("null");
+	for (i = 0; i < 2; i++) {
+		const struct tuple *t = &conn->tuple[i];
+		int af = conn->addresses == 2 || (i && conn->addresses == 1) ? conn->family : 0;
+
+		printf(",\"%s\":{\"src\":", i ? "reply" : "original");
+		print_address(af, t->src);
+		printf(",\"dst\":");
+		print_address(af, t->dst);
+		if (conn->ports)
+			printf(",\"sport\":%u,\"dport\":%u", t->sport, t->dport);
+		else
+			printf(",\"sport\":null,\"dport\":null");
+		if (conn->accounted)
+			printf(",\"packets\":\"%" PRIu64 "\",\"bytes\":\"%" PRIu64 "\"",
+			       conn->packets[i], conn->bytes[i]);
+		else
+			printf(",\"packets\":null,\"bytes\":null");
+		putchar('}');
+	}
+}
+
+static void print_raw(const struct raw_table *table, bool live)
+{
+	const struct raw_block *block;
+	size_t i;
+
+	printf(",\"%s\":[", live ? "connections" : "history");
+	for (block = table->head; block; block = block->next) {
+		for (i = 0; i < block->count; i++) {
+			const struct raw_row *r = &block->rows[i];
+			const struct key *key = &r->key;
+			unsigned int j;
+
+			if (block != table->head || i)
+				putchar(',');
+			printf("{\"%s\":", live ? "user_ip" : "ip");
+			print_address(key->family, key->ip);
+			putchar(',');
+			print_app(key->app);
+			printf(",\"%s\":\"%s\"", live ? "dpi_state" : "state", states[key->state]);
+			if (live)
+				print_connection(&r->conn);
+			else
+				for (j = 0; j < METRICS; j++)
+					printf(",\"%s\":\"%" PRIu64 "\"", metrics[j], r->history.v[j]);
+			putchar('}');
+		}
+	}
+	putchar(']');
 }
 
 static void print_counters(const char *name, const struct row *r, const struct counters *c)
@@ -548,12 +828,13 @@ static void print_counters(const char *name, const struct row *r, const struct c
 static void print_row(const struct row *r)
 {
 	char ip[INET6_ADDRSTRLEN] = "-";
-	const char *name = app_name(r->key.app);
 	const char *state = states[r->key.state];
 
 	if (r->key.family)
 		inet_ntop(r->key.family, r->key.ip, ip, sizeof(ip));
 	if (!opt.json) {
+		const char *name = app_name(r->key.app);
+
 		printf("%s\t%" PRIu32 "\t%s\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
 		       "\t%" PRIu64 "\t%" PRIu64 "\n", ip, r->key.app, name ? name : "-", state,
 		       r->history.v[CONNECTIONS], r->live.v[CONNECTIONS], total(r, UP_BYTES),
@@ -563,11 +844,7 @@ static void print_row(const struct row *r)
 	putchar('{');
 	if (r->key.family)
 		printf("\"ip\":\"%s\",", ip);
-	printf("\"app_id\":%" PRIu32 ",\"app_name\":", r->key.app);
-	if (name)
-		printf("\"%s\"", name);
-	else
-		printf("null");
+	print_app(r->key.app);
 	printf(",\"state\":\"%s\"", state);
 	print_counters("history", r, &r->history);
 	print_counters("live", r, &r->live);
@@ -603,6 +880,14 @@ static int output(const struct report *report)
 	const struct row **rows;
 	size_t n = users ? report->users.used : report->apps.used;
 
+	if (opt.raw) {
+		print_meta(report);
+		print_raw(&report->history, false);
+		print_raw(&report->connections, true);
+		puts("}");
+		return fflush(stdout) || ferror(stdout) ? -EIO : 0;
+	}
+
 	/* Each application has at least one user group, so reuse the ordering array. */
 	rows = calloc(n ? n : 1, sizeof(*rows));
 	if (!rows)
@@ -621,6 +906,8 @@ static int output(const struct report *report)
 static void usage(FILE *out)
 {
 	fprintf(out, "Usage: natflow-dpi-usage [--json] [--apps] [--user IP] [--app ID] [--top N]\n"
+	        "       natflow-dpi-usage --raw [--user IP] [--app ID]\n"
+	        "  --raw      Return JSON history rows and individual connections, without aggregation\n"
 	        "  --json     Return metadata, per-user groups and application totals\n"
 	        "  --apps     Only show application totals (default text view)\n"
 	        "  --user IP  Filter by IPv4 or IPv6 address and show per-user groups\n"
@@ -638,6 +925,8 @@ int main(int argc, char **argv)
 
 		if (!strcmp(argv[i], "--json")) {
 			opt.json = true;
+		} else if (!strcmp(argv[i], "--raw")) {
+			opt.raw = opt.json = true;
 		} else if (!strcmp(argv[i], "--apps")) {
 			opt.apps_only = true;
 		} else if (!strcmp(argv[i], "--user") && !opt.filter.family && i + 1 < argc) {
@@ -662,6 +951,8 @@ int main(int argc, char **argv)
 		}
 	}
 
+	if (opt.raw && (opt.apps_only || opt.top))
+		goto invalid;
 	for (i = 0; i < 3; i++) {
 		struct report report = { .live_rows = 0 };
 
@@ -672,6 +963,8 @@ int main(int argc, char **argv)
 		}
 		free(report.users.rows);
 		free(report.apps.rows);
+		free_raw(&report.history);
+		free_raw(&report.connections);
 		if (ret != -ESTALE)
 			break;
 	}

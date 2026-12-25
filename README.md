@@ -1281,6 +1281,7 @@ cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
 /tmp/natflow-dpi-usage --user 192.168.1.100
 /tmp/natflow-dpi-usage --app 4097 --top 20
 /tmp/natflow-dpi-usage --json
+/tmp/natflow-dpi-usage --raw >snapshot.json
 ```
 
 | 选项 | 结果 |
@@ -1290,10 +1291,11 @@ cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
 | `--app ID` | 查看一个应用的用户排行。ID 可用十进制或 `0x` 前缀，`--app 0` 分别显示待识别和未识别 |
 | `--top N` | 每张表按上传与下载字节之和降序，只显示前 N 行。先完成汇总，再截取排行 |
 | `--json` | 一次返回 `meta`、`user_apps` 和 `apps`。与 `--apps` 合用时省略 `user_apps` |
+| `--raw` | 一次返回 `meta`、`history` 和 `connections`，供[前端在同一份数据上生成排行和连接明细](#dpi-raw) |
 
 `--user` 和 `--app` 可组合，筛选同时作用于两张结果表。文本模式指定任一筛选条件后默认显示用户应用表，显式 `--apps` 只显示筛选范围内的应用合计。文本首行为列名，以制表符分隔，诊断信息写入标准错误。读取失败返回 1，参数错误返回 2。
 
-**JSON 结果**
+**`--json` 汇总结果**
 
 `user_apps` 中一行表示一个用户的一个应用及其分类状态。`apps` 按应用和状态合计所有选中的用户，字段相同，省略 `ip`。示例中同一个用户有一条已结束的 STUN 连接和一条存活的 DNAT 连接。
 
@@ -1329,6 +1331,36 @@ cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
 cc -O2 -o /tmp/natflow-conntrack-dump tools/natflow-conntrack-dump.c
 /tmp/natflow-conntrack-dump --dpi
 ```
+
+<a id="dpi-raw"></a>
+
+### 一次采集生成多个前端视图
+
+每次刷新，后端只执行一次 `natflow-dpi-usage --raw`，将标准输出作为一个 JSON 响应返回。前端解析一次，保留同一个 `view`，切换排行、筛选、排序、翻页都在本地完成。下次刷新用新结果替换旧结果。
+
+```js
+import { createUsageViews } from './docs/examples/dpi-usage.mjs';
+
+const view = createUsageViews(await response.json());
+const globalRank = view.apps;                         // 全网应用排行
+const ip = '198.18.0.2';
+const userRank = view.userApps.get(ip) ?? [];         // 该用户的应用排行
+const all = view.connections;                        // 全部连接
+const userRows = view.selectConnections({ ip });     // 该用户的连接
+const rows = view.selectConnections({ ip, app_id: 4, protocol: 17 });
+const firstPage = rows.slice(0, 20);
+```
+
+| 数组或对象 | 内容 |
+| --- | --- |
+| `history` | 已结束连接的历史累计。每行含 `ip`、`app_id`、`app_name`、`state`、`connections` 及上传下载的字节数和包数。历史不可用或未分配时为空数组 |
+| `connections` | 每行是一条当前连接，含 `user_ip`、`app_id`、`app_name`、`category_id`、`dpi_state`、`upload_dir`、`family`（4 或 6）、`protocol`（IP 协议号）、`timeout`（剩余秒数）、`transport_state`（如 TCP 状态）、`assured`、`unreplied`、`mark` 以及 `original` 和 `reply` 两个方向 |
+| `connections[].original` 和 `connections[].reply` | 各含 `src`、`dst`、`sport`、`dport`、`packets`、`bytes`。`upload_dir=0` 表示原方向上传，`1` 表示应答方向上传。DNAT 场景下需按 `user_ip` 筛选用户 |
+| `meta` | 同上文的历史状态和筛选前行数，省略 `skipped`、`user_app_groups` 和 `app_groups` |
+
+原始数据保留未跟踪、缺少用户、方向或计数的连接。缺失值为 `null`，64 位计数为十进制字符串，零值为 `"0"`。[示例代码](docs/examples/dpi-usage.mjs)用 `BigInt` 累加，沿用 `--json` 的统计口径，按上传加下载的总字节数降序排列。明细仍可查看未纳入排行的连接，例如 `view.selectConnections({ ip: null })` 可列出未关联用户的连接。`state` 可区分 `app_id=0` 的不同状态。
+
+`--raw` 自带 JSON 输出，不接受 `--apps` 或 `--top`。要在本地任意切换用户和应用，请全量采集。可选的 `--user` 和 `--app` 会裁剪两个数组。采集端暂存的行数和响应大小随导出的记录数增长。两表遵循上文的采集和重试规则，存在跨表采样误差。
 
 ### 清理连接
 

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -214,6 +215,72 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run("--app", "4097", "--top", "1", text=True).splitlines()[1].split("\t")[:3] == [ipv4, "4097", "YOUTUBE"]
     print("PASS short reads/writes, EINTR, EAGAIN, IPv4/IPv6, DNAT, states and diagnostics")
 
+    raw = json.loads(run("--raw", mode="short", text=True))
+    assert set(raw) == {"meta", "history", "connections"}
+    assert "skipped" not in raw["meta"] and "app_groups" not in raw["meta"]
+    assert len(raw["history"]) == 2 and len(raw["connections"]) == 8
+    assert raw["history"][1]["ip"] == ipv6 and raw["history"][0]["connections"] == "5"
+    first, _, _, zero, untracked, no_user, no_dir, no_acct = raw["connections"]
+    assert first["user_ip"] == ipv4 and first["app_id"] == 4097 and first["category_id"] == 0
+    assert first["protocol"] == 6 and first["family"] == 4 and first["upload_dir"] == 1
+    assert first["timeout"] == 30 and first["transport_state"] == "ESTABLISHED"
+    assert first["assured"] and not first["unreplied"] and first["mark"] == 0
+    assert first["original"] == dict(src="198.18.0.2", dst="198.19.0.2", sport=80, dport=443,
+                                     packets="11", bytes="40")
+    assert first["reply"] == dict(src="198.19.0.2", dst="198.18.0.2", sport=443, dport=80,
+                                  packets="12", bytes="50")
+    assert zero["original"]["bytes"] == "0" and untracked["dpi_state"] == "untracked"
+    assert no_user["user_ip"] is None and no_dir["upload_dir"] is None
+    assert no_acct["original"]["bytes"] is None and no_acct["reply"]["packets"] is None
+    one = run("--raw", "--user", ipv4, "--app", "4097")
+    assert one["history"] == raw["history"][:1] and one["connections"] == [first]
+    if shutil.which("node"):
+        example = (root / "docs/examples/dpi-usage.mjs").as_uri()
+        script = f"""
+            import {{ createUsageViews }} from {json.dumps(example)};
+            import assert from 'node:assert/strict';
+            import {{ readFileSync }} from 'node:fs';
+            const snapshot = JSON.parse(readFileSync(0, 'utf8'));
+            const view = createUsageViews(snapshot);
+            assert.equal(view.apps[0].app_id, 4097);
+            assert.equal(view.userApps.get("2001:db8::1")[0].app_id, 4097);
+            assert.equal(view.selectConnections().length, 8);
+            assert.equal(view.selectConnections({{ip: null}}).length, 2);
+            assert.equal(view.selectConnections({{ip: "192.0.2.1"}}).length, 3);
+            const selected = view.selectConnections({{ip: "2001:db8::1", app_id: 0, state: "pending", protocol: 6}});
+            assert.equal(selected.length, 1);
+            assert.strictEqual(selected[0], snapshot.connections[3]);
+            const h = snapshot.history[0];
+            const tie = createUsageViews({{history: ['pending', 'unknown'].map(state =>
+                ({{...h, state, app_id: 0, app_name: null, upload_bytes: '9007199254740993'}})), connections: []}});
+            assert.deepEqual(tie.apps.map(a => a.state), ['unknown', 'pending']);
+            assert.equal(tie.apps[0].total.upload_bytes, '9007199254740993');
+            console.log(JSON.stringify({{apps: view.apps, user_apps: [...view.userApps.values()].flat()}}));
+        """
+        grouped = json.loads(subprocess.check_output(["node", "--input-type=module", "-e", script],
+                                                    input=json.dumps(raw), text=True))
+        assert grouped["apps"] == out["apps"]
+        assert len(grouped["user_apps"]) == len(out["user_apps"])
+        assert all(x in out["user_apps"] for x in grouped["user_apps"])
+        print("PASS JavaScript aggregation matches CLI groups")
+    v6 = (live.replace("ipv4     2 tcp      6", "ipv6     10 udp      17").replace("ESTABLISHED ", "")
+          .replace("198.18.0.2", "2001:db8:18::2").replace("198.19.0.2", "2001:db8:19::2")
+          .replace(ipv4, ipv6).replace("category_id=0", "category_id=11"))
+    icmp = ("ipv4 2 icmp 1 20 src=192.0.2.1 dst=192.0.2.2 type=8 code=0 id=1 "
+            "src=192.0.2.2 dst=192.0.2.1 type=0 code=0 id=1 "
+            "user_ip=- upload_dir=- app_id=0 category_id=0 dpi_state=untracked use=1\n")
+    other = icmp.replace("icmp 1 20 src=192.0.2.1 dst=192.0.2.2", "unknown 253 10")
+    data(v6 + icmp + other)
+    a, b, c = run("--raw")["connections"]
+    assert a["family"] == 6 and a["protocol"] == 17 and a["category_id"] == 11
+    assert a["original"]["src"] == "2001:db8:18::2" and b["reply"]["dport"] is None
+    assert b["mark"] is None and b["transport_state"] is None and not b["assured"]
+    assert c["original"]["src"] is None and c["reply"]["src"] == "192.0.2.2"
+    data(live * 257, h * 129)
+    many = run("--raw")
+    assert many["connections"] == [first] * 257 and many["history"] == raw["history"][:1] * 129
+    print("PASS raw history and individual connections, nulls, filters, tuples and block boundaries")
+
     data(current(ipv4, 4, 100, 0) + current(ipv4, 1, 60, 0) + current(ipv6, 1, 60, 0))
     out = run("--top", "1")
     assert len(out["user_apps"]) == len(out["apps"]) == 1
@@ -230,6 +297,7 @@ with tempfile.TemporaryDirectory() as tmp:
     data(live, h, control=unavailable)
     out = run(mode="nohistory")
     assert out["meta"]["history_mode"] == "unavailable" and out["apps"][0]["total"]["upload_bytes"] == "50"
+    assert run("--raw", mode="nohistory")["history"] == []
     paused = ctl.replace("history_enable=1", "history_enable=0")
     data("", h, paused)
     assert run()["meta"]["history_mode"] == "paused" and run()["apps"][0]["total"]["connections"] == "5"
@@ -241,8 +309,11 @@ with tempfile.TemporaryDirectory() as tmp:
         out = run(mode=mode)
         assert [a["app_id"] for a in out["apps"]] == [4, 4097]
         assert out["apps"][1]["total"]["connections"] == "1"
+        fresh = run("--raw", mode=mode)
+        assert [x["app_id"] for x in fresh["history"]] == [4] and fresh["connections"] == [first]
     for mode in ("changing", "timeout", "unsupported"):
         run(mode=mode, code=1)
+        run("--raw", mode=mode, code=1)
     print("PASS history modes, stale reads, generation switch, bounded retries and errors")
 
     max64 = 2**64 - 1
@@ -259,6 +330,15 @@ with tempfile.TemporaryDirectory() as tmp:
     for user in (ipv4, ipv6):
         data(live, history(user, 4097, max64))
         run(code=1)
+        assert run("--raw")["history"][0]["upload_bytes"] == str(max64)
+    for bad in [live.replace("sport=80", "sport=65536"), live.replace("category_id=0", ""),
+                live.replace("ESTABLISHED", 'SYN"BAD'), live.replace("mark=0", "mark=-1"),
+                live.replace("src=198.18.0.2", "src=bad"), live.replace("dport=443", ""),
+                live.replace("tcp      6", "tcp      256"), live.replace("src=", "src=1 src=")]:
+        data(live + bad, h)
+        run("--raw", code=1)
+    run("--raw", "--apps", code=2)
+    run("--raw", "--top", "3", code=2)
     data(live, h.replace("connections=5", ""))
     run(code=1)
     data(live, h, ctl.replace("history_generation=1", ""))
