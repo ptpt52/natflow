@@ -5,7 +5,7 @@
 | 要核实的内容 | 当前依据 |
 | --- | --- |
 | hook、共享解析和方向 | [系统规格第 15 节](SYSTEM_DESIGN_SPEC.md#l7) · [natflow_l7.c](natflow_l7.c) |
-| 固定目录、状态机与并发 | [固定分类器设计](DPI_HARDCODED_STATE_MACHINE_DESIGN.md) · [natflow_dpi.c](natflow_dpi.c) |
+| 固定目录、状态机与并发 | [固定分类器设计](DPI_HARDCODED_STATE_MACHINE_DESIGN.md) · [识别库](natflow_dpi_lib.c) · [提交与预算](natflow_dpi.c) |
 | 控制命令、事件字段 | [DPI 手册](README.md#dpi) · [v3 事件头](tools/natflow-dpi-event.h) |
 | 改动审查与运行验证 | [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md) · [语料和测试模式](tests/dpi/README.md) |
 

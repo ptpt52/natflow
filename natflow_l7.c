@@ -46,10 +46,8 @@ static unsigned int natflow_l7_active_consumer_mask(void)
 		mask |= NATFLOW_L7_CONSUMER_URL;
 #endif
 #if defined(CONFIG_NATFLOW_DPI)
-	if (natflow_dpi_host_consumer_enabled())
-		mask |= NATFLOW_L7_CONSUMER_DPI_DOMAIN;
-	if (natflow_dpi_packet_consumer_enabled())
-		mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
+	if (natflow_dpi_consumer_enabled())
+		mask |= NATFLOW_L7_CONSUMER_DPI;
 #endif
 
 	return mask;
@@ -158,7 +156,7 @@ static unsigned int natflow_l7_host_consumer_mask(unsigned int consumer_mask)
 
 #if defined(CONFIG_NATFLOW_DPI)
 	if ((consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN) &&
-	        natflow_dpi_host_consumer_enabled())
+	        natflow_dpi_consumer_enabled())
 		mask |= NATFLOW_L7_CONSUMER_DPI_DOMAIN;
 #endif
 
@@ -1029,7 +1027,8 @@ static void natflow_l7_update_skip_hint(struct nf_conn *ct, natflow_t *nf)
 	if (!ct || !nf)
 		return;
 
-	if (natflow_l7_pending_consumer_mask(nf, natflow_l7_active_consumer_mask()) != 0)
+	if ((READ_ONCE(nf->status) & NF_FF_DPI_USE) ||
+	        natflow_l7_pending_consumer_mask(nf, natflow_l7_active_consumer_mask()) != 0)
 		return;
 
 	if (nf->status & NF_FF_L7_USE)
@@ -2386,6 +2385,20 @@ static unsigned int natflow_l7_hook_common(NATFLOW_L7_HOOK_ARGS,
         unsigned int pf)
 {
 #if defined(CONFIG_NATFLOW_DPI)
+	/* No table walk on unload. Release a pending wait on its next packet.
+	 * Leave any URL/ACL work to the regular consumer below.
+	 */
+	if (unlikely(!natflow_dpi_library_loaded())) {
+		enum ip_conntrack_info ctinfo;
+		struct nf_conn *ct = nf_ct_get(skb, &ctinfo);
+		natflow_t *nf = ct ? natflow_session_get(ct) : NULL;
+
+		if (nf && (READ_ONCE(nf->status) & (NF_FF_DPI_USE | NF_FF_L7_USE))) {
+			if (READ_ONCE(nf->status) & NF_FF_DPI_USE)
+				natflow_dpi_packet_context_abort(ct);
+			natflow_l7_update_skip_hint(ct, nf);
+		}
+	}
 	if (hooknum == NF_INET_LOCAL_IN)
 		return natflow_l7_local_dns_common(NATFLOW_L7_HOOK_CALL_ARGS);
 #endif
@@ -2612,6 +2625,10 @@ ssize_t natflow_l7_copy_host_tolower(unsigned char *dst,
 
 	return out;
 }
+
+#ifdef CONFIG_NATFLOW_DPI
+EXPORT_SYMBOL_GPL(natflow_l7_copy_host_tolower);
+#endif
 
 int natflow_l7_uri_validate(const unsigned char *uri, int uri_len)
 {

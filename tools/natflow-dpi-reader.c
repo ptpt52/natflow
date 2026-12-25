@@ -127,6 +127,8 @@ static const char *source_name(uint32_t flags)
 		return "spotify";
 	case NATFLOW_DPI_EVENT_SOURCE_ZOOM:
 		return "zoom";
+	case NATFLOW_DPI_EVENT_SOURCE_PAYLOAD:
+		return "payload";
 	default:
 		return "unknown";
 	}

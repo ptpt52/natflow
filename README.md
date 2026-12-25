@@ -53,7 +53,8 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | --- | --- |
 | `CONFIG_NATFLOW_PATH` | 启用 fast path、vline/relay、硬件 offload 相关控制。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 启用 URL logger、Host ACL 和 `/proc/sys/urllogger_store`。 |
-| `CONFIG_NATFLOW_DPI` | 启用 DPI 控制/事件接口、48 个固定应用、DNS QNAME 查询意图、26 个固定原生协议状态机和 `/dev/natflow_dpi_queue`；默认关闭。DPI enabled 即激活 host/packet consumer，不依赖规则或 `/proc/sys/urllogger_store/enable`。 |
+| `CONFIG_NATFLOW_DPI` | 在主模块启用 DPI 控制、观测和结算接口，另生成识别库 `natflow_dpi_lib.ko`。默认关闭识别，加载库并写入 `enable=1` 后生效 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 1。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=2` 单独指定非零整数版本 |
 | `NATFLOW_OFFLOAD_HWNAT_FAKE` + (`CONFIG_NET_MEDIATEK_SOC` 或 `CONFIG_NET_AIROHA`) | 使用内核补丁提供的 fake HWNAT ABI；Airoha 支持由 AN7563 PPE 驱动提供。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_16K_4WAY` | 由 MT7987 SDK 的 995 内核补丁导出，选择 16384 项、4-way hash 和 14-bit 回注索引；无需包 Makefile 传入。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
@@ -194,7 +195,7 @@ cat /dev/natflow_ctl
 | 硬件卸载 | 编译了后端时 `hwnat=1`，仍受转发总开关限制 | [核实平台支持](#hardware)后向主控制写 `hwnat=1` |
 | 用户认证 | `disabled=1` | 配好 [认证规则](#auth)后向 `/dev/natflow_user_ctl` 写 `disabled=0` |
 | URL 记录与 Host ACL | `enable=0` | 向 `/proc/sys/urllogger_store/enable` 写 `1`。记录事件还需要 [reader](#url) |
-| DPI 分类 | `enable=0` | 向 `/dev/natflow_dpi_ctl` 写 `enable=1`。只观测分类计数时无需打开事件队列 |
+| DPI 分类 | `enable=0` | 先加载 `natflow_dpi_lib.ko`，再向 `/dev/natflow_dpi_ctl` 写 `enable=1`。只观测分类计数时无需打开事件队列 |
 
 **关闭快速转发**时向 `/dev/natflow_ctl` 写 `disabled=1`。该命令不清空 conntrack。两个 `disabled` 开关独立，固件启动脚本也可能覆盖初始值。
 
@@ -327,7 +328,8 @@ natflow 对各端口组合使用同一套双向请求，由 ZTE 驱动根据实�
 | [`/dev/hostacl_ctl`](#hostacl) | URLLOGGER | 主机访问规则和默认动作 |
 | [`/dev/natflow_urllogger_queue`](#url) | URLLOGGER | URL、SNI 和 ACL 事件 |
 | [`/proc/sys/urllogger_store/*`](#url) | URLLOGGER | URL 与 Host ACL 开关、合并窗口、队列条数 |
-| [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、固定目录信息、计数、事件清理和历史统计控制 |
+| [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、识别库状态、计数、事件清理和历史统计控制 |
+| [`/dev/natflow_dpi_catalog`](#dpi-library) | DPI | 只读应用目录，含当前主模块运行期间保留的旧 ID |
 | [`/dev/natflow_dpi_history`](#dpi-history) | DPI，`history_available=1` | 按用户 IP 和应用累计已结算的连接数、包数和字节数 |
 | [`/dev/natflow_dpi_queue`](#dpi) | DPI | 应用和协议匹配事件 |
 
@@ -979,7 +981,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogge
 
 要查一条现有连接识别出了什么应用，可直接读取[带 DPI 字段的连接快照](#conntrack)。要订阅后续命中事件，使用 `/dev/natflow_dpi_queue`。
 
-需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 48 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。`enable=1` 会直接激活 DPI host/packet consumer 并运行全部内置分类器，不需要任何运行时规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
+需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 48 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
 
 `/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI domain 未命中时，DPI packet 仍可继续识别。DPI packet 命中或结束等待时，DPI domain 也随之结束。若 URL Logger 已启用，URL 和 Host ACL 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
 
@@ -1008,6 +1010,51 @@ TCP 只有 DPI packet consumer 时，为 App HTTP 输入最多 pull 512 字节�
 
 当前 DPI 仍是 audit-only：不执行 drop/reset/QoS，不覆盖 Host ACL、认证或 conntrack drop 结果；未命中、禁用、无对应 parser 或无法创建 natflow session 时 fail-open。L7 shared hook 在解析前会统一调用 `natflow_session_in()` 确保 URL/DPI 共享同一个 `natflow_t.status` 终态存储；若 confirmed、内存或布局限制导致 session 不存在，则跳过本次 L7 解析，不输出无状态 DPI match event，也不写入 `app_id`。protocol-only 命中要求 `app_id=0`，用于避免每包重复事件。
 
+<a id="dpi-library"></a>
+
+### 单独更新识别库
+
+**从旧版首次迁移时需要同时升级主模块、识别库和采集工具。** 之后更新域名、报文特征或兼容的状态机，可以只发布 `natflow_dpi_lib.ko`。`natflow.ko` 持有连接结果、统计、队列和历史表，换库保留这些数据和 DPI 开关。旧版单模块没有识别库注册入口。
+
+本地首次加载时，先按[构建说明](#build)启用 DPI 并加载内核依赖。使用同一轮构建的两个文件。
+
+```sh
+insmod ./natflow.ko
+insmod ./natflow_dpi_lib.ko
+grep -E '^(enable|library_|state_version|catalog_)' /dev/natflow_dpi_ctl
+head /dev/natflow_dpi_catalog
+```
+
+保留目标主模块的 `Module.symvers`。以后单独构建识别库时使用与该主模块匹配的内核构建树、架构和工具链。在原构建目录可省略 `NATFLOW_CORE_SYMVERS`。
+
+```sh
+make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers \
+    EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=2
+modinfo .dpi-lib/natflow_dpi_lib.ko
+```
+
+输出位于 `.dpi-lib/`，主模块和原符号表保持不变。目标内核需支持卸载模块。准备好上一个可用的库，并按目标系统的模块签名要求处理新文件。X-WRT 使用[配套服务](#dpi-xwrt)。其他系统可按下面的顺序替换运行中的库，示例假设当前目录保留旧库。
+
+```sh
+rmmod natflow_dpi_lib && {
+    insmod ./.dpi-lib/natflow_dpi_lib.ko || insmod ./natflow_dpi_lib.ko
+}
+grep -E '^(enable|library_|state_version|catalog_)' /dev/natflow_dpi_ctl
+```
+
+手动加载只影响本次运行。确认 `library_loaded=1` 且版本正确后再更新开机加载的文件。换库有短暂空窗，期间不做新识别。已经命中的连接保持原结果。正在等待的连接若在空窗期来包，会结束 DPI 等待，已有 URL 或 Host ACL 工作继续执行。没有在空窗期来包的连接可按兼容状态继续。已结束识别或已进入快转发的连接不会被重新扫描。
+
+| 控制口字段 | 解释 |
+| --- | --- |
+| `enable`、`library_loaded` | 配置开关和当前是否有识别库。两者都为 1 才会分类 |
+| `library_version` | 当前库的发布版本，缺库时为 0 |
+| `library_abi`、`state_version` | 主模块要求的回调接口和连接状态编码版本。任一不匹配会拒绝注册 |
+| `library_generation` | 当前主模块每次成功注册或注销库都加 1。失败的注册不会改变它 |
+| `catalog_revision`、`catalog_apps` | 最近成功加载的目录修订号和当前库条目数。缺库时条目数为 0 |
+| `catalog_entries` | 当前主模块保留的 ID 总数。回滚后可多于当前库的条目数 |
+
+`/dev/natflow_dpi_catalog` 每次打开固定一份只读快照，每行形如 `app_id=4097 category_id=11 name=YOUTUBE`。主模块保留旧 ID 的名称和类别以解释连接和历史，最多 4096 项。已有 ID 不能改名、换类别或复用。首次加载库前目录为空。卸载主模块才释放目录。
+
 ### 启用和观测
 
 ```sh
@@ -1031,7 +1078,7 @@ cat /dev/natflow_dpi_ctl
 - Host/SNI 会转小写、去掉末尾点，并校验 DNS label；HTTP Host 中的端口由 URL logger normalize 时剥离。静态 matcher 固定使用 exact 优先、suffix 长度降序和 label-boundary 语义。
 - `kind=suffix` 同时匹配完全相同的 host 和带点边界的子域名，例如规则 `example.net` 可匹配 `example.net` 与 `www.example.net`。
 - 固定 protocol app ID 为：DNS=1、SSH=2、WireGuard=3、STUN=4、TURN=5、BitTorrent=6、FTP=7、SMTP=8、POP3=9、IMAP=10、SIP=11、RTSP=12、MQTT=13、RESP=14、MySQL=15、PostgreSQL=16、RDP=17、SMB=18、NTP=19、SNMP=20、RADIUS=21、TFTP=22、LDAP=23、NFS=24、SOCKS=25、CoAP=26。已发布 ID 不改号或复用。
-- 目录修订号为 5，共 74 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。内核模块与 `natflow-dpi-usage` 需配套更新，旧工具遇到新 ID 时仍可输出数值，`app_name` 为 `null`。
+- 目录修订号为 5，共 74 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。新版 `natflow-dpi-usage` 从目录读取名称。旧工具遇到新 ID 仍能输出数值，`app_name` 为 `null`。
 - 修订号 4 加入 ChatGPT（`0x6001`，人工智能类别 15），只接受 `chatgpt.com` 及其子域。`api.openai.com` 和共享 CDN 不在范围内。查询 `chatgpt.com` 时，命中的 QNAME 只增加 `dns_app_intents`，连接仍归为 DNS。
 - 修订号 5 加入 28 个应用和服务，涵盖 Apple 推送、iCloud、Google Play、Windows 更新、Teams、Outlook、DeepSeek、Gemini、支付宝、百度搜索等。新增类别为云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。例如，`natflow-dpi-usage --app 0x7007 --json` 可查看已归入 Windows 更新的流量。
 - 静态域名表有 58 条精确规则和 111 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，其他 `googleapis.com` 主机不会因此命中。
@@ -1084,7 +1131,7 @@ struct natflow_dpi_event_hdr {
 - `generation` 为目录修订号，当前为 5。事件格式仍为 v3。
 - 所有事件的 `app_id` 和 `category_id` 来自静态 metadata，`rule_id=0`。
 - `category_id=0` 预留。
-- `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。
+- `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。37=`payload` 留给没有专用来源编号的新增载荷识别，具体应用看 `app_id`。
 - `timestamp` 是基于系统 uptime 的秒数，不是 Unix epoch，与 URL logger 事件语义一致。
 - `family` 是 original tuple 的 L3 family，当前为 `AF_INET` 或 `AF_INET6`；`l4proto` 是 original tuple 的 L4 protocol；`tuple_dir=0` 表示 tuple 固定取 `IP_CT_DIR_ORIGINAL`。
 - `evidence_dir=0/1` 分别表示命中证据来自 `IP_CT_DIR_ORIGINAL/IP_CT_DIR_REPLY`；domain host event 固定为 original，protocol-only event 记录实际命中 packet 的方向。`reserved` 当前必须忽略。
@@ -1156,7 +1203,7 @@ X-WRT 在 `target/linux/generic/` 下的 `hack-6.18/` 和 `hack-7.3/` 提供
 连接超时与摘链可能相隔一段时间。[连接快照](#conntrack)会跳过已超时的连接，
 内核在后续查找或垃圾回收时才可能将其摘链。期间直接相加快照与历史会暂时少算。
 
-关闭 DPI 后，已有分类状态的连接仍可结算。`events_clear` 保留这些统计，重新加载模块后
+关闭 DPI 后，已有分类状态的连接仍可结算。`events_clear` 和单独重载识别库均保留这些统计，重新加载 `natflow.ko` 后
 从零累计。各字段独立读取，并发结算时可能短暂不一致。
 
 <a id="dpi-history"></a>
@@ -1276,6 +1323,15 @@ user_ip=198.18.0.2 upload_dir=1 app_id=4 category_id=4 dpi_state=matched
 
 ### X-WRT 应用识别
 
+使用分包版本时，`kmod-natflow-dpi-lib` 安装识别库和 `/etc/init.d/natflow-dpi-lib`。服务在开机时加载并缓存可用库。升级对应设备的识别库包后执行以下命令。
+
+```sh
+/etc/init.d/natflow-dpi-lib reload
+grep -E '^(enable|library_|catalog_)' /dev/natflow_dpi_ctl
+```
+
+服务只替换识别库。加载失败时会尝试从 `/var/run/natflow-dpi-lib/` 恢复上一份库并返回失败。**回滚只恢复内存中的库**，重启前要重新安装上一个可用的软件包。若运行中的库由外部手工加载且没有缓存，服务会拒绝卸载。`/etc/init.d/natflow-dpi reload` 仍用于应用配置。
+
 配套 X-WRT 软件包中，`natflow-auth` 提供 UCI 配置、用户和区域识别及 `/etc/init.d/natflow-dpi`。`natflow-dpi-usage` 独立提供采集命令。安装配套 `luci-app-natflow-users` 后可在 **网络 → 应用识别** 配置和查看数据。保存并应用后按需刷新。每次刷新只取一份[原始数据](#dpi-raw)，切换用户、应用、协议和页码都在浏览器内完成。
 
 首次使用时，确认 LAN/WAN 区域和用户识别正常，并在建立新连接前检查 `net.netfilter.nf_conntrack_acct=1`。DPI 和历史累计默认关闭。也可以通过命令行启用。
@@ -1300,7 +1356,7 @@ natflow-dpi-usage --apps
 
 ### 在用户态汇总用户和应用流量
 
-使用 [natflow-dpi-usage](tools/natflow-dpi-usage.c) 可在一次采集中得到每个用户的应用流量和全网应用排行。工具只依赖 libc，需要读取 DPI 控制和历史设备（如可用），并以读写方式打开连接设备选择 `dpi=1`。工具不会启用 DPI、清空历史或消费事件队列。
+使用 [natflow-dpi-usage](tools/natflow-dpi-usage.c) 可在一次采集中得到每个用户的应用流量和全网应用排行。工具只依赖 libc，需要读取 DPI 控制、应用目录和历史设备（如可用），并以读写方式打开连接设备选择 `dpi=1`。工具不会启用 DPI、清空历史或消费事件队列。
 
 ```sh
 cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
@@ -1338,7 +1394,7 @@ cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
 }
 ```
 
-- `history` 表示历史累计，`live` 表示当前可见连接，`total` 为两者之和。64 位计数使用十进制字符串。`app_id` 为数字，应用 ID 为 0 或本工具没有收录该 ID 时，`app_name` 为 `null`。
+- `history` 表示历史累计，`live` 表示当前可见连接，`total` 为两者之和。64 位计数使用十进制字符串。`app_id` 为数字，应用 ID 为 0 或找不到名称时，`app_name` 为 `null`。
 - `meta.history_mode` 为 `active` 时历史正在累计，`paused` 表示包含暂停前保留的数据，`disabled` 表示历史表未分配，`unavailable` 表示内核没有提供历史查询。后两种模式只合计当前连接。`meta` 也包含 DPI 的 `enable`、`catalog_revision` 和[历史表状态及溢出量](#dpi-history)。历史代次、插入失败次数、冲突链满次数和溢出计数均为十进制字符串。溢出量单列，无法分摊给具体用户或应用。
 - `meta.history_rows` 和 `meta.live_rows` 是原始输入行数。`meta.skipped` 按 `untracked`、`no_user`、`no_direction`、`no_acct` 的优先级记录跳过的当前连接，每条最多计一次。这些值均在筛选前统计。`user_app_groups` 和 `app_groups` 是筛选后、截取前的分组数，位于 `meta` 中。
 
@@ -1350,7 +1406,7 @@ cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
 2. 再通过 `dpi=1` 全量读一次连接表。用 `user_ip` 对应 `ip`，`dpi_state` 对应 `state`，按 `upload_dir` 将双向包数和字节数加到相同分组。为与历史口径一致，跳过 `untracked`、方向为 `-` 或缺少计数的连接。保留 `app_id=0` 的 `pending` 和 `unknown` 两组。
 3. 按用户查看各应用，或按应用和状态合计所有用户。每轮从空表重算，避免将上轮累计值再次相加。
 
-工具在采集前后复核历史代次和启用状态。遇到 `ESTALE` 或历史状态变化时丢弃本轮并重新采集，最多尝试 3 轮。两次读取之间摘链的连接、已超时但尚未摘链的连接可能暂时漏计。历史暂停、表满或快转发计数未及时回写也会影响结果。IP 被复用时历史会合并。该方式适合流量概览。
+新版内核上，每轮额外读取一次小型应用目录，历史表和连接表各读至多一次。JSON 的 `meta` 同时包含识别库和目录字段。旧内核没有 `library_generation` 时，工具沿用内置名称。工具在采集前后复核历史代次、历史启用状态、识别库代次和目录修订号。遇到 `ESTALE` 或这些字段变化时丢弃本轮并重新采集，最多尝试 3 轮。两次读取之间摘链的连接、已超时但尚未摘链的连接可能暂时漏计。历史暂停、表满或快转发计数未及时回写也会影响结果。IP 被复用时历史会合并。该方式适合流量概览。
 
 大表可使用[读取工具](tools/natflow-conntrack-dump.c)，它会在同一 fd 上处理短读和 `EAGAIN`，读到首次 EOF 即结束。加 `--bench N` 可[测量完整读取耗时](tests/README.md#conntrack-export)。
 

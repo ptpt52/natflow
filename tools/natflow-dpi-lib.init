@@ -1,0 +1,57 @@
+#!/bin/sh /etc/rc.common
+
+# Start after kmod-natflow and before natflow-dpi applies its settings.
+START=95
+
+library_loaded() {
+	grep -qx 'library_loaded=1' /dev/natflow_dpi_ctl
+}
+
+library_apply() (
+	image="/lib/modules/$(uname -r)/natflow_dpi_lib.ko"
+	dir=/var/run/natflow-dpi-lib
+	active=0
+
+	umask 077
+	[ -c /dev/natflow_dpi_ctl ] && [ -s "$image" ] || exit 1
+	mkdir -p "$dir" && mkdir "$dir/next" || exit 1
+	trap 'rm -f "$dir/next/natflow_dpi_lib.ko"; rmdir "$dir/next"' EXIT
+	trap 'exit 1' HUP INT TERM
+	if library_loaded; then
+		[ "$1" = reload ] || exit 0
+		# A package upgrade can already have replaced the installed file.
+		[ -s "$dir/natflow_dpi_lib.ko" ] || {
+			echo "Missing backup of the running DPI library" >&2
+			exit 1
+		}
+		active=1
+	fi
+	cp "$image" "$dir/next/natflow_dpi_lib.ko" || exit 1
+	# Finish either loading or restoring the image if the client disconnects.
+	trap '' HUP INT TERM
+	if [ "$active" = 1 ]; then
+		rmmod natflow_dpi_lib || exit 1
+	fi
+	if insmod "$dir/next/natflow_dpi_lib.ko" && library_loaded; then
+		mv -f "$dir/next/natflow_dpi_lib.ko" "$dir/natflow_dpi_lib.ko"
+		exit $?
+	fi
+	if [ "$active" = 1 ] && insmod "$dir/natflow_dpi_lib.ko" && library_loaded; then
+		echo "Restored the previous DPI library in memory. Reinstall its package before reboot." >&2
+	else
+		echo "DPI library unavailable. Check the package and kernel ABI." >&2
+	fi
+	exit 1
+)
+
+start() {
+	library_apply start
+}
+
+reload() {
+	library_apply reload
+}
+
+restart() {
+	reload
+}

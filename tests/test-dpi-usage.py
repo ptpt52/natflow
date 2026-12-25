@@ -25,7 +25,7 @@ int __real_open(const char *, int, ...);
 ssize_t __real_read(int, void *, size_t);
 int __real_close(int);
 static int current = -1, history = -1, at_eof;
-static unsigned controls, histories, scans, written, reads;
+static unsigned catalogs, controls, histories, scans, written, reads;
 static const char select_dpi[] = "dpi=1\n";
 
 static int mode(const char *s) { return !strcmp(getenv("MODE"), s); }
@@ -39,8 +39,12 @@ int __wrap_open(const char *path, int flags, ...)
     if (!strcmp(path, "/dev/natflow_dpi_ctl")) {
         assert((flags & O_ACCMODE) == O_RDONLY);
         controls++;
-        file = (mode("generation") && controls > 1) ||
+        file = ((mode("generation") || mode("reload")) && controls > 1) ||
                (mode("changing") && controls % 2 == 0) ? "next" : "ctl";
+    } else if (!strcmp(path, "/dev/natflow_dpi_catalog")) {
+        assert((flags & O_ACCMODE) == O_RDONLY);
+        catalogs++;
+        file = "catalog";
     } else if (!strcmp(path, "/dev/natflow_dpi_history")) {
         assert((flags & O_ACCMODE) == O_RDONLY);
         assert(!mode("nohistory"));
@@ -118,6 +122,8 @@ __attribute__((destructor)) static void check_calls(void)
 {
     assert(current == -1 && history == -1);
     if (mode("short")) assert(controls == 2 && scans == 1 && histories == 1);
+    if (mode("catalog")) assert(catalogs == 1 && histories == 1 && scans == 1);
+    if (mode("reload")) assert(catalogs == 2 && histories == 2 && scans == 2);
     if (mode("changing")) assert(controls == 6 && scans == 3 && histories == 3);
     if (mode("stale")) assert(histories == 2 && scans == 1);
     if (mode("generation")) assert(histories == 2 && scans == 2);
@@ -308,6 +314,29 @@ with tempfile.TemporaryDirectory() as tmp:
         assert {r["app_id"]: r["app_name"] for r in rows} == names
     assert run("--app", "0x7007")["apps"][0]["app_name"] == "WINDOWS_UPDATE"
     print("PASS application names in kernel, event header, raw data and app filters")
+
+    # An upgraded library can add an application absent from the CLI binary.
+    dynamic = ctl + ("library_generation=1\nlibrary_loaded=1\nlibrary_version=2\n"
+                     "library_abi=1\nstate_version=1\ncatalog_apps=2\ncatalog_entries=2\n")
+    labels = "app_id=1 category_id=1 name=DNS\napp_id=70000 category_id=21 name=NEW_APP\n"
+    (work / "catalog").write_text(labels)
+    rows = current(ipv4, 70000, 3, 4)
+    old = history(ipv4, 70000, 10)
+    data(rows, old, dynamic)
+    raw = run("--raw", mode="catalog")
+    assert raw["connections"][0]["app_name"] == raw["history"][0]["app_name"] == "NEW_APP"
+    assert raw["meta"]["library_version"] == 2
+    assert run(mode="short")["apps"][0]["app_name"] == "NEW_APP"
+    (work / "next").write_text(dynamic.replace("library_generation=1", "library_generation=3"))
+    assert run("--raw", mode="reload")["meta"]["library_generation"] == 3
+    (work / "next").write_text(ctl.replace("generation=1", "generation=2"))
+    data(rows, old, dynamic.replace("library_loaded=1", "library_loaded=0").replace("catalog_apps=2", "catalog_apps=0"))
+    assert run("--raw")["history"][0]["app_name"] == "NEW_APP"
+    for bad in [labels.replace("70000", "1"), labels.replace("NEW_APP", 'A"'), labels[:-1],
+                labels.replace("NEW_APP", "A" * 48), labels.splitlines()[0] + "\n"]:
+        (work / "catalog").write_text(bad)
+        run("--raw", code=1)
+    print("PASS live library labels, single read, rollback, generation retry and invalid catalogs")
 
     data(current(ipv4, 4, 100, 0) + current(ipv4, 1, 60, 0) + current(ipv6, 1, 60, 0))
     out = run("--top", "1")

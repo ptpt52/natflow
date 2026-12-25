@@ -148,6 +148,7 @@ enum natflow_dpi_event_source {
 	NATFLOW_DPI_EVENT_SOURCE_DISCORD = 34,
 	NATFLOW_DPI_EVENT_SOURCE_SPOTIFY = 35,
 	NATFLOW_DPI_EVENT_SOURCE_ZOOM = 36,
+	NATFLOW_DPI_EVENT_SOURCE_PAYLOAD = 37,
 };
 
 struct natflow_dpi_event_hdr {

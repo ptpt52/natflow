@@ -33,7 +33,8 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 | `natflow_common.c/.h` | 日志、兼容封装、conntrack 扩展探测、NAT/ipset 包装。 |
 | `natflow.h` | 核心数据结构、fastnat 节点、状态位、哈希与超时常量。 |
 | `natflow_l7.c/.h` | L7 hook 生命周期和共享 feature core；packet view 携带 direction、当前 `sport/dport` 和 conntrack original client/server ports。reply 在公共 FORWARD 入口被收窄为 DPI packet consumer，URL、Host ACL 和 domain host producer 保持 original-only；DPI 另有 DNS-only LOCAL_IN。 |
-| `natflow_dpi.c/.h` | DPI 控制/事件接口；DPI enabled 后 packet consumer 根据 L4、方向和 discovery machine-class mask 运行 26 个固定原生协议机器，使用 `natflow_t` 的 8 字节瞬态 context。单包机器命中直接提交固定 app/category；RDP、SOCKS、WhatsApp 使用 compact automaton，DNS reply 要求 response header/question 结构证据。 |
+| `natflow_dpi.c/.h`、`natflow_dpi_provider.c/.h` | 主模块保留 DPI 预算、结果提交、统计、事件、识别库注册和目录快照。DNS 由共享解析器提供协议与查询意图 |
+| `natflow_dpi_lib.c/.h` | 独立 `natflow_dpi_lib.ko`，含静态应用目录、域名规则、候选分发和状态机。仅使用有界输入与局部状态，不能持有连接、报文或设备 |
 | `natflow_path.c/.h` | hook 入口、路由学习、建表和采样、vline/relay、设备 notifier、硬件 offload。 |
 | `natflow_fastnat.c/.h` | 双栈 fastnat 查表、改写、记账和发送。用 `tests/test-speed.py --check-object natflow_fastnat.o` 检查逐包除法。 |
 | `natflow_user.c/.h` | fakeuser、认证、QoS、用户信息控制设备和 `/dev/natflow_userinfo_queue` 二进制认证事件队列。 |
@@ -234,9 +235,12 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 ### 共享 L7 与分类
 
+- [独立识别库](../../README.md#dpi-library)采用 [ADR-0010](DECISIONS.md#adr-0010)。启用 `CONFIG_NATFLOW_DPI` 生成两个模块。`make dpi-lib` 使用目标主模块的符号表单独构建库。运行时 `enable=1` 且 `library_loaded=1` 才激活 DPI。接口和状态版本均为 1，变更编码时须同步检查兼容性。
+- 主模块用 RCU 保护回调，注销等待在途读者。连接不保存库指针。缺库期间来包结束已有 DPI 等待，保留 URL/ACL 独立等待。空窗无包的连接保留状态。保留首个 `app_id`、队列及历史。只读 `/dev/natflow_dpi_catalog` 跨换库保留 ID、名称、类别，最多 4096 项，旧 ID 不得复用。`library_generation` 表示装卸代次，事件 `generation` 仍取目录修订号。
+
 - `CONFIG_NATFLOW_URLLOGGER` 控制 URL logger、Host ACL 和相关 sysctl。
 - L7 shared hook 固定注册 IPv4、IPv6 和 bridge `NF_INET_FORWARD`；URLLogger 和 DPI 共享该完整 FORWARD pipeline，由 active consumer mask 独立启停。`CONFIG_NATFLOW_DPI` 另注册 IPv4/IPv6 `NF_INET_LOCAL_IN` DNS-only 入口，只处理 conntrack original tuple 为 TCP/UDP 目的端口 53 的 original query，不运行 URL/Host ACL、HTTP/TLS/QUIC、其他 packet machine 或 LOCAL_OUT。
-- [DPI 实现规格](../../SYSTEM_DESIGN_SPEC.md#dpi)和[审查清单](DPI_IMPLEMENTATION_CHECKLIST.md)优先于早期草案。固定目录修订号 5，包含 26 个协议、48 个品牌应用和 169 条域名规则。元数据按公开 ID 严格递增，协议前缀还按内部协议号索引。新增应用时同步[固定目录](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)、内核与工具头、CLI 名称、控制口测试和双栈用例。共享域只允许具体服务主机名精确匹配。ChatGPT（`0x6001`，类别 15）只匹配 `chatgpt.com` 及其子域。目录修订号与 v3 事件格式版本分别维护。识别只用于审计，控制口支持开关、`events_clear` 与历史统计命令，动态规则命令返回 `-EINVAL`。
+- [DPI 实现规格](../../SYSTEM_DESIGN_SPEC.md#dpi)和[审查清单](DPI_IMPLEMENTATION_CHECKLIST.md)优先于早期草案。固定目录修订号 5，包含 26 个协议、48 个品牌应用和 169 条域名规则。元数据按公开 ID 严格递增，协议前缀还按内部协议号索引。新增应用时同步[固定目录](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)、内核与工具头、控制口测试和双栈用例。共享域只允许具体服务主机名精确匹配。ChatGPT（`0x6001`，类别 15）只匹配 `chatgpt.com` 及其子域。目录修订号与 v3 事件格式版本分别维护。识别只用于审计，控制口支持开关、`events_clear` 与历史统计命令，动态规则命令返回 `-EINVAL`。
 - 启用 URL/DPI 只改变后续报文的 consumer mask，不遍历已有连接。`IPS_NATFLOW_L7_HANDLED` 是全部活跃 consumer 完成后的提示，开关变化不会重新激活这些连接。`NF_FF_L7_USE`、`NF_FF_DPI_USE` 参与 busy mask，三个 done 位分别记录完成状态。DPI packet 终态在连接锁内同时结束 DPI domain，URL 和 Host ACL 独立完成。
 - `app_id` 是唯一常驻分类结果。其后 12 字节包含双向 byte counter（4 字节）、双向 packet counter（2 字节）、快表重试时间（2 字节）和自然对齐的 `dpi_automaton`（4 字节）。仅低 16 位保存状态，清上下文不得覆盖 `ff_fail_second`。`ppp[2]` 位于 `app_id` 之前。
 - RDP、SOCKS、WhatsApp 使用认领状态。`ct->lock` 串行化同一连接上的 packet 状态机、预算、结果和终态，首个非零 `app_id` 生效，事件在锁外分配。没有 conntrack 销毁事件时，不可由 arm/clear 差值推算活动连接数。
@@ -247,7 +251,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 ### 事件采集与配套软件包
 
-- [X-WRT 应用识别](../../README.md#dpi-xwrt)的 UCI、init 和 LuCI 位于配套 feed 的 `natflow` 与 `luci-app-natflow-users`。采集包 `natflow-dpi-usage` 独立于事件 reader。`natflow-auth` 持有 `natflow.dpi`，默认关闭，缺少摘链支持只用当前连接。服务重载不得清除历史或强制修改已分配表的容量。
+- [X-WRT 应用识别](../../README.md#dpi-xwrt)的 UCI、init 和 LuCI 位于配套 feed 的 `natflow` 与 `luci-app-natflow-users`。`kmod-natflow-dpi-lib` 提供单独换库服务，失败时仅在内存中回滚。`natflow-dpi-usage` 各轮读取一次目录供历史和连接共同查名，装卸代次改变整轮重试，旧内核使用内置名称。`natflow-auth` 持有 `natflow.dpi`，默认关闭，缺少摘链支持只用当前连接。服务重载不得清除历史或强制修改已分配表的容量。
 
 - `/dev/natflow_userinfo_queue`、`/dev/natflow_urllogger_queue` 和 `/dev/natflow_dpi_queue` 只允许一个 reader，默认 cache 为 0；三者都使用 reader count + cache limit 控制入队，reader 打开时清空残留队列并要求同一个 O_RDWR fd 写入正数 `cache=N` 才缓存新事件，最多缓存 N 条，队列满时丢弃新事件；写入 `cache=0` 或关闭 fd 会关闭缓存并清空未读事件；未知 queue 写命令返回 `-EINVAL`。三个队列 `read()` 空队列都返回 0，不挂起，不返回 partial record；用户 buffer 足够时单次 `read()` 可返回多条完整记录，`poll()` 在有可读事件时返回 readable。URL logger 的 `memsize_limit/memsize/count_limit` sysctl 已废弃，`count` 只观测当前待读 URL 记录数；DPI 不再有固定 1024 事件上限。DPI 事件 `timestamp` 是 uptime 秒数，与 URL logger 一致；事件 ABI 为 v3 固定头，original tuple 的 `family/l4proto/tuple_dir/sport/dport/sip/dip` 保持稳定连接身份，新增 `evidence_dir` 记录实际命中 packet 的 original/reply 方向。URL 输出 v2 `natflow_urllogger_event_hdr` 加不带结尾 NUL 的 `host + uri` payload；userinfo 输出 v3 固定头 `natflow_userinfo_event_hdr`，尾部 `ifname[IFNAMSIZ]` 记录 path 学习到的用户侧三层入口设备，字段语义与 `/dev/natflow_userinfo_ctl` 文本快照一致。
 - 2026-08-27 OpenWrt userinfo 分发：`natflow-userinfo-eventd` 独占 `/dev/natflow_userinfo_queue` 并同步投递 `/sbin/hotplug-call userinfo`；`ACTION=start/reload` 要求 consumer 全量协调当前快照，`update` 携带 v3 用户字段并只处理单用户，`stop` 在 reader 关闭后清理状态。simple QoS 是 hotplug consumer：全量与增量通过文件锁串行，未匹配规则也写 `set-token-ctrl <ip> 0 0`；兼容 `natflow-simple-qos` init 不再持有 daemon。

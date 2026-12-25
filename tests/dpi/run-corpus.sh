@@ -56,6 +56,7 @@ stream_events=$STREAM_EVENTS_DEFAULT
 stream_parallel=$STREAM_PARALLEL_DEFAULT
 ipv6_mode=0
 conntrack_mode=0
+library=
 packet_limit_mode=0
 tcp_ack_server_pid=
 tcp_ack_client_pid=
@@ -68,6 +69,7 @@ Usage: $0 case-file [case-file ...]
        $0 --check case-file [case-file ...]
        $0 --ipv6 case-file [case-file ...]
        $0 [--ipv6] --conntrack
+       $0 [--ipv6] --library natflow_dpi_lib.ko natflow_dpi_fixture.ko natflow-dpi-usage
        $0 --queue-pressure [cache [generated]]
        $0 --queue-stream [cache [generated [parallel]]]
        $0 --packet-limit
@@ -165,6 +167,14 @@ cleanup_resources()
 		tcp_ack_server_pid=
 	fi
 
+	if [ -n "$library" ]; then
+		if [ -d /sys/module/natflow_dpi_fixture ]; then
+			rmmod natflow_dpi_fixture || cleanup_error "fixture unload failed"
+		fi
+		if [ ! -d /sys/module/natflow_dpi_lib ]; then
+			insmod "$library" || cleanup_error "library restore failed"
+		fi
+	fi
 	if [ -n "$original_enable" ]; then
 		if ! write_ctl "enable=$original_enable" 2>/dev/null; then
 			cleanup_error "could not restore DPI enable=$original_enable"
@@ -595,6 +605,63 @@ expect_plain_conntrack()
 		fail "missing conntrack rows or unexpected DPI fields"
 }
 
+check_library()
+{
+	base=$((51000 + ($$ % 500) * 8))
+	generation=$(field library_generation)
+	catalog=/dev/natflow_dpi_catalog
+	entries=$(field catalog_entries)
+	exec 3<>"$CONNTRACK_CTL"
+	printf 'dpi=1\n' >&3
+	inject_case udp original 46100 00 "$base"
+	inject_case udp original 46100 "$PRESSURE_PAYLOAD" "$((base + 1))"
+	expect_conntrack_dpi "$base" 46100 0 0 pending
+	expect_conntrack_dpi "$((base + 1))" 46100 4 4 matched
+	# seq_open can return valid data even when it triggers a kernel warning.
+	taint_before=$(cat /proc/sys/kernel/tainted)
+	cat "$catalog" >"$TMP_DIR/before"
+	exec 4<"$catalog"
+	taint_after=$(cat /proc/sys/kernel/tainted)
+	[ "$(( (taint_after & ~taint_before) & (1 << 9) ))" -eq 0 ] ||
+		fail "new kernel warning (TAINT_WARN) while opening the DPI catalog"
+	if insmod "$fixture" 2>/dev/null; then fail "accepted a second library"; fi
+	rmmod natflow_dpi_lib
+	[ "$(field library_loaded)" = 0 ] || fail "library still loaded"
+	[ "$(field enable)" = 1 ] || fail "configuration changed"
+	inject_case udp original 46100 00 "$base"
+	inject_case udp original 46100 "$PRESSURE_PAYLOAD" "$((base + 2))"
+	expect_conntrack_dpi "$base" 46100 0 0 unknown
+	expect_conntrack_dpi "$((base + 1))" 46100 4 4 matched
+	expect_conntrack_dpi "$((base + 2))" 46100 0 0 untracked
+	for fault in 1 2 3 4 5; do
+		if insmod "$fixture" fault="$fault" 2>/dev/null; then
+			fail "bad library accepted for fault $fault"
+		fi
+	done
+	[ "$(field library_generation)" = "$((generation + 1))" ] || fail "rejected library published"
+	insmod "$fixture"
+	[ "$(field library_version)" = 77 ] || fail "version not reported"
+	cat <&4 >"$TMP_DIR/pinned"
+	exec 4<&-
+	cmp "$TMP_DIR/before" "$TMP_DIR/pinned" || fail "open catalog changed"
+	grep -qx 'app_id=70000 category_id=21 name=RELOAD_TEST' "$catalog" || fail "missing new name"
+	# HTTP GET for reload.example
+	inject_case tcp original 46101 474554202f20485454502f312e310d0a486f73743a2072656c6f61642e6578616d706c650d0a0d0a "$((base + 3))"
+	expect_conntrack_dpi "$((base + 3))" 46101 70000 21 matched
+	expect_conntrack_dpi "$((base + 1))" 46100 4 4 matched
+	rmmod natflow_dpi_fixture
+	insmod "$library"
+	[ "$(field library_generation)" = "$((generation + 4))" ] || fail "wrong reload count"
+	[ "$(field catalog_entries)" -ge "$entries" ] || fail "catalog shrank"
+	expect_conntrack_dpi "$((base + 3))" 46101 70000 21 matched
+	"$usage_bin" --raw >"$TMP_DIR/usage"
+	grep -q '"app_id":70000,"app_name":"RELOAD_TEST"' "$TMP_DIR/usage" ||
+		fail "new name lost after rollback"
+	inject_case udp original 46100 "$PRESSURE_PAYLOAD" "$((base + 4))"
+	expect_conntrack_dpi "$((base + 4))" 46100 4 4 matched
+	exec 3>&-
+}
+
 check_conntrack()
 {
 	# Avoid stale tuples when re-running the test on the same host.
@@ -820,6 +887,20 @@ if [ "$1" = --ipv6 ]; then
 	esac
 fi
 
+if [ "${1:-}" = --library ]; then
+	[ "$#" -eq 4 ] && [ -r "$2" ] && [ -r "$3" ] && [ -x "$4" ] ||
+		fail "expected library, fixture and executable CLI paths"
+	need_command insmod
+	need_command rmmod
+	need_command cmp
+	[ -d /sys/module/natflow_dpi_lib ] && [ "$(field library_loaded)" = 1 ] ||
+		fail "start with the production library loaded"
+	library=$2
+	fixture=$3
+	usage_bin=$4
+	shift 4
+fi
+
 if [ "${1:-}" = --conntrack ]; then
 	conntrack_mode=1
 	shift
@@ -978,6 +1059,13 @@ firewall_installed=1
 write_ctl enable=0
 write_ctl events_clear
 write_ctl enable=1
+
+if [ -n "$library" ]; then
+	check_library
+	finish_cleanup
+	printf 'PASS: DPI library unload, rejection, upgrade and rollback\n'
+	exit 0
+fi
 
 if [ "$conntrack_mode" = 1 ]; then
 	check_conntrack

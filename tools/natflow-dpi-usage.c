@@ -15,8 +15,9 @@
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
-enum device { CONTROL, HISTORY, CURRENT };
+enum device { CONTROL, HISTORY, CURRENT, APP_CATALOG };
 static const char *const paths[] = {
+	[APP_CATALOG] = "/dev/natflow_dpi_catalog",
 	[CONTROL] = "/dev/natflow_dpi_ctl",
 	[HISTORY] = "/dev/natflow_dpi_history",
 	[CURRENT] = "/dev/natflow_conntrackinfo_ctl"
@@ -88,13 +89,16 @@ struct table {
 
 enum field {
 	ENABLE, CATALOG, AVAILABLE, ALLOCATED, ACTIVE, CAPACITY, ENTRIES, GENERATION,
-	FAILED, CHAIN_FULL, LOST_UP_PACKETS, LOST_UP_BYTES, LOST_DOWN_PACKETS, LOST_DOWN_BYTES, FIELDS
+	FAILED, CHAIN_FULL, LOST_UP_PACKETS, LOST_UP_BYTES, LOST_DOWN_PACKETS, LOST_DOWN_BYTES,
+	LIB_GENERATION, LIB_LOADED, LIB_VERSION, LIB_ABI, STATE_VERSION, CATALOG_APPS, CATALOG_ENTRIES, FIELDS
 };
 static const char *const fields[FIELDS] = {
 	"enable", "catalog_revision", "history_available", "history_allocated", "history_enable",
 	"history_capacity", "history_entries", "history_generation", "history_insert_failed",
 	"history_chain_full", "history_overflow_upload_packets", "history_overflow_upload_bytes",
-	"history_overflow_download_packets", "history_overflow_download_bytes"
+	"history_overflow_download_packets", "history_overflow_download_bytes",
+	"library_generation", "library_loaded", "library_version", "library_abi", "state_version",
+	"catalog_apps", "catalog_entries"
 };
 
 struct control {
@@ -137,6 +141,47 @@ static bool address(const char *s, struct key *key)
 	return inet_pton(key->family, s, key->ip) == 1;
 }
 
+/* One immutable name table for this collection attempt. Older kernels have
+ * no catalog device and use the original static names.
+ */
+struct app_label {
+	uint32_t id;
+	char name[48];
+};
+
+static struct app_label *labels;
+static size_t label_count;
+
+static int catalog_line(char *line, const struct control *ctl)
+{
+	char *category = strchr(line, ' '), *name;
+	uint64_t id, group;
+	struct app_label *label;
+	size_t len;
+
+	if (!category || strncmp(line, "app_id=", 7))
+		return -EPROTO;
+	*category++ = 0;
+	name = strchr(category, ' ');
+	if (!name || strncmp(category, "category_id=", 12))
+		return -EPROTO;
+	*name++ = 0;
+	if (strncmp(name, "name=", 5) || !number(line + 7, &id, 10) ||
+	        !number(category + 12, &group, 10) || !id || id > UINT32_MAX ||
+	        !group || group > UINT32_MAX || (label_count && id <= labels[label_count - 1].id))
+		return -EPROTO;
+	name += 5;
+	len = strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
+	if (!len || name[len] || len >= sizeof(label->name))
+		return -EPROTO;
+	if (label_count >= ctl->v[CATALOG_ENTRIES])
+		return -ESTALE;
+	label = &labels[label_count++];
+	label->id = id;
+	memcpy(label->name, name, len + 1);
+	return 0;
+}
+
 static const char *app_name(uint32_t id)
 {
 #define APP(n) { NATFLOW_DPI_APP_##n, #n }
@@ -163,6 +208,21 @@ static const char *app_name(uint32_t id)
 #undef APP
 	size_t i;
 
+	if (labels) {
+		size_t lo = 0, hi = label_count;
+
+		while (lo < hi) {
+			size_t mid = lo + (hi - lo) / 2;
+
+			if (id == labels[mid].id)
+				return labels[mid].name;
+			if (id < labels[mid].id)
+				hi = mid;
+			else
+				lo = mid + 1;
+		}
+		return NULL;
+	}
 	for (i = 0; i < ARRAY_SIZE(names); i++)
 		if (names[i].id == id)
 			return names[i].name;
@@ -586,6 +646,8 @@ static int read_table(enum device which, struct report *report)
 			*nl = 0;
 			if (which == CONTROL)
 				ret = control_line(p, &report->ctl);
+			else if (which == APP_CATALOG)
+				ret = catalog_line(p, &report->ctl);
 			else
 				ret = traffic_line(p, report, current);
 			if (ret)
@@ -615,7 +677,14 @@ static int read_control(struct report *report)
 	ret = read_table(CONTROL, report);
 	if (ret)
 		return ret;
-	required = ctl->v[AVAILABLE] ? FIELDS : AVAILABLE + 1;
+	required = ctl->v[AVAILABLE] ? LIB_GENERATION : AVAILABLE + 1;
+	if (ctl->seen & (1U << LIB_GENERATION)) {
+		unsigned int mask = (1U << FIELDS) - (1U << LIB_GENERATION);
+
+		if ((ctl->seen & mask) != mask || ctl->v[LIB_LOADED] > 1 ||
+		        ctl->v[CATALOG_ENTRIES] > 4096 || ctl->v[CATALOG_APPS] > ctl->v[CATALOG_ENTRIES])
+			return -EPROTO;
+	}
 	if ((ctl->seen & ((1U << required) - 1)) != (1U << required) - 1 ||
 	        ctl->v[AVAILABLE] > 1 || ctl->v[ALLOCATED] > ctl->v[AVAILABLE] ||
 	        ctl->v[ACTIVE] > ctl->v[ALLOCATED])
@@ -633,6 +702,15 @@ static int collect(struct report *report, const char **source)
 	if (ret)
 		return ret;
 	before = report->ctl;
+	if (before.seen & (1U << LIB_GENERATION)) {
+		*source = paths[APP_CATALOG];
+		labels = calloc(before.v[CATALOG_ENTRIES] ? before.v[CATALOG_ENTRIES] : 1, sizeof(*labels));
+		if (!labels)
+			return -ENOMEM;
+		ret = read_table(APP_CATALOG, report);
+		if (ret || label_count != before.v[CATALOG_ENTRIES])
+			return ret ? ret : -ESTALE;
+	}
 	if (before.v[ALLOCATED]) {
 		*source = paths[HISTORY];
 		ret = read_table(HISTORY, report);
@@ -650,6 +728,9 @@ static int collect(struct report *report, const char **source)
 	if (ret)
 		return ret;
 	if (before.v[AVAILABLE] != report->ctl.v[AVAILABLE] ||
+	        before.v[CATALOG] != report->ctl.v[CATALOG] ||
+	        before.v[LIB_GENERATION] != report->ctl.v[LIB_GENERATION] ||
+	        ((before.seen ^ report->ctl.seen) & (1U << LIB_GENERATION)) ||
 	        before.v[GENERATION] != report->ctl.v[GENERATION] ||
 	        before.v[ALLOCATED] != report->ctl.v[ALLOCATED] ||
 	        before.v[ACTIVE] != report->ctl.v[ACTIVE])
@@ -712,7 +793,9 @@ static void print_meta(const struct report *r)
 	}
 	printf("{\"meta\":{\"history_mode\":\"%s\"", mode);
 	for (i = 0; i < FIELDS; i++) {
-		if (i >= GENERATION)
+		if (i >= LIB_GENERATION && !(r->ctl.seen & (1U << LIB_GENERATION)))
+			continue;
+		if (i >= GENERATION && i < LIB_GENERATION)
 			printf(",\"%s\":\"%" PRIu64 "\"", fields[i], v[i]);
 		else
 			printf(",\"%s\":%" PRIu64, fields[i], v[i]);
@@ -968,6 +1051,9 @@ int main(int argc, char **argv)
 			source = "stdout";
 			ret = output(&report);
 		}
+		free(labels);
+		labels = NULL;
+		label_count = 0;
 		free(report.users.rows);
 		free(report.apps.rows);
 		free_raw(&report.history);

@@ -71,6 +71,9 @@ esac
 original_enable=$(field enable) || fail "missing control field: enable"
 [ "$original_enable" = 0 ] || [ "$original_enable" = 1 ] ||
 	fail "invalid enable state: $original_enable"
+expect_field library_loaded 1
+expect_field library_abi 1
+expect_field state_version 1
 expect_field catalog_revision 5
 expect_field catalog_apps 74
 ct_final=$(field ct_final) || fail "missing control field: ct_final"

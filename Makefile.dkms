@@ -23,6 +23,10 @@ src_install:
 		natflow_history.h \
 		natflow_dpi.c \
 		natflow_dpi.h \
+		natflow_dpi_lib.c \
+		natflow_dpi_lib.h \
+		natflow_dpi_provider.c \
+		natflow_dpi_provider.h \
 		natflow.h \
 		natflow_l7.c \
 		natflow_l7.h \

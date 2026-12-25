@@ -17,7 +17,7 @@
 
 - 软件快速转发改动按[双栈验收表](../../tests/README.md#forwarding)核对活跃连接限速及恢复、路径 MTU、清表、低频重试和统计窗口。性能结论需要同设备、同配置和同负载的对照。
 - [MTK/Airoha、QCA PPE 和 ZTE NPPT](../../SYSTEM_DESIGN_SPEC.md#offload)分别核实接管、回注、计数、策略变更和设备生命周期。软件模拟或编译结果不能代替驱动实际命中。
-- [DPI](../../tests/dpi/README.md)覆盖 IPv4、IPv6、LOCAL_IN DNS、包数上限和队列。精确 TCP 分段、非线性 skb 和长时间压力测试仍待专项验证。历史首批语料在目标设备通过的范围见 ADR-0007。
+- [DPI](../../tests/dpi/README.md)覆盖 IPv4、IPv6、LOCAL_IN DNS、包数上限、队列和隔离换库。精确 TCP 分段、非线性 skb 和长时间压力测试仍待专项验证。历史首批语料在目标设备通过的范围见 ADR-0007。
 
 ## 已交付
 
@@ -26,7 +26,7 @@
 | P0-1 仓库记忆 | [入口](../../AGENTS.md)、[文档地图](../README.md)、[工作流](WORKFLOW.md)和[任务模板](TASK_TEMPLATE.md)可直接使用 |
 | P0-2 接口边界 | Host ACL 对 HTTP GET/POST 支持 302。连接清表保留 fakeuser 和 NATCAP peer。三个事件队列通过 `cache=N` 启用缓存，按整条记录批量读取 |
 | P1-1 快照短读 | 用户和连接列表按打开实例保留未读数据。读到 EOF 后可在同一 fd 开始下一轮。队列读取遵守独立的记录边界 |
-| P2-4 DPI | 共享 L7 与固定分类器 M0–M9、连接分类与用户方向、可选摘链结算和[历史表](../../README.md#dpi-history)已实现。[natflow-dpi-usage](../../README.md#dpi-aggregate) 可输出汇总排行，也可[一次导出两张表](../../README.md#dpi-raw)供前端本地汇总和筛选连接。当前分类只用于观测，不自动修改 ACL、认证或 QoS 决策 |
+| P2-4 DPI | 共享 L7 与固定分类器 M0–M9、[识别库独立更新](../../README.md#dpi-library)、连接分类与用户方向、可选摘链结算和[历史表](../../README.md#dpi-history)已实现。[natflow-dpi-usage](../../README.md#dpi-aggregate) 可输出汇总排行，也可[一次导出两张表](../../README.md#dpi-raw)供前端本地汇总和筛选连接。当前分类只用于观测，不自动修改 ACL、认证或 QoS 决策 |
 
 ## DPI 设计沿革
 

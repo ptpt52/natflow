@@ -25,7 +25,7 @@ firewall-rule removal, namespace and
 veth removal, and temporary-directory removal. Signal and failure exits
 attempt the same cleanup and report any failed postcondition as `CLEANUP FAIL`.
 
-Use a disposable Linux host with `CONFIG_NATFLOW_DPI` loaded, exclusive access to the queue, a C compiler, `awk`, `ip` with network namespace support, and `iptables` or `ip6tables` for the selected family. Run one file or the full IPv4 suite as root.
+Use a disposable Linux host with `CONFIG_NATFLOW_DPI` enabled, both `natflow.ko` and `natflow_dpi_lib.ko` loaded, exclusive access to the queue, a C compiler, `awk`, `ip` with network namespace support, and `iptables` or `ip6tables` for the selected family. Run one file or the full IPv4 suite as root.
 
 ```sh
 sudo tests/dpi/run-corpus.sh tests/dpi/cases/dns-ssh.cases
@@ -44,6 +44,34 @@ sudo tests/dpi/run-corpus.sh --ipv6 tests/dpi/cases/*.cases
 
 IPv6 mode uses documentation-prefix addresses, `ip6tables`, and the IPv6
 forwarding sysctl. It verifies the full 16-byte original tuple in each event.
+
+<a id="library-reload"></a>
+
+## Library reload
+
+Use a disposable host with module unloading enabled. Build the two production
+modules first and keep the generated `Module.symvers`. The fixture below is a
+separate test module. It temporarily replaces the live classifier and adds a
+test-only ID to the in-memory catalog until the core is unloaded.
+
+```sh
+make -C /lib/modules/$(uname -r)/build M="$PWD/tests/dpi" modules
+cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
+sudo tests/dpi/run-corpus.sh --library ./natflow_dpi_lib.ko \
+    ./tests/dpi/natflow_dpi_fixture.ko /tmp/natflow-dpi-usage
+sudo tests/dpi/run-corpus.sh --ipv6 --library ./natflow_dpi_lib.ko \
+    ./tests/dpi/natflow_dpi_fixture.ko /tmp/natflow-dpi-usage
+```
+
+The test requires `insmod`, `rmmod` and `cmp`. It keeps a catalog descriptor
+open during replacement and checks that a matched flow retains its category.
+A pending flow must finish on its next packet in the gap. A fresh flow in that
+gap must stay untracked. A second owner, incompatible interface or state,
+conflicting category or name and duplicate ID must all be rejected. After
+rollback, `--raw` must still show `RELOAD_TEST` for the new flow and the
+production library must classify new STUN traffic again. The test restores
+the original library and DPI configuration. Earlier events and counters
+cannot be restored.
 
 ## Connection snapshots
 

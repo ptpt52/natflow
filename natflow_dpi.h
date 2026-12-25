@@ -1,5 +1,5 @@
 /*
- * Natflow DPI control and event skeleton.
+ * Natflow DPI control, stable IDs and event ABI.
  */
 #ifndef _NATFLOW_DPI_H_
 #define _NATFLOW_DPI_H_
@@ -168,6 +168,7 @@ enum natflow_dpi_event_source {
 	NATFLOW_DPI_EVENT_SOURCE_DISCORD = 34,
 	NATFLOW_DPI_EVENT_SOURCE_SPOTIFY = 35,
 	NATFLOW_DPI_EVENT_SOURCE_ZOOM = 36,
+	NATFLOW_DPI_EVENT_SOURCE_PAYLOAD = 37,
 };
 
 struct natflow_dpi_event_hdr {
@@ -196,8 +197,7 @@ extern int natflow_dpi_init(void);
 extern void natflow_dpi_exit(void);
 extern unsigned int natflow_dpi_category_by_id(unsigned int app_id);
 extern int natflow_dpi_consumer_enabled(void);
-extern int natflow_dpi_host_consumer_enabled(void);
-extern int natflow_dpi_packet_consumer_enabled(void);
+extern int natflow_dpi_library_loaded(void);
 extern unsigned int natflow_dpi_packet_view_pull_len(unsigned int consumer_mask,
         unsigned char l4proto, unsigned char direction, __be16 server_port,
         unsigned int payload_len);
@@ -206,15 +206,25 @@ extern unsigned int natflow_dpi_consume_packet_view(
 extern unsigned int natflow_dpi_consume_local_dns_query(
     const struct natflow_l7_packet_view *view);
 extern void natflow_dpi_packet_context_abort(struct nf_conn *ct);
-extern void natflow_dpi_classify_host(struct nf_conn *ct,
-                                      const unsigned char *host,
-                                      unsigned short host_len,
-                                      unsigned int source);
+#ifdef CONFIG_NATFLOW_DPI
 extern void natflow_dpi_classify_host_flags(struct nf_conn *ct,
         const unsigned char *host, unsigned short host_len,
         unsigned int source, unsigned int host_flags);
 extern void natflow_dpi_classify_host_normalized(struct nf_conn *ct,
         const unsigned char *host, unsigned short host_len,
         unsigned int source);
+
+#else
+/* The URL logger can be built without the DPI core. */
+static inline void natflow_dpi_classify_host_flags(struct nf_conn *ct,
+        const unsigned char *host, unsigned short host_len,
+        unsigned int source, unsigned int host_flags)
+{
+}
+static inline void natflow_dpi_classify_host_normalized(struct nf_conn *ct,
+        const unsigned char *host, unsigned short host_len, unsigned int source)
+{
+}
+#endif
 
 #endif /* _NATFLOW_DPI_H_ */

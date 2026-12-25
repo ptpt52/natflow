@@ -1,19 +1,17 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 5，包含 26 个协议和 48 个品牌应用。169 条域名特征与 7 个应用的直接负载特征由源码维护。用户态通过开关启用内置分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 5，包含 26 个协议和 48 个品牌应用。169 条域名特征与 7 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
-- [协议与应用 ID](natflow_dpi.h) · [识别、提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
+- [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
 - [当前测试方法和用例](tests/dpi/README.md)。第 10、11 节保留迁移时的测试数量和构建记录。
 
 ## 1. 决策摘要
 
-Natflow DPI 采用编译进内核模块的固定应用目录和手写 C 状态机，不再提供
-domain/proto 用户规则、通用规则解释器、离线 DSL compiler 或运行时规则库。
+固定应用目录和手写 C 状态机随 `natflow_dpi_lib.ko` 发布。`natflow.ko` 持有 L7 入口、DNS 解析、等待预算、应用结果、计数、历史和队列。规则更新通过[独立换库](README.md#dpi-library)完成，控制口不接收用户规则。回调、RCU 和目录所有权见[系统规格](SYSTEM_DESIGN_SPEC.md#dpi)。
 
 数据面先完成 L3/L4 和基础协议解析，把原始 payload 转换为有类型的协议事实；
-第五层应用分类再选择一个有限、明确、可审计的硬编码状态机。状态机只有到达
-终态才直接写入固定 `app_id`：
+第五层应用分类再选择一个有限、明确、可审计的硬编码状态机。状态机返回终态后，由主模块校验并写入固定 `app_id`。
 
 ```text
 packet
@@ -150,9 +148,9 @@ native high-confidence protocol -> direct terminal app_id
 ```c
 struct natflow_dpi_app_meta {
 	u32 app_id;
-	u16 category_id;
-	u16 base_proto;
-	const char *name;
+	u32 category_id;
+	u32 proto;
+	char name[NATFLOW_DPI_NAME_LEN];
 };
 ```
 
@@ -161,32 +159,19 @@ struct natflow_dpi_app_meta {
 
 ### 4.2 状态机返回值
 
-`app_id == 0` 不能同时表达 pending、excluded 和 budget exhausted，因此机器返回
-显式状态：
+识别库通过 [`natflow_dpi_result`](natflow_dpi_lib.h) 返回数值，主模块负责处理预算耗尽、传输结束和首次结果提交。
 
 ```c
-enum natflow_dpi_result_status {
-	NATFLOW_DPI_RESULT_PENDING,
-	NATFLOW_DPI_RESULT_TERMINAL,
-	NATFLOW_DPI_RESULT_EXCLUDED,
-	NATFLOW_DPI_RESULT_LIMIT,
-};
-
 struct natflow_dpi_result {
 	u32 app_id;
-	u8 status;
-	u8 source;
-	u8 confidence;
-	u8 reserved;
+	u16 source;
+	u16 state;
 };
 ```
 
-约束：
-
-- `TERMINAL` 必须携带非零且已登记的固定 `app_id`。
-- 非 `TERMINAL` 必须携带 `app_id=0`。
-- 只有统一 commit helper 可以写 `nf->app_id` 和产生 match event。
-- 第一个成功终态获胜；后续识别不得用弱证据覆盖非零 `app_id`。
+- `app_id` 非零且来源有效时，主模块在当前库目录校验 ID，并用匹配时的类别和目录修订号提交。第一个成功终态获胜。
+- `app_id=0` 且 `state` 非零表示等待。库在局部变量中完成状态转换，主模块在 `ct->lock` 下以一次 32 位写入发布低 16 位状态。相同 `state_version` 的新旧库必须能读懂对方的状态。
+- 两者均为零表示没有剩余候选。只有主模块能结束等待、写 `nf->app_id` 和发出事件。域名回调只返回应用 ID。DNS 查询命中的品牌只记录访问意图。
 
 ### 4.3 基础协议和应用分离
 
@@ -355,7 +340,7 @@ RDP、SOCKS 和 WhatsApp 使用认领状态。转换按完整的 `dpi_automaton`
 保留：
 
 - `enable=0|1`；
-- 状态、固定 catalog revision、app 数量和 counters；
+- 配置状态、识别库版本和代次、目录修订号、当前条目数、保留条目数和 counters；
 - `events_clear`。
 
 删除：
@@ -363,7 +348,7 @@ RDP、SOCKS 和 WhatsApp 使用认领状态。转换按完整的 `dpi_automaton`
 - `rules_begin`、`domain`、`proto`、`rules_commit`、`rules_abort`、`rules_clear`；
 - pending/active ruleset、RCU 规则发布和动态 proto mask。
 
-启用 DPI 即启用内置分类器。配置变化仍不枚举或重新武装旧连接。
+配置开启且成功注册识别库后才运行分类器。`/dev/natflow_dpi_catalog` 只读，跨重载保留已发布的 ID、名称和类别。换库不枚举连接，也不重新武装已完成的连接。
 
 ### 8.2 `/dev/natflow_dpi_queue`
 
@@ -371,7 +356,7 @@ RDP、SOCKS 和 WhatsApp 使用认领状态。转换按完整的 `dpi_automaton`
 
 - `app_id` 为固定 catalog ID；
 - `category_id` 来自静态元数据；
-- `generation` 改为固定 catalog revision；
+- `generation` 是命中时的目录修订号。新增直接报文识别可用 `flags=37`；
 - `rule_id` 固定为 0，标记结果不来自用户规则。
 
 如果后续要删除 `rule_id` 或新增 machine/state evidence，应升级事件版本，不复用 v3
@@ -379,7 +364,7 @@ RDP、SOCKS 和 WhatsApp 使用认领状态。转换按完整的 `dpi_automaton`
 
 ## 9. Fast path 和生命周期
 
-- DPI enabled 时，新 eligible flow 进入内置分类器，不依赖 ruleset 是否非空。
+- DPI 开启且识别库已加载时，新连接进入分类器。缺库时已有等待连接在下一包释放 DPI 等待，URL 和 Host ACL 独立处理。
 - 等待更多包时保持 `NF_FF_L7_USE`/`NF_FF_DPI_USE`，阻止提前 offload。
 - terminal、excluded、transport end 或预算耗尽后清理瞬态 context 并设置对应 done。
 - URL consumer 与 DPI consumer 继续独立；URL 失败或关闭不能结束 DPI。

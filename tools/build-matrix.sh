@@ -22,6 +22,10 @@ run_case()
 	printf '\n==> build: %s\n' "$name"
 	"$MAKE" -C "$REPO_DIR" clean
 	"$MAKE" -C "$REPO_DIR" "$@"
+	case "$name" in
+	base|urllogger) test ! -e "$REPO_DIR/natflow_dpi_lib.ko" ;;
+	*) test -s "$REPO_DIR/natflow_dpi_lib.ko" ;;
+	esac
 }
 
 trap cleanup EXIT

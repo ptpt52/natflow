@@ -34,7 +34,7 @@
 - DPI 有效状态为 8 字节，`app_id` 后的 12 字节尾部还含 `ff_fail_second`。清理 DPI 状态不得覆写快表重试时间。追加字段前必须验证 shared conntrack extension 布局，失败时不能注册 DPI/L7 hook。
 - L7 入口必须先调用 `natflow_session_in()` 统一确保 URL/DPI 终态有 `natflow_t.status` 可写；已 confirm 且没有 natflow session 的 flow 仍不能安全追加扩展，必须 fail-open 跳过 L7 解析，不能退回无状态 DPI/URL 事件。
 - writer 顺序保持为：写结果、写对应 consumer terminal done bit、所有 active consumer 均 done 后清 busy bit 并设置 `IPS_NATFLOW_L7_HANDLED` L7_SKIP 派生 hint。
-- 运行时 URL/DPI enable 只改变后续数据包看到的 active consumer；不得为配置变化增加 conntrack 全表扫描、强制 terminal 或 owner bit 清理。固定分类器由 DPI enable 统一控制，已标记连接允许自然终态或保留状态直到 conntrack 生命周期结束。
+- 运行时 URL/DPI enable 只改变后续数据包看到的 active consumer；不得为配置变化增加 conntrack 全表扫描、强制 terminal 或 owner bit 清理。分类需要配置启用且已注册识别库，已标记连接允许自然终态或保留状态直到 conntrack 生命周期结束。
 - 已设置 `IPS_NATFLOW_L7_HANDLED` 的连接不因 enable 变化重新武装。
 - reply 准入前必须让 packet view 携带 conntrack direction，并提供方向感知的 client/server port 语义；不能在 reply 包上继续把 `dport` 当服务端口。
 - 原生协议机器的方向约束必须由固定 dispatcher 分支明确编码。允许任一方向提供证据的机器不能因单个方向未命中而让整个 DPI packet consumer 提前终态；要求双向事实的机器必须使用有界、单调、幂等状态转换。
@@ -44,6 +44,13 @@
 - IPv4/IPv6 TCP 只有 DPI packet consumer 激活时，只拉取有界前缀，HTTP 应用输入最多 512 字节，普通原生协议解析限于前 96 字节；只有 URL 或 DPI domain host consumer 激活时才允许按现有 HTTP/TLS producer 需求线性化完整 TCP payload。
 - IPv4、IPv6 和 bridge FORWARD hook 必须沿用 `IPS_NATFLOW_SKIP_BRIDGE` 去重，避免 `br_netfilter` 让同一包重复消费预算、推进 automaton 或累计统计；修改 hook 兼容包装时要覆盖旧内核 hook 签名。
 - 检查 LOCAL_IN 仅处理 original 方向的本机 DNS 查询，DNAT/REDIRECT 后端口取 original tuple。FORWARD 的 reply 只进入 DPI packet consumer；URL logger、Host ACL、HTTP/TLS/QUIC host producer 和 DNS QNAME domain 保持 original-only，除非后续单独修改并审核其外部行为。
+
+## 识别库兼容性
+
+- 变更 `natflow_dpi_lib.h` 的回调或状态含义时分别检查 ABI 和状态版本，确保回滚兼容。回调不能阻塞、保存输入指针或越过 `inspect_len`。卸载必须等待最后一个 RCU 读者。
+- 只有在库已注册时才启动新识别。缺库时在下一包释放已有 DPI 等待，确认 URL/ACL、已有 `app_id`、历史和排队事件不受影响。
+- 检查同一 ID 的名称、类别保持稳定，旧目录 fd 不阻止换库，CLI 读取时换库触发整轮重试。新应用无需扩充 CLI 的旧内核回退表。
+- 在隔离环境执行[换库测试](../../tests/dpi/README.md#library-reload)，核对独立构建、拒绝不兼容库与回滚。
 
 ## DPI ABI 基线
 
