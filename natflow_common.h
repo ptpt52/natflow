@@ -503,6 +503,35 @@ static inline struct hlist_nulls_head *natflow_ct_scan_bucket(struct natflow_ct_
 #endif
 }
 
+/* A conntrack slab slot can be reused during an RCU read. Pin the current
+ * object and recheck confirmation. The caller drops the returned reference.
+ */
+static inline struct nf_conn *natflow_ct_scan_get(const struct nf_conntrack_tuple_hash *h)
+{
+	struct nf_conn *ct = nf_ct_tuplehash_to_ctrack(h);
+
+	if (unlikely(!REFCOUNT_inc_not_zero(&ct->ct_general.use)))
+		return NULL;
+#if NATFLOW_REFCOUNT_USES_REFCOUNT_T
+	/* Unlike atomic_inc_not_zero(), refcount_inc_not_zero() is relaxed. */
+	smp_acquire__after_ctrl_dep();
+#endif
+	if (!nf_ct_is_confirmed(ct) || NF_CT_DIRECTION(h) != IP_CT_DIR_ORIGINAL)
+		goto put;
+
+	/* Read the published timeout and extensions after IPS_CONFIRMED. */
+	smp_rmb();
+#if NATFLOW_HAVE_NF_CT_IS_EXPIRED
+	if (nf_ct_is_expired(ct))
+		goto put;
+#endif
+	return ct;
+
+put:
+	nf_ct_put(ct);
+	return NULL;
+}
+
 static inline void *natflow_ct_ext_krealloc(struct nf_ct_ext *ext, size_t size, gfp_t gfp)
 {
 #if NATFLOW_NF_CONNTRACK_EXT_REPLACE_NEEDS_RCU

@@ -334,7 +334,7 @@ static unsigned int conntrackinfo_print_dpi(char *buf, struct nf_conn *ct)
 	int upload = -EINVAL;
 
 	flow.state = natflow_ct_dpi_state(ct, &flow.app_id);
-	if (nf_ct_is_confirmed(ct) && natflow_ct_business(ct) && natflow_ct_user(ct, &flow)) {
+	if (natflow_ct_business(ct) && natflow_ct_user(ct, &flow)) {
 		upload = natflow_ct_upload_dir(ct, &flow);
 		if (flow.family == AF_INET)
 			len = sprintf(buf, "user_ip=%pI4 ", &flow.user_ip.ip);
@@ -499,21 +499,9 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 		natflow_ct_scan_init(&scan);
 		for (i = user->next_bucket; i < scan.size; i++) {
 			hlist_nulls_for_each_entry_rcu(h, n, natflow_ct_scan_bucket(&scan, i), hnnode) {
-				ct = nf_ct_tuplehash_to_ctrack(h);
-				if (unlikely(!REFCOUNT_inc_not_zero(&ct->ct_general.use)))
+				ct = natflow_ct_scan_get(h);
+				if (!ct)
 					continue;
-
-				/* we only want to print DIR_ORIGINAL */
-				if (NF_CT_DIRECTION(h)) {
-					nf_ct_put(ct);
-					continue;
-				}
-#if NATFLOW_HAVE_NF_CT_IS_EXPIRED
-				if (nf_ct_is_expired(ct)) {
-					nf_ct_put(ct);
-					continue;
-				}
-#endif
 				if ((IPS_NATFLOW_USER & ct->status) || (IPS_NATCAP_PEER & ct->status)) {
 					nf_ct_put(ct);
 					continue;

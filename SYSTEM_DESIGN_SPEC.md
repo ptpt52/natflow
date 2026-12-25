@@ -505,7 +505,8 @@ simple QoS 是首个 userinfo hotplug consumer：
 
 - 连接列表、用户列表和 `userinfo_kickall()` 共用 `natflow_ct_scan`。每批在 RCU 读侧临界区内通过桶锁与扩缩容同步。Linux 4.5 起使用 `nf_conntrack_lock()` 协议（`NATFLOW_HAVE_NF_CONNTRACK_LOCK_FN`），更早版本直接取得分桶锁或全局锁。
 - Linux 4.7 起在同一把桶锁下取全局表地址和桶数，扩缩容通过 `synchronize_net()` 延迟释放旧表。4.7 以前的每网络命名空间表可能立即释放，因此逐桶加锁复核范围并复制桶头。两种路径都在释放桶锁后遍历节点。批次间只保存桶号，扩缩容可能导致漏扫或重复，不保证同一时点的全表视图。
-- 跳过 reply 方向、已过期 conntrack、fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`)。
+- 三个入口通过 `natflow_ct_scan_get()` 取得非零引用后复核 `IPS_CONFIRMED`，防止 RCU 遍历中槽位复用后访问未确认对象。`refcount_t` 分支补 acquire 屏障，旧 `atomic_inc_not_zero()` 成功时已有序。只处理 original 方向，确认后通过读屏障再访问超时和扩展，内核提供 `nf_ct_is_expired()` 时过滤过期项。过滤分支释放已取引用，成功时交给调用方释放。
+- 连接列表跳过 fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`)。用户列表与用户 `kickall` 只处理 fakeuser。
 - 输出类似 `/proc/net/nf_conntrack` 的文本，包括 l3/l4、超时、tuple、协议私有状态、acct、`[UNREPLIED]`、`[ASSURED]`、mark、use 等。
 - 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。行长上界额外计入最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
 - 对 `init_net` 已确认的 TCP/UDP 业务连接，快照与[摘链结算](#ct-final)共用 `natflow_ct_user()` 和 `natflow_ct_upload_dir()`。用户 IP 按历史表格式输出 IPv4 或压缩 IPv6 地址。只有用户地址唯一匹配原始或应答元组的源地址时，才输出对应方向 `0` 或 `1`。方向不明时保留已知用户并输出 `upload_dir=-`，没有归属时两个字段均为 `-`。归属查询独立于分类与 accounting，不依赖 `nf_ct_unlink_api`。

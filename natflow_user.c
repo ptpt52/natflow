@@ -3946,21 +3946,9 @@ static int userinfo_kickall(struct userinfo_user *user)
 	natflow_ct_scan_init(&scan);
 	for (i = user->kickall_next_bucket; i < scan.size; i++) {
 		hlist_nulls_for_each_entry_rcu(h, n, natflow_ct_scan_bucket(&scan, i), hnnode) {
-			ct = nf_ct_tuplehash_to_ctrack(h);
-			if (unlikely(!REFCOUNT_inc_not_zero(&ct->ct_general.use)))
+			ct = natflow_ct_scan_get(h);
+			if (!ct)
 				continue;
-
-			/* Visit each fakeuser only in its original direction. */
-			if (NF_CT_DIRECTION(h)) {
-				nf_ct_put(ct);
-				continue;
-			}
-#if NATFLOW_HAVE_NF_CT_IS_EXPIRED
-			if (nf_ct_is_expired(ct)) {
-				nf_ct_put(ct);
-				continue;
-			}
-#endif
 			if (!(IPS_NATFLOW_USER & ct->status)) {
 				nf_ct_put(ct);
 				continue;
@@ -4190,21 +4178,9 @@ static ssize_t userinfo_read(struct file *file, char __user *buf,
 		natflow_ct_scan_init(&scan);
 		for (i = user->read_next_bucket; i < scan.size; i++) {
 			hlist_nulls_for_each_entry_rcu(h, n, natflow_ct_scan_bucket(&scan, i), hnnode) {
-				ct = nf_ct_tuplehash_to_ctrack(h);
-				if (unlikely(!REFCOUNT_inc_not_zero(&ct->ct_general.use)))
+				ct = natflow_ct_scan_get(h);
+				if (!ct)
 					continue;
-
-				/* we only want to print DIR_ORIGINAL */
-				if (NF_CT_DIRECTION(h)) {
-					nf_ct_put(ct);
-					continue;
-				}
-#if NATFLOW_HAVE_NF_CT_IS_EXPIRED
-				if (nf_ct_is_expired(ct)) {
-					nf_ct_put(ct);
-					continue;
-				}
-#endif
 				if (!(IPS_NATFLOW_USER & ct->status)) {
 					nf_ct_put(ct);
 					continue;

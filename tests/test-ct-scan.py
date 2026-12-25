@@ -13,6 +13,7 @@ helpers = source[source.index("struct natflow_ct_scan {"):
 
 header = r"""
 #include <assert.h>
+#include <stdbool.h>
 #include <stddef.h>
 
 typedef int spinlock_t;
@@ -56,6 +57,34 @@ static struct { struct { unsigned htable_size; struct hlist_nulls_head *hash; } 
     net = { { 4, table } };
 #define init_net (assert(held), net)
 #endif
+
+#define NATFLOW_REFCOUNT_USES_REFCOUNT_T (API >= 4)
+#define NATFLOW_HAVE_NF_CT_IS_EXPIRED (API >= 3)
+#define IP_CT_DIR_ORIGINAL 0
+#define unlikely(x) (x)
+struct nf_conn {
+    struct { unsigned use; } ct_general;
+    bool confirmed, expired;
+};
+struct nf_conntrack_tuple_hash { struct nf_conn *ct; int dir; };
+#define nf_ct_tuplehash_to_ctrack(h) ((h)->ct)
+#define NF_CT_DIRECTION(h) ((h)->dir)
+static bool acquired, checked, published;
+static bool REFCOUNT_inc_not_zero(unsigned *use)
+{
+    assert(!held && !bh);
+    acquired = !NATFLOW_REFCOUNT_USES_REFCOUNT_T;
+    checked = published = false;
+    if (!*use)
+        return false;
+    ++*use;
+    return true;
+}
+#define smp_acquire__after_ctrl_dep() (acquired = true)
+#define nf_ct_is_confirmed(c) (assert(acquired && (c)->ct_general.use == 2), checked = true, (c)->confirmed)
+#define smp_rmb() (assert(checked), published = true)
+#define nf_ct_is_expired(c) (assert(published), (c)->expired)
+#define nf_ct_put(c) (assert((c)->ct_general.use == 2), --(c)->ct_general.use)
 """
 
 main = r"""
@@ -63,6 +92,8 @@ int main(void)
 {
     struct natflow_ct_scan scan;
     struct hlist_nulls_head *head;
+    struct nf_conn ct = {0};
+    struct nf_conntrack_tuple_hash h = { &ct, IP_CT_DIR_ORIGINAL };
     natflow_ct_scan_init(&scan);
     assert(scan.size == 4 && locks == 1 && !held && !bh);
     head = natflow_ct_scan_bucket(&scan, 3);
@@ -78,13 +109,29 @@ int main(void)
     head = natflow_ct_scan_bucket(&scan, 2);
     assert(head->first == -1 && locks == 3 && !held && !bh);
 #endif
+    assert(!natflow_ct_scan_get(&h) && !checked && ct.ct_general.use == 0);
+    ct.ct_general.use = 1; /* The slab slot now belongs to an unconfirmed object. */
+    assert(!natflow_ct_scan_get(&h) && checked && ct.ct_general.use == 1);
+    ct.confirmed = true;
+    h.dir = 1;
+    assert(!natflow_ct_scan_get(&h) && ct.ct_general.use == 1);
+    h.dir = 0;
+#if NATFLOW_HAVE_NF_CT_IS_EXPIRED
+    ct.expired = true;
+    assert(!natflow_ct_scan_get(&h) && ct.ct_general.use == 1);
+    ct.expired = false;
+#endif
+    assert(natflow_ct_scan_get(&h) == &ct && published && ct.ct_general.use == 2);
+    nf_ct_put(&ct);
+    assert(ct.ct_general.use == 1);
     return 0;
 }
 """
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "scan"
-    for api, name in enumerate(("single lock", "bucket locks", "lock function", "global hash")):
+    for api, name in enumerate(("single lock", "bucket locks", "lock function",
+                                "global hash, atomic_t", "global hash, refcount_t")):
         subprocess.run([*shlex.split(os.getenv("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra",
                         "-Werror", "-Wno-unused-parameter", f"-DAPI={api}", "-x", "c", "-", "-o", exe],
                        input=header + helpers + main, text=True, check=True)
