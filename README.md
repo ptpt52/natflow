@@ -1273,13 +1273,55 @@ user_ip=198.18.0.2 upload_dir=1 app_id=4 category_id=4 dpi_state=matched
 
 ### 在用户态汇总用户和应用流量
 
+使用 [natflow-dpi-usage](tools/natflow-dpi-usage.c) 可在一次采集中得到每个用户的应用流量和全网应用排行。工具只依赖 libc，需要读取 DPI 控制和历史设备（如可用），并以读写方式打开连接设备选择 `dpi=1`。工具不会启用 DPI、清空历史或消费事件队列。
+
+```sh
+cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
+/tmp/natflow-dpi-usage --apps
+/tmp/natflow-dpi-usage --user 192.168.1.100
+/tmp/natflow-dpi-usage --app 4097 --top 20
+/tmp/natflow-dpi-usage --json
+```
+
+| 选项 | 结果 |
+| --- | --- |
+| 无参数或 `--apps` | 按应用和状态汇总。文本输出默认显示此表 |
+| `--user IP` | 查看一个 IPv4 或 IPv6 地址使用的应用 |
+| `--app ID` | 查看一个应用的用户排行。ID 可用十进制或 `0x` 前缀，`--app 0` 分别显示待识别和未识别 |
+| `--top N` | 每张表按上传与下载字节之和降序，只显示前 N 行。先完成汇总，再截取排行 |
+| `--json` | 一次返回 `meta`、`user_apps` 和 `apps`。与 `--apps` 合用时省略 `user_apps` |
+
+`--user` 和 `--app` 可组合，筛选同时作用于两张结果表。文本模式指定任一筛选条件后默认显示用户应用表，显式 `--apps` 只显示筛选范围内的应用合计。文本首行为列名，以制表符分隔，诊断信息写入标准错误。读取失败返回 1，参数错误返回 2。
+
+**JSON 结果**
+
+`user_apps` 中一行表示一个用户的一个应用及其分类状态。`apps` 按应用和状态合计所有选中的用户，字段相同，省略 `ip`。示例中同一个用户有一条已结束的 STUN 连接和一条存活的 DNAT 连接。
+
+```json
+{
+  "ip": "198.18.0.2",
+  "app_id": 4,
+  "app_name": "STUN",
+  "state": "matched",
+  "history": {"connections":"1","upload_bytes":"4048","download_bytes":"2840","upload_packets":"101","download_packets":"71"},
+  "live": {"connections":"1","upload_bytes":"2840","download_bytes":"4048","upload_packets":"71","download_packets":"101"},
+  "total": {"connections":"2","upload_bytes":"6888","download_bytes":"6888","upload_packets":"172","download_packets":"172"}
+}
+```
+
+- `history` 表示历史累计，`live` 表示当前可见连接，`total` 为两者之和。64 位计数使用十进制字符串。`app_id` 为数字，应用 ID 为 0 或本工具没有收录该 ID 时，`app_name` 为 `null`。
+- `meta.history_mode` 为 `active` 时历史正在累计，`paused` 表示包含暂停前保留的数据，`disabled` 表示历史表未分配，`unavailable` 表示内核没有提供历史查询。后两种模式只合计当前连接。`meta` 也包含 DPI 的 `enable`、`catalog_revision` 和[历史表状态及溢出量](#dpi-history)。历史代次、插入失败次数、冲突链满次数和溢出计数均为十进制字符串。溢出量单列，无法分摊给具体用户或应用。
+- `meta.history_rows` 和 `meta.live_rows` 是原始输入行数。`meta.skipped` 按 `untracked`、`no_user`、`no_direction`、`no_acct` 的优先级记录跳过的当前连接，每条最多计一次。这些值均在筛选前统计。`user_app_groups` 和 `app_groups` 是筛选后、截取前的分组数，位于 `meta` 中。
+
+**采集规则**
+
 每次刷新只需读取两张表。无摘链补丁的内核仍支持连接明细，此时只能汇总当前可见的连接。
 
 1. 先读完 `/dev/natflow_dpi_history`，按地址族、`ip`、`app_id`、`state` 建表。遇到 `ESTALE` 丢弃本轮结果并重新读取。
 2. 再通过 `dpi=1` 全量读一次连接表。用 `user_ip` 对应 `ip`，`dpi_state` 对应 `state`，按 `upload_dir` 将双向包数和字节数加到相同分组。为与历史口径一致，跳过 `untracked`、方向为 `-` 或缺少计数的连接。保留 `app_id=0` 的 `pending` 和 `unknown` 两组。
 3. 按用户查看各应用，或按应用和状态合计所有用户。每轮从空表重算，避免将上轮累计值再次相加。
 
-两次读取之间摘链的连接、已超时但尚未摘链的连接可能暂时漏计。历史暂停、表满或快转发计数未及时回写也会影响结果。该方式适合流量概览。
+工具在采集前后复核历史代次和启用状态。遇到 `ESTALE` 或历史状态变化时丢弃本轮并重新采集，最多尝试 3 轮。两次读取之间摘链的连接、已超时但尚未摘链的连接可能暂时漏计。历史暂停、表满或快转发计数未及时回写也会影响结果。IP 被复用时历史会合并。该方式适合流量概览。
 
 大表可使用[读取工具](tools/natflow-conntrack-dump.c)，它会在同一 fd 上处理短读和 `EAGAIN`，读到首次 EOF 即结束。加 `--bench N` 可[测量完整读取耗时](tests/README.md#conntrack-export)。
 

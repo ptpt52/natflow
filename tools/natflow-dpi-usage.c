@@ -1,0 +1,685 @@
+/* One read of each traffic table, with independent live and historical totals. */
+#define _POSIX_C_SOURCE 200809L
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "natflow-dpi-event.h"
+
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
+enum device { CONTROL, HISTORY, CURRENT };
+static const char *const paths[] = {
+	[CONTROL] = "/dev/natflow_dpi_ctl",
+	[HISTORY] = "/dev/natflow_dpi_history",
+	[CURRENT] = "/dev/natflow_conntrackinfo_ctl"
+};
+
+enum state { EMPTY, MATCHED, UNKNOWN, PENDING, UNTRACKED };
+static const char *const states[] = { NULL, "matched", "unknown", "pending", "untracked" };
+
+enum metric { CONNECTIONS, UP_BYTES, DOWN_BYTES, UP_PACKETS, DOWN_PACKETS, METRICS };
+static const char *const metrics[METRICS] = {
+	"connections", "upload_bytes", "download_bytes", "upload_packets", "download_packets"
+};
+
+struct key {
+	uint32_t app;
+	uint16_t state, family;
+	unsigned char ip[16];
+};
+_Static_assert(sizeof(struct key) == 24, "hash key must have no padding");
+
+struct counters {
+	uint64_t v[METRICS];
+};
+
+struct row {
+	struct key key;
+	struct counters history, live;
+};
+
+struct table {
+	struct row *rows;
+	size_t size, used;
+};
+
+enum field {
+	ENABLE, CATALOG, AVAILABLE, ALLOCATED, ACTIVE, CAPACITY, ENTRIES, GENERATION,
+	FAILED, CHAIN_FULL, LOST_UP_PACKETS, LOST_UP_BYTES, LOST_DOWN_PACKETS, LOST_DOWN_BYTES, FIELDS
+};
+static const char *const fields[FIELDS] = {
+	"enable", "catalog_revision", "history_available", "history_allocated", "history_enable",
+	"history_capacity", "history_entries", "history_generation", "history_insert_failed",
+	"history_chain_full", "history_overflow_upload_packets", "history_overflow_upload_bytes",
+	"history_overflow_download_packets", "history_overflow_download_bytes"
+};
+
+struct control {
+	uint64_t v[FIELDS];
+	unsigned int seen;
+};
+
+struct report {
+	struct table users, apps;
+	struct control ctl;
+	size_t history_rows, live_rows;
+	size_t untracked, no_user, no_direction, no_acct;
+};
+
+static struct {
+	struct key filter;
+	bool app, apps_only, json;
+	size_t top;
+} opt;
+
+static bool number(const char *s, uint64_t *value, int base)
+{
+	char *end;
+	unsigned long long n;
+
+	if (*s < '0' || *s > '9')
+		return false;
+	errno = 0;
+	n = strtoull(s, &end, base);
+	if (*end || errno || n > UINT64_MAX)
+		return false;
+	*value = n;
+	return true;
+}
+
+static bool address(const char *s, struct key *key)
+{
+	key->family = strchr(s, ':') ? AF_INET6 : AF_INET;
+	return inet_pton(key->family, s, key->ip) == 1;
+}
+
+static const char *app_name(uint32_t id)
+{
+#define APP(n) { NATFLOW_DPI_APP_##n, #n }
+	static const struct {
+		uint32_t id;
+		const char *name;
+	} names[] = {
+		APP(DNS), APP(SSH), APP(WIREGUARD), APP(STUN), APP(TURN), APP(BITTORRENT),
+		APP(FTP), APP(SMTP), APP(POP3), APP(IMAP), APP(SIP), APP(RTSP), APP(MQTT),
+		APP(RESP), APP(MYSQL), APP(POSTGRESQL), APP(RDP), APP(SMB), APP(NTP),
+		APP(SNMP), APP(RADIUS), APP(TFTP), APP(LDAP), APP(NFS), APP(SOCKS), APP(COAP),
+		APP(YOUTUBE), APP(NETFLIX), APP(IQIYI), APP(TENCENT_VIDEO), APP(SPOTIFY),
+		APP(TELEGRAM), APP(WECHAT), APP(QQ), APP(DINGTALK), APP(WHATSAPP),
+		APP(MESSENGER), APP(DISCORD), APP(ZOOM), APP(TAOBAO), APP(TIKTOK),
+		APP(FACEBOOK), APP(INSTAGRAM), APP(TWITTER), APP(WEIBO)
+	};
+#undef APP
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++)
+		if (names[i].id == id)
+			return names[i].name;
+	return NULL;
+}
+
+/* No deletions. Keep at least a quarter of the power-of-two table empty. */
+static struct row *slot(struct table *table, const struct key *key)
+{
+	const unsigned char *p = (const unsigned char *)key;
+	uint32_t hash = 2166136261U;
+	size_t i;
+
+	for (i = 0; i < sizeof(*key); i++)
+		hash = (hash ^ p[i]) * 16777619U;
+	i = hash & (table->size - 1);
+	while (table->rows[i].key.state && memcmp(&table->rows[i].key, key, sizeof(*key)))
+		i = (i + 1) & (table->size - 1);
+	return &table->rows[i];
+}
+
+static int grow(struct table *table)
+{
+	struct table next = { .used = table->used };
+	size_t i;
+
+	if (table->size > SIZE_MAX / sizeof(struct row) / 2)
+		return -ENOMEM;
+	next.size = table->size ? table->size * 2 : 64;
+	next.rows = calloc(next.size, sizeof(*next.rows));
+	if (!next.rows)
+		return -ENOMEM;
+	for (i = 0; i < table->size; i++)
+		if (table->rows[i].key.state)
+			*slot(&next, &table->rows[i].key) = table->rows[i];
+	free(table->rows);
+	*table = next;
+	return 0;
+}
+
+static int add(struct table *table, const struct key *key, const struct counters *counts, bool live)
+{
+	struct row *r;
+	unsigned int i;
+
+	if (table->used >= table->size - table->size / 4 && grow(table))
+		return -ENOMEM;
+	r = slot(table, key);
+	if (!r->key.state) {
+		r->key = *key;
+		table->used++;
+	}
+	for (i = 0; i < METRICS; i++) {
+		if (counts->v[i] > UINT64_MAX - r->history.v[i] - r->live.v[i])
+			return -EOVERFLOW;
+		(live ? &r->live : &r->history)->v[i] += counts->v[i];
+	}
+	return 0;
+}
+
+static int aggregate(struct report *report)
+{
+	size_t i;
+
+	for (i = 0; i < report->users.size; i++) {
+		struct row *r = &report->users.rows[i];
+		struct key key = { .app = r->key.app, .state = r->key.state };
+		int ret;
+
+		if (!key.state)
+			continue;
+		ret = add(&report->apps, &key, &r->history, false);
+		if (!ret)
+			ret = add(&report->apps, &key, &r->live, true);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static int control_line(char *line, struct control *ctl)
+{
+	char *value = strchr(line, '=');
+	unsigned int i;
+
+	if (!value)
+		return 0;
+	*value++ = 0;
+	for (i = 0; i < FIELDS; i++) {
+		if (strcmp(line, fields[i]))
+			continue;
+		if ((ctl->seen & (1U << i)) || !number(value, &ctl->v[i], 10))
+			return -EPROTO;
+		ctl->seen |= 1U << i;
+		break;
+	}
+	return 0;
+}
+
+/* Protocol-specific tokens, flags and mark may vary. Only the two pairs
+ * of accounting fields are positional (original followed by reply).
+ */
+static int traffic_line(char *line, struct report *report, bool live)
+{
+	struct key key = {0};
+	struct counters c = {0};
+	const char *ip = NULL, *app = NULL, *state = NULL, *dir = NULL;
+	uint64_t id, packets[2], bytes[2];
+	unsigned int np = 0, nb = 0, seen = 0, i;
+	char *value;
+
+	while (line && (value = strchr(line, '='))) {
+		const char **field = NULL;
+		char *token = value;
+
+		/* Skip the protocol prefix and any flags preceding this key. */
+		while (token > line && token[-1] != ' ')
+			token--;
+		*value++ = 0;
+		line = strchr(value, ' ');
+		if (line)
+			*line++ = 0;
+		if (!strcmp(token, live ? "user_ip" : "ip"))
+			field = &ip;
+		else if (!strcmp(token, "app_id"))
+			field = &app;
+		else if (!strcmp(token, live ? "dpi_state" : "state"))
+			field = &state;
+		else if (live) {
+			if (!strcmp(token, "upload_dir")) {
+				field = &dir;
+			} else if (!strcmp(token, "packets")) {
+				if (np == 2 || np != nb || !number(value, &packets[np], 10))
+					return -EPROTO;
+				np++;
+			} else if (!strcmp(token, "bytes")) {
+				if (nb >= np || !number(value, &bytes[nb], 10))
+					return -EPROTO;
+				nb++;
+			}
+		} else {
+			for (i = 0; i < METRICS; i++) {
+				if (strcmp(token, metrics[i]))
+					continue;
+				if ((seen & (1U << i)) || !number(value, &c.v[i], 10))
+					return -EPROTO;
+				seen |= 1U << i;
+				break;
+			}
+		}
+		if (field) {
+			if (*field)
+				return -EPROTO;
+			*field = value;
+		}
+	}
+	if (!ip || !app || !state || !number(app, &id, 10) || id > UINT32_MAX)
+		return -EPROTO;
+	key.app = id;
+	for (i = MATCHED; i <= UNTRACKED; i++)
+		if (!strcmp(state, states[i]))
+			key.state = i;
+	if (!key.state || (key.state == MATCHED) != (id != 0))
+		return -EPROTO;
+	if (strcmp(ip, "-") && !address(ip, &key))
+		return -EPROTO;
+
+	if (live) {
+		unsigned int up;
+
+		report->live_rows++;
+		if (!dir || (strcmp(dir, "0") && strcmp(dir, "1") && strcmp(dir, "-")) ||
+		        np != nb || (np && np != 2))
+			return -EPROTO;
+		if (key.state == UNTRACKED)
+			report->untracked++;
+		else if (!key.family)
+			report->no_user++;
+		else if (*dir == '-')
+			report->no_direction++;
+		else if (!np)
+			report->no_acct++;
+		else {
+			up = *dir == '1';
+			c.v[CONNECTIONS] = 1;
+			c.v[UP_PACKETS] = packets[up];
+			c.v[UP_BYTES] = bytes[up];
+			c.v[DOWN_PACKETS] = packets[!up];
+			c.v[DOWN_BYTES] = bytes[!up];
+		}
+		if (!c.v[CONNECTIONS])
+			return 0;
+	} else {
+		if (!key.family || key.state == UNTRACKED || seen != (1U << METRICS) - 1)
+			return -EPROTO;
+		report->history_rows++;
+	}
+
+	if (opt.app && opt.filter.app != key.app)
+		return 0;
+	if (opt.filter.family && (opt.filter.family != key.family ||
+	                          memcmp(opt.filter.ip, key.ip, sizeof(key.ip))))
+		return 0;
+	return add(&report->users, &key, &c, live);
+}
+
+static time_t deadline;
+
+static int check_time(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now))
+		return -errno;
+	if (!deadline)
+		deadline = now.tv_sec + 30;
+	return now.tv_sec >= deadline ? -ETIMEDOUT : 0;
+}
+
+static int select_dpi(int fd)
+{
+	static const char cmd[] = "dpi=1\n";
+	size_t off = 0;
+
+	while (off < sizeof(cmd) - 1) {
+		ssize_t n;
+		int ret = check_time();
+
+		if (ret)
+			return ret;
+		n = write(fd, cmd + off, sizeof(cmd) - 1 - off);
+		if (n > 0)
+			off += n;
+		else if (n < 0 && errno == EAGAIN)
+			off = 0;
+		else if (!n || errno != EINTR)
+			return n ? -errno : -EIO;
+	}
+	return 0;
+}
+
+static int read_table(enum device which, struct report *report)
+{
+	static char buf[65536];
+	size_t used = 0, line = 0;
+	bool current = which == CURRENT;
+	int fd, ret;
+
+	fd = open(paths[which], (current ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	ret = current ? select_dpi(fd) : 0;
+	while (!ret) {
+		char *p = buf, *end, *nl;
+		ssize_t n;
+
+		ret = check_time();
+		if (ret)
+			break;
+		n = read(fd, buf + used, sizeof(buf) - used);
+		if (n < 0) {
+			if (errno == EINTR || errno == EAGAIN)
+				continue;
+			ret = -errno;
+			break;
+		}
+		if (!n) {
+			if (used)
+				ret = -EPROTO;
+			break;
+		}
+		if (memchr(buf + used, 0, n)) {
+			ret = -EPROTO;
+			break;
+		}
+		end = buf + used + n;
+		while ((nl = memchr(p, '\n', end - p))) {
+			*nl = 0;
+			if (which == CONTROL)
+				ret = control_line(p, &report->ctl);
+			else
+				ret = traffic_line(p, report, current);
+			if (ret)
+				break;
+			line++;
+			p = nl + 1;
+		}
+		used = end - p;
+		if (used == sizeof(buf))
+			ret = -E2BIG;
+		if (used && !ret)
+			memmove(buf, p, used);
+	}
+	close(fd);
+	if (ret == -EPROTO || ret == -E2BIG)
+		fprintf(stderr, "%s: invalid or incomplete record %zu\n", paths[which], line + 1);
+	return ret;
+}
+
+static int read_control(struct report *report)
+{
+	struct control *ctl = &report->ctl;
+	unsigned int required;
+	int ret;
+
+	memset(ctl, 0, sizeof(*ctl));
+	ret = read_table(CONTROL, report);
+	if (ret)
+		return ret;
+	required = ctl->v[AVAILABLE] ? FIELDS : AVAILABLE + 1;
+	if ((ctl->seen & ((1U << required) - 1)) != (1U << required) - 1 ||
+	        ctl->v[AVAILABLE] > 1 || ctl->v[ALLOCATED] > ctl->v[AVAILABLE] ||
+	        ctl->v[ACTIVE] > ctl->v[ALLOCATED])
+		return -EPROTO;
+	return 0;
+}
+
+static int collect(struct report *report, const char **source)
+{
+	struct control before;
+	int ret;
+
+	*source = paths[CONTROL];
+	ret = read_control(report);
+	if (ret)
+		return ret;
+	before = report->ctl;
+	if (before.v[ALLOCATED]) {
+		*source = paths[HISTORY];
+		ret = read_table(HISTORY, report);
+		if (ret)
+			return ret;
+	}
+	*source = paths[CURRENT];
+	ret = read_table(CURRENT, report);
+	if (ret)
+		return ret;
+
+	/* A clear after history EOF cannot be detected by the seq_file reader. */
+	*source = paths[CONTROL];
+	ret = read_control(report);
+	if (ret)
+		return ret;
+	if (before.v[AVAILABLE] != report->ctl.v[AVAILABLE] ||
+	        before.v[GENERATION] != report->ctl.v[GENERATION] ||
+	        before.v[ALLOCATED] != report->ctl.v[ALLOCATED] ||
+	        before.v[ACTIVE] != report->ctl.v[ACTIVE])
+		return -ESTALE;
+	*source = "application totals";
+	return aggregate(report);
+}
+
+static uint64_t total(const struct row *r, unsigned int i)
+{
+	return r->history.v[i] + r->live.v[i];
+}
+
+/* Compare up + down as a 65-bit value. Break ties independent of hash order. */
+static int by_traffic(const void *a, const void *b)
+{
+	const struct row *x = *(const struct row *const *)a;
+	const struct row *y = *(const struct row *const *)b;
+	uint64_t xu = total(x, UP_BYTES), yu = total(y, UP_BYTES);
+	uint64_t xs = xu + total(x, DOWN_BYTES), ys = yu + total(y, DOWN_BYTES);
+
+	if ((xs < xu) != (ys < yu))
+		return xs < xu ? -1 : 1;
+	if (xs != ys)
+		return xs > ys ? -1 : 1;
+	if (x->key.app != y->key.app)
+		return x->key.app < y->key.app ? -1 : 1;
+	if (x->key.state != y->key.state)
+		return x->key.state - y->key.state;
+	if (x->key.family != y->key.family)
+		return x->key.family - y->key.family;
+	return memcmp(x->key.ip, y->key.ip, sizeof(x->key.ip));
+}
+
+static const char *history_mode(const struct control *ctl)
+{
+	if (!ctl->v[AVAILABLE])
+		return "unavailable";
+	if (!ctl->v[ALLOCATED])
+		return "disabled";
+	return ctl->v[ACTIVE] ? "active" : "paused";
+}
+
+static void print_meta(const struct report *r)
+{
+	const uint64_t *v = r->ctl.v;
+	const char *mode = history_mode(&r->ctl);
+	unsigned int i;
+
+	if (!opt.json) {
+		fprintf(stderr, "history=%s entries=%" PRIu64 "/%" PRIu64 " insert_failed=%" PRIu64
+		        " overflow_up_bytes=%" PRIu64 " overflow_down_bytes=%" PRIu64 "\n",
+		        mode, v[ENTRIES], v[CAPACITY], v[FAILED], v[LOST_UP_BYTES], v[LOST_DOWN_BYTES]);
+		fprintf(stderr, "live_rows=%zu untracked=%zu no_user=%zu no_direction=%zu no_acct=%zu\n",
+		        r->live_rows, r->untracked, r->no_user, r->no_direction, r->no_acct);
+		printf("IP\tAPP_ID\tAPP\tSTATE\tHISTORY_CONN\tLIVE_CONN\tUP_BYTES\tDOWN_BYTES\tUP_PACKETS\tDOWN_PACKETS\n");
+		return;
+	}
+	printf("{\"meta\":{\"history_mode\":\"%s\"", mode);
+	for (i = 0; i < FIELDS; i++) {
+		if (i >= GENERATION)
+			printf(",\"%s\":\"%" PRIu64 "\"", fields[i], v[i]);
+		else
+			printf(",\"%s\":%" PRIu64, fields[i], v[i]);
+	}
+	printf(",\"history_rows\":%zu,\"live_rows\":%zu,\"user_app_groups\":%zu,\"app_groups\":%zu,"
+	       "\"skipped\":{\"untracked\":%zu,\"no_user\":%zu,\"no_direction\":%zu,\"no_acct\":%zu}}",
+	       r->history_rows, r->live_rows, r->users.used, r->apps.used,
+	       r->untracked, r->no_user, r->no_direction, r->no_acct);
+}
+
+static void print_counters(const char *name, const struct row *r, const struct counters *c)
+{
+	unsigned int i;
+
+	printf(",\"%s\":{", name);
+	for (i = 0; i < METRICS; i++)
+		printf("%s\"%s\":\"%" PRIu64 "\"", i ? "," : "", metrics[i], c ? c->v[i] : total(r, i));
+	putchar('}');
+}
+
+static void print_row(const struct row *r)
+{
+	char ip[INET6_ADDRSTRLEN] = "-";
+	const char *name = app_name(r->key.app);
+	const char *state = states[r->key.state];
+
+	if (r->key.family)
+		inet_ntop(r->key.family, r->key.ip, ip, sizeof(ip));
+	if (!opt.json) {
+		printf("%s\t%" PRIu32 "\t%s\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+		       "\t%" PRIu64 "\t%" PRIu64 "\n", ip, r->key.app, name ? name : "-", state,
+		       r->history.v[CONNECTIONS], r->live.v[CONNECTIONS], total(r, UP_BYTES),
+		       total(r, DOWN_BYTES), total(r, UP_PACKETS), total(r, DOWN_PACKETS));
+		return;
+	}
+	putchar('{');
+	if (r->key.family)
+		printf("\"ip\":\"%s\",", ip);
+	printf("\"app_id\":%" PRIu32 ",\"app_name\":", r->key.app);
+	if (name)
+		printf("\"%s\"", name);
+	else
+		printf("null");
+	printf(",\"state\":\"%s\"", state);
+	print_counters("history", r, &r->history);
+	print_counters("live", r, &r->live);
+	print_counters("total", r, NULL);
+	putchar('}');
+}
+
+static void print_table(const struct table *table, const char *name, const struct row **rows)
+{
+	size_t i, n = 0;
+
+	for (i = 0; i < table->size; i++)
+		if (table->rows[i].key.state)
+			rows[n++] = &table->rows[i];
+	if (n > 1)
+		qsort(rows, n, sizeof(*rows), by_traffic);
+	if (opt.top && n > opt.top)
+		n = opt.top;
+	if (opt.json)
+		printf(",\"%s\":[", name);
+	for (i = 0; i < n; i++) {
+		if (i && opt.json)
+			putchar(',');
+		print_row(rows[i]);
+	}
+	if (opt.json)
+		putchar(']');
+}
+
+static int output(const struct report *report)
+{
+	bool users = !opt.apps_only && (opt.json || opt.app || opt.filter.family);
+	const struct row **rows;
+	size_t n = users ? report->users.used : report->apps.used;
+
+	/* Each application has at least one user group, so reuse the ordering array. */
+	rows = calloc(n ? n : 1, sizeof(*rows));
+	if (!rows)
+		return -ENOMEM;
+	print_meta(report);
+	if (users)
+		print_table(&report->users, "user_apps", rows);
+	if (opt.json || !users)
+		print_table(&report->apps, "apps", rows);
+	if (opt.json)
+		puts("}");
+	free(rows);
+	return fflush(stdout) || ferror(stdout) ? -EIO : 0;
+}
+
+static void usage(FILE *out)
+{
+	fprintf(out, "Usage: natflow-dpi-usage [--json] [--apps] [--user IP] [--app ID] [--top N]\n"
+	        "  --json     Return metadata, per-user groups and application totals\n"
+	        "  --apps     Only show application totals (default text view)\n"
+	        "  --user IP  Filter by IPv4 or IPv6 address and show per-user groups\n"
+	        "  --app ID   Filter by decimal or 0x application ID and show per-user groups\n"
+	        "  --top N    Limit each ranking after aggregation by combined bytes\n");
+}
+
+int main(int argc, char **argv)
+{
+	const char *source = NULL;
+	int i, ret;
+
+	for (i = 1; i < argc; i++) {
+		uint64_t value;
+
+		if (!strcmp(argv[i], "--json")) {
+			opt.json = true;
+		} else if (!strcmp(argv[i], "--apps")) {
+			opt.apps_only = true;
+		} else if (!strcmp(argv[i], "--user") && !opt.filter.family && i + 1 < argc) {
+			if (!address(argv[++i], &opt.filter))
+				goto invalid;
+		} else if (!strcmp(argv[i], "--app") && !opt.app && i + 1 < argc) {
+			const char *s = argv[++i];
+
+			if (!number(s, &value, !strncmp(s, "0x", 2) ? 16 : 10) || value > UINT32_MAX)
+				goto invalid;
+			opt.filter.app = value;
+			opt.app = true;
+		} else if (!strcmp(argv[i], "--top") && !opt.top && i + 1 < argc) {
+			if (!number(argv[++i], &value, 10) || !value || value > SIZE_MAX)
+				goto invalid;
+			opt.top = value;
+		} else if (!strcmp(argv[i], "--help")) {
+			usage(stdout);
+			return 0;
+		} else {
+			goto invalid;
+		}
+	}
+
+	for (i = 0; i < 3; i++) {
+		struct report report = { .live_rows = 0 };
+
+		ret = collect(&report, &source);
+		if (!ret) {
+			source = "stdout";
+			ret = output(&report);
+		}
+		free(report.users.rows);
+		free(report.apps.rows);
+		if (ret != -ESTALE)
+			break;
+	}
+	if (ret)
+		fprintf(stderr, "%s: %s\n", source, strerror(-ret));
+	return ret ? 1 : 0;
+
+invalid:
+	usage(stderr);
+	return 2;
+}
