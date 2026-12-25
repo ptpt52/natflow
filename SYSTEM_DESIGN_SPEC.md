@@ -37,7 +37,7 @@ Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfil
 | `natflow_common.c/.h` | 编译源码/公共头 | 日志、兼容封装、conntrack 扩展探测、natflow 会话扩展、ipset/NAT 封装。 |
 | `natflow.h` | 公共头 | 核心数据结构、fastnat 节点、状态位、哈希算法、表大小和超时常量。 |
 | `natflow_l7.c/.h` | 编译源码/头 | L7 hook 生命周期和共享 feature core；当前持有 URL/DPI shared hook ops、内核 hook 签名兼容包装、PPPoE normalize/restore、基础 conntrack 过滤、TCP HTTP/TLS producer、QUIC UDP producer、TCP TLS SNI cache、QUIC cache/crypto、DPI packet consumer 调度和注册/注销流程，并提供 packet view、host/URI normalize、host view contract、HTTP Host、TLS SNI、QUIC Initial/CRYPTO/SNI 和 DNS QNAME parser。packet view 由 L7 producer 填充 L3/L4/payload 指针、payload 长度和已线性化的有界 payload 窗口。 |
-| `natflow_dpi.c/.h` | 编译源码/头 | DPI 控制/事件接口，提供默认关闭的 `/dev/natflow_dpi_ctl`、19 个固定应用、DNS QNAME 查询意图、26 个固定原生协议状态机、固定 app/category catalog、L7 packet-view consumer、`app_id` 写入、source counters 和 `/dev/natflow_dpi_queue` match 事件。 |
+| `natflow_dpi.c/.h` | 编译源码/头 | DPI 控制/事件接口，提供默认关闭的 `/dev/natflow_dpi_ctl`、48 个固定应用、DNS QNAME 查询意图、26 个固定原生协议状态机、固定 app/category catalog、L7 packet-view consumer、`app_id` 写入、source counters 和 `/dev/natflow_dpi_queue` match 事件。 |
 | `natflow_path.c/.h` | 编译源码/头 | hook 入口、route 学习、fastnat 表管理和采样、vline/relay、设备 notifier、硬件 offload。 |
 | `natflow_fastnat.c/.h` | 编译源码/内部头 | 双栈 fastnat 查表、改写、逐包记账、软件发送与硬件接管发送。与 path 共享匹配和出口准备逻辑。 |
 | `natflow_user.c/.h` | 编译源码/头 | fakeuser、认证、QoS 规则和预约、用户事件、用户信息与速率窗口。 |
@@ -53,7 +53,7 @@ Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfil
 | `Makefile.dkms`、`dkms.conf` | DKMS 入口 | 安装到 `/usr/src/natflow-<version>` 并通过 DKMS build/install。 |
 | `README.md` | 文档 | 面向人类的使用手册和对外接口说明。 |
 | `SYSTEM_DESIGN_SPEC.md` | 文档 | 面向开发、审查和自动化重建的系统设计规格。 |
-| `DPI_DESIGN.md` | 文档 | 统一 L7 core 的历史基线；分类器目标已由 `DPI_HARDCODED_STATE_MACHINE_DESIGN.md` 和 ADR-0009 修订。当前源码实现 L7 feature core、19 个固定应用、26 个固定原生协议状态机、match event producer、source counters 和固定 `app_id` 写入。 |
+| `DPI_DESIGN.md` | 文档 | 统一 L7 core 的历史基线；分类器目标已由 `DPI_HARDCODED_STATE_MACHINE_DESIGN.md` 和 ADR-0009 修订。当前源码实现 L7 feature core、48 个固定应用、26 个固定原生协议状态机、match event producer、source counters 和固定 `app_id` 写入。 |
 
 ### 2.1 如何确认构建输入
 
@@ -100,7 +100,7 @@ DKMS Makefile：
 | --- | --- |
 | `CONFIG_NATFLOW_PATH` | 编译并初始化 fast path、vline/relay、`natflow_ctl` 中 path 相关命令。未定义时 path 能力不生效。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 编译并初始化 URL logger、host ACL、sysctl。 |
-| `CONFIG_NATFLOW_DPI` | 编译并初始化 DPI 控制/事件接口，提供 `/dev/natflow_dpi_ctl`、19 个固定应用、DNS QNAME 查询意图、26 个固定原生协议状态机和 `/dev/natflow_dpi_queue`；默认关闭。DPI enabled 即激活 L7 DPI host/packet consumer，不要求规则或 `/proc/sys/urllogger_store/enable`。 |
+| `CONFIG_NATFLOW_DPI` | 编译并初始化 DPI 控制/事件接口，提供 `/dev/natflow_dpi_ctl`、48 个固定应用、DNS QNAME 查询意图、26 个固定原生协议状态机和 `/dev/natflow_dpi_queue`；默认关闭。DPI enabled 即激活 L7 DPI host/packet consumer，不要求规则或 `/proc/sys/urllogger_store/enable`。 |
 | `CONFIG_NETFILTER_INGRESS` | 使用 per-netdev ingress hook；当前源码也只在该模式下分配 `natflow_fast_nat_table` 并编译主要软件 fastnat 命中/建表路径；vline/relay 只在该模式下有实际转发路径。 |
 | `NATFLOW_HAVE_HW_OFFLOAD` | 统一硬件 offload 编译开关；由 Ralink offload，或 fake HWNAT ABI 配合 MTK/Airoha Ethernet 驱动启用。 |
 | `CONFIG_NET_RALINK_OFFLOAD` | 启用 Ralink/MTK 硬件 offload 相关代码，并使 `NATFLOW_HAVE_HW_OFFLOAD=1`。 |
@@ -1540,7 +1540,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
    - 只识别 QUIC long header Initial，要求 fixed bit 置位，version 为 `0x00000001`，DCID 长度为 1..20。
    - 使用 QUIC v1 Initial salt 派生 client initial secret，并依赖内核 crypto 的 `hmac(sha256)`、`ecb(aes)` header protection 和 `gcm(aes)` payload 解密。
    - 解密 Initial payload 后解析 CRYPTO frame 中的 TLS ClientHello SNI。
-   - 使用 per-CPU QUIC cache 缓存连续 CRYPTO stream 数据。
+   - 使用 per-CPU QUIC cache 缓存连续 CRYPTO stream 数据。与 TCP TLS 缓存一样，attach 和 detach 只访问当前 CPU。跨 CPU 处理连续分段时可能缺少前缀，此时不能用域名未命中推断规则缺失。[隔离复测方法](tests/dpi/README.md#quic-cpu)。
    - QUIC cache key 包含地址族、源/目的地址及端口、版本和 DCID；attach 查重与 detach 查找都必须校验地址族。
    - CRYPTO stream 只缓存从 offset 0 开始的连续前缀；offset 大于当前连续长度的片段不会作为稀疏片段保存。
    - 只处理当前 UDP datagram 中解析出的第一个 QUIC packet，不遍历 coalesced datagram 中后续 packet。
@@ -1588,12 +1588,13 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 ### 15.4 DPI 静态应用分类与协议识别
 
-`CONFIG_NATFLOW_DPI` 当前启用默认关闭的控制面、19 个固定应用、DNS QNAME 查询意图分类、A/B 级固定原生协议状态机、固定 app/category catalog、source counters 和 match event 队列：
+`CONFIG_NATFLOW_DPI` 当前启用默认关闭的控制面、48 个固定应用、DNS QNAME 查询意图分类、A/B 级固定原生协议状态机、固定 app/category catalog、source counters 和 match event 队列：
 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear` 和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态输出固定 `catalog_revision`、`catalog_apps` 和 counters，不再输出 generation/rules/domain_rules/txn_active。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
-- 固定 protocol app ID 在原有 1..18 后追加 NTP=19、SNMP=20、RADIUS=21、TFTP=22、LDAP=23、NFS=24、SOCKS=25、CoAP=26。固定应用 ID 在原有 9 项后追加腾讯视频=`0x1004`、Spotify=`0x1005`、WhatsApp=`0x2005`、Messenger=`0x2006`、Discord=`0x2007`、Zoom=`0x2008`、Facebook=`0x5002`、Instagram=`0x5003`、X/Twitter=`0x5004`、微博=`0x5005`；catalog revision=3，共 45 项；发布后不改号或复用。
-- 静态域名状态机由 HTTP Host、TLS SNI 和 QUIC v1 Initial SNI 驱动，先 exact，再按长度从长到短做 label-boundary suffix 匹配。当前 94 项表从 nDPI hostname 特征提取；表项和 45 项固定 app metadata 在模块初始化时校验顺序、重复项和引用关系。Meta/腾讯父子域按具体子域优先；宽泛 substring 和共享 CDN 父域不采用。
+- 固定 protocol app ID 为 1..26，品牌应用使用分组稳定编号。修订号 4 加入 ChatGPT（`0x6001`，类别 15）。修订号 5 增加 28 个应用和 74 条域名规则，新增云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。[应用 ID 对照表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出所有分组。已发布 ID 不改号、不复用。
+- `natflow_dpi_app_catalog` 的 74 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。模块初始化时校验两项约束。域名命中、直接负载应用和快照类别查询按 ID 二分查找元数据。域名记录只能引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
+- 静态域名状态机由 HTTP Host、TLS SNI 和 QUIC v1 Initial SNI 驱动。模块初始化时检查 169 条域名规则的顺序、重复项和应用引用。先匹配 58 条精确主机名，再按长度降序匹配 111 条标签边界后缀。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
 - TEXT discovery class 下的 App step 对当前单包最多 512 字节解析 HTTP request/response start line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和可见 body。第一批规则只让 request Host 进入静态域名终态；没有 nDPI/抓包依据的 header/body 单关键字不分类。parser 不执行 TCP 重组、chunked 解码、压缩解压或跨包 body 拼接。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。
 - DNS QNAME 路径在 original direction 的 TCP/UDP 53 标准 query 中解析第一问 QNAME，支持有界 compression pointer 展开；最多跳转 16 次并记录已访问 offset，拒绝环、越界、非法 label 和展开后超长名称。QNAME 经过同一静态 matcher，但只记录 `dns_app_intents` 查询意图，不把目标应用写入 DNS flow；该 flow 仍终态为 DNS。FORWARD 和 DNS-only LOCAL_IN 都以 conntrack original tuple 目的端口作为 DNS candidate server port，当前报文端口只保留为 packet evidence。
@@ -1611,7 +1612,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - `/dev/natflow_dpi_ctl` status 中，`matches`/`matches_*` 统计全部 static-domain/fixed-protocol 终态，`events`/`events_*` 只统计成功入队，`events_suppressed` 统计 reader/cache 未启用导致的主动抑制，`events_lost` 统计分配失败或队列满。稳定采样时满足 `matches = events + events_suppressed + events_lost`；新 producer 在 match 与最终 queue outcome 之间可造成短暂不一致，但 `events_clear` 的 quiesce 边界保证复位前 producer 不会在命令返回后写入复位后的区间。
 - `domain_lookups` 统计共享域名分类入口的查找次数。`domain_matches` 统计该入口的 HTTP/TLS/QUIC 静态域名命中，计数先于 `app_id` 提交。packet 路径的 HTTP Host 查表不更新这两个计数器。`dns_app_intents` 只统计进入域名分类并命中静态应用的 QNAME。连接设置 L7_SKIP 后的复用查询不再计数。
 - `packet_inspect_original/reply` 每个实际进入有界 App/协议 parser 的 packet 最多增加一次，`packet_match_original/reply` 记录直接 App/协议证据方向；`context_armed`、各 `context_cleared_*` 和 `context_aborted` 记录 bounded context 累计转换，其中 `context_cleared_acct_limit` 专门记录上述包数兜底。`events_clear` 复位该字段。连接自然销毁不更新上述 context 计数，不能用累计 arm/clear 差值推导当前 active context。`proto_no_session` 和 `proto_app_exists` 解释固定 terminal commit 未产生新结果的原因；不存在 `proto_no_rule`。
-- 固定事件头为 packed `struct natflow_dpi_event_hdr`，`version=3`，固定 78 字节，并由编译期约束防止结构长度漂移；包含 `header_len`、`record_len`、`reason`、`generation`、`app_id`、`category_id`、`rule_id`、`flags`、`timestamp`、original tuple 和 `evidence_dir`。所有 event 使用 `generation=NATFLOW_DPI_CATALOG_REVISION=3`、静态 app/category ID 和 `rule_id=0`。`flags=1..36` 表示具体 feature/protocol/App payload source；25..36 依次为 NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS、CoAP、WhatsApp、Discord、Spotify、Zoom；`evidence_dir=0/1` 分别表示命中证据来自 original/reply。
+- 固定事件头为 packed `struct natflow_dpi_event_hdr`，`version=3`，固定 78 字节，并由编译期约束防止结构长度漂移；包含 `header_len`、`record_len`、`reason`、`generation`、`app_id`、`category_id`、`rule_id`、`flags`、`timestamp`、original tuple 和 `evidence_dir`。所有 event 使用 `generation=NATFLOW_DPI_CATALOG_REVISION=5`、静态 app/category ID 和 `rule_id=0`。`flags=1..36` 表示具体 feature/protocol/App payload source；25..36 依次为 NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS、CoAP、WhatsApp、Discord、Spotify、Zoom；`evidence_dir=0/1` 分别表示命中证据来自 original/reply。
 - `tools/natflow-dpi-event.h` 固化用户态工具共享的 v3/78 字节 event ABI；reader、queue smoke/pressure 和 corpus 工具验证事件与压力路径。traffic/corpus 工具的 TCP sequence 模式可构造双向顺序、反序、同时发送、重复证据、预算耗尽和 transport end；TCP ACK 模式用 repair queue sequence 构造合法的无 payload ACK。`evidence_dir=either` 只用于并发测试断言实际终态方向仍为 original/reply。`tools/natflow-dpi-ctl-smoke.sh` 验证静态控制命令、已删除规则命令、`context_cleared_acct_limit` 复位和 enable 恢复；`tools/build-matrix.sh` 对七种基础/URL/DPI/PATH/NO_DEBUG 组合逐项 clean build。这些工具是回归入口，不是常驻用户态控制面。
 - `tests/dpi/run-corpus.sh` 是原生协议机器黑盒 corpus 入口：默认使用两个 IPv4 network namespace，`--ipv6` 使用两个 IPv6 `/64`，让 fixture 经过 root namespace 的 FORWARD hook并断言固定 catalog revision、app/category、`rule_id=0` 和 evidence direction。`--packet-limit` 临时启用并恢复 conntrack accounting，断言 UDP 同 flow 第 256/257 包边界、counter reset 和纯 TCP ACK 生命周期路径。测试修改 forwarding、iptables/ip6tables、DPI enable 和事件统计，只适用于隔离测试环境；不再有空 ruleset 前置条件。
 - 当前不会执行 drop/reset/QoS，不覆盖认证、Host ACL 或 conntrack drop 结果；未命中、禁用、无 parser、无法创建 session 或事件队列丢失都 fail-open。

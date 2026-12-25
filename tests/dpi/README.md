@@ -148,19 +148,52 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 198 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 260 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
 QQ/OICQ, and iQIYI native application cases. The second batch adds 36 common
 application hostname/payload cases and 37 NTP, SNMP, RADIUS, TFTP, LDAP, NFS,
-SOCKS, and CoAP cases.
+SOCKS, and CoAP cases. Six ChatGPT cases check HTTP Host, TLS SNI, label
+boundaries, separation from the OpenAI API, and the DNS protocol result.
+The 56 service-domain cases exercise all 28 applications added in catalog
+revision 5, the additional YouTube API hostname, exact host priority and
+unrelated siblings on shared infrastructure.
+
+<a id="quic-cpu"></a>
+
+## Isolated QUIC check across CPUs
+
+This manual check uses two vCPUs, veth forwarding and no RPS. It runs outside
+the corpus. Use a QUIC v1 client such as aioquic to generate a ClientHello
+split across two Initial datagrams, with the SNI requiring both fragments.
+Keep each pair in order on a fresh UDP five-tuple to port 443. Test
+`chatgpt.com`, `app.chatgpt.com`, `notchatgpt.com` and `api.openai.com`.
+
+For each address family, compare counter deltas on an otherwise idle gateway
+with DPI enabled. Pin both sends to CPU 0, then repeat on fresh tuples with
+the first send on CPU 0 and the second on CPU 1. Check both packets arrived.
+Sender affinity is only a proxy for the receive CPU on this veth setup.
+
+| CPU placement | Domain lookups | QUIC matches in catalog 4 |
+| --- | ---: | ---: |
+| Same CPU | 4 | 2 |
+| Split across CPUs with separate fragment caches | 0 | 0 |
+
+The split result documents a current limitation. Single-datagram handshakes
+and handshakes with the complete SNI in the first datagram do not exercise it.
 
 ## Fixture coverage
 
 - `cases/domain-apps.cases`: static application exact/suffix matching, hostname
   normalization, root/subdomain acceptance, label-boundary negatives, and
-  bounded HTTP App parser request/reply boundaries.
+  bounded HTTP App parser request/reply boundaries. The ChatGPT fixtures
+  include a synthetic ClientHello and a DNS query.
+
+- `cases/service-domains.cases` covers service-specific HTTP hosts and
+  synthetic TLS ClientHello records. It checks that the three Private Relay
+  hosts take precedence over iCloud, that a child of an exact relay host
+  falls back to iCloud, and that lookalikes and shared CDNs do not match.
 
 - `cases/mobile-apps.cases`: DingTalk TCP structure, QQ fixed UDP/OICQ forms,
   iQIYI UDP `PPStream`, both evidence directions, and length/constant/keyword

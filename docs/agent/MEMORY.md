@@ -236,7 +236,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 - `CONFIG_NATFLOW_URLLOGGER` 控制 URL logger、Host ACL 和相关 sysctl。
 - L7 shared hook 固定注册 IPv4、IPv6 和 bridge `NF_INET_FORWARD`；URLLogger 和 DPI 共享该完整 FORWARD pipeline，由 active consumer mask 独立启停。`CONFIG_NATFLOW_DPI` 另注册 IPv4/IPv6 `NF_INET_LOCAL_IN` DNS-only 入口，只处理 conntrack original tuple 为 TCP/UDP 目的端口 53 的 original query，不运行 URL/Host ACL、HTTP/TLS/QUIC、其他 packet machine 或 LOCAL_OUT。
-- [DPI 实现规格](../../SYSTEM_DESIGN_SPEC.md#dpi)和[审查清单](DPI_IMPLEMENTATION_CHECKLIST.md)优先于早期草案。固定目录修订号 3，包含 26 个协议和 19 个品牌应用。识别只用于审计，控制口支持开关、`events_clear` 与历史统计命令，动态规则命令返回 `-EINVAL`。
+- [DPI 实现规格](../../SYSTEM_DESIGN_SPEC.md#dpi)和[审查清单](DPI_IMPLEMENTATION_CHECKLIST.md)优先于早期草案。固定目录修订号 5，包含 26 个协议、48 个品牌应用和 169 条域名规则。元数据按公开 ID 严格递增，协议前缀还按内部协议号索引。新增应用时同步[固定目录](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)、内核与工具头、CLI 名称、控制口测试和双栈用例。共享域只允许具体服务主机名精确匹配。ChatGPT（`0x6001`，类别 15）只匹配 `chatgpt.com` 及其子域。目录修订号与 v3 事件格式版本分别维护。识别只用于审计，控制口支持开关、`events_clear` 与历史统计命令，动态规则命令返回 `-EINVAL`。
 - 启用 URL/DPI 只改变后续报文的 consumer mask，不遍历已有连接。`IPS_NATFLOW_L7_HANDLED` 是全部活跃 consumer 完成后的提示，开关变化不会重新激活这些连接。`NF_FF_L7_USE`、`NF_FF_DPI_USE` 参与 busy mask，三个 done 位分别记录完成状态。DPI packet 终态在连接锁内同时结束 DPI domain，URL 和 Host ACL 独立完成。
 - `app_id` 是唯一常驻分类结果。其后 12 字节包含双向 byte counter（4 字节）、双向 packet counter（2 字节）、快表重试时间（2 字节）和自然对齐的 `dpi_automaton`（4 字节）。仅低 16 位保存状态，清上下文不得覆盖 `ff_fail_second`。`ppp[2]` 位于 `app_id` 之前。
 - RDP、SOCKS、WhatsApp 使用认领状态。`ct->lock` 串行化同一连接上的 packet 状态机、预算、结果和终态，首个非零 `app_id` 生效，事件在锁外分配。没有 conntrack 销毁事件时，不可由 arm/clear 差值推算活动连接数。
@@ -267,7 +267,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - 2026-07 对 `e3c6601..5430b33` 的提交审核结论：本仓库风格是慢路径保持 Linux 原生语义、fast path 做机会性加速；新增能力后通常继续收紧边界、资源归属、RCU 和 ABI 文档。
 - 包处理路径访问头部前必须先证明数据可读，写 skb 前必须确认可写；`pskb_may_pull()`、`skb_try_make_writable()`、`skb_cow_head()`、trim/csum 后要重新获取 `iph`/`l4`/payload 指针。
 - TCP L7 的完整 host payload 必须先 pull 再可写化；完整 pull 失败也要刷新 view 指针，并保留已拉取的 DPI 前缀供独立 packet consumer 使用，不能把 skb 总长度当作线性长度。
-- TLS/QUIC per-CPU cache 节点显式保存 l3num，attach 查重和 detach 查找均先匹配地址族，再读取地址联合体，避免 IPv4/IPv6 串流。
+- TLS/QUIC per-CPU cache 节点显式保存 l3num，attach 查重和 detach 查找均先匹配地址族，再读取地址联合体，避免 IPv4/IPv6 串流。仅检查本 CPU 缓存。需要跨包拼接 SNI 时，同方向分段换核可能导致域名查找缺失。[QUIC 双栈对照](../../tests/dpi/README.md#quic-cpu)。
 - WEB 认证 payload 读取通过 `natflow_auth_tcp_payload()` 验证 IP/TCP 长度并拉取所需范围，GET/POST 只拉取最多 5 字节，WeChat 扫描拉取完整 payload 且 URI 比较要求至少 31 字节；pull 后重新获取头部指针。
 - `natflow_auth_convert_tcprst[6](skb, bridge)` 返回转换结果，调用方失败必须 drop；转换先保证可读并解除整个克隆数据区共享（包括 shared_info），trim 后重新获取头部，清 GSO，重建 checksum 状态并同步 PPPoE length。
 - 认证/Host ACL 的独立 TCP 回复用 `skb_copy_expand()` 后仍继承原包 GSO 和头偏移；重建头部及软件 checksum 后，发送前必须调用 `natflow_tcp_reply_prepare()` 重设 transport header、清 GSO 并标记 `CHECKSUM_NONE`，避免短回复误入分段路径。

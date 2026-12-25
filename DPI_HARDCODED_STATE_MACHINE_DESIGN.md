@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 3，包含 26 个协议和 19 个品牌应用。94 条域名特征与 7 个应用的直接负载特征由源码维护。用户态通过开关启用内置分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 5，包含 26 个协议和 48 个品牌应用。169 条域名特征与 7 个应用的直接负载特征由源码维护。用户态通过开关启用内置分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别、提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -139,6 +139,10 @@ native high-confidence protocol -> direct terminal app_id
 0x00003000-0x00003fff   游戏应用
 0x00004000-0x00004fff   购物应用
 0x00005000-0x00005fff   社交应用
+0x00006000-0x00006fff   人工智能应用
+0x00007000-0x00007fff   平台服务与工具
+0x00008000-0x00008fff   支付应用
+0x00009000-0x00009fff   搜索应用
 ```
 
 应用名称、类别和基础协议由静态元数据表表达：
@@ -152,7 +156,8 @@ struct natflow_dpi_app_meta {
 };
 ```
 
-表仅用于控制面输出、事件填充和一致性校验；热路径识别不能线性扫描该表。
+元数据表按公开应用 ID 严格递增，按 ID 二分查找。协议部分同时保持按内部
+协议号直接索引的顺序，模块加载时检查这两项约束。新增应用不需要维护数组下标。
 
 ### 4.2 状态机返回值
 
@@ -198,6 +203,8 @@ generic TLS 作为兜底终态。
 
 ## 5. 静态目录和域名分类
 
+<a id="app-catalog"></a>
+
 ### 5.1 固定目录
 
 当前固定目录覆盖 26 个具有高确定性结构证据的协议，并为品牌应用使用分组稳定
@@ -207,12 +214,34 @@ ID。域名应用以维护者审核过的静态表为准，不从用户规则加
 BitTorrent、FTP、SMTP、POP3、IMAP、SIP、RTSP、MQTT、RESP、MySQL、
 PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoAP。
 
-固定域名应用包括 YouTube=`0x1001`、Netflix=`0x1002`、爱奇艺=`0x1003`、
-Telegram=`0x2001`、微信=`0x2002`、QQ=`0x2003`、钉钉=`0x2004`、
-淘宝=`0x4001`、TikTok=`0x5001`，以及腾讯视频=`0x1004`、Spotify=`0x1005`、
-WhatsApp=`0x2005`、Messenger=`0x2006`、Discord=`0x2007`、Zoom=`0x2008`、
-Facebook=`0x5002`、Instagram=`0x5003`、X/Twitter=`0x5004`、微博=`0x5005`。
-新增 hostname 和直接 payload 特征来自本地 nDPI 源码；宽泛 substring 不采用，共享 CDN 只允许完整 hostname
+每行应用按 ID 递增列出。`app_id` 和 `category_id` 以 [natflow_dpi.h](natflow_dpi.h) 为准。
+
+| 应用 ID | 应用或服务 |
+| --- | --- |
+| `0x1001`–`0x1006` | YouTube、Netflix、爱奇艺、腾讯视频、Spotify、Apple TV |
+| `0x2001`–`0x2008` | Telegram、微信、QQ、钉钉、WhatsApp、Messenger、Discord、Zoom |
+| `0x2009`–`0x200d` | Google Meet、Google Chat、Microsoft Teams、Gmail、Outlook |
+| `0x4001`–`0x4004` | 淘宝、AliExpress、Temu、SHEIN |
+| `0x5001`–`0x5005` | TikTok、Facebook、Instagram、X/Twitter、微博 |
+| `0x6001`–`0x6006` | ChatGPT、DeepSeek、Gemini、Claude、Perplexity、NotebookLM |
+| `0x7001`–`0x7004` | Apple 推送、iCloud、iCloud 专用代理、Apple App Store |
+| `0x7005`–`0x7009` | Google Play、Google 服务、Windows 更新、Google Drive、Google Docs |
+| `0x700a`–`0x700c` | 华为云、Apple 服务、Microsoft 服务 |
+| `0x8001` | 支付宝 |
+| `0x9001` | 百度搜索 |
+
+修订号 4 增加 ChatGPT。修订号 5 增加 28 个应用和服务，并为 YouTube 补充
+3 个主机名。规则参考 [nDPI 的域名和类别表](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/ndpi_content_match.c.inc)
+以及同版本 [Teams](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/inc_generated/ndpi_domains_ms_teams_match.c.inc)
+和 [Outlook](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/inc_generated/ndpi_domains_ms_outlook_match.c.inc)
+端点清单。Natflow 独立分配应用和类别编号，编译及运行均不依赖 nDPI。
+
+- AI 类别按服务拆分。`chatgpt.com` 及其子域归入 ChatGPT，`api.openai.com` 保持未命中。
+- Gmail 的 `gmail.` 和 `mail.google.` 收窄到 `gmail.com` 后缀和 `mail.google.com` 精确项。百度搜索仅匹配 `baidu.com` 和 `www.baidu.com`，不覆盖网盘等其他子域。
+- Apple、Google 和 Microsoft 通用服务只覆盖表内的系统端点，例如连通性检测和 `mtalk.google.com`。细分服务独立计数，未登记的共享平台主机不兜底归给厂商。
+- `mask.icloud.com`、`mask-h2.icloud.com`、`mask-api.icloud.com` 精确归入专用代理，其他 `icloud.com` 子域沿用 iCloud 后缀。服务命中只说明访问了对应端点，无法推断代理内部的应用。
+
+域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
 exact，不把父域名整体归类。YouTube 的 `youtu.be` 也只做 exact。Netflix Open
 Connect 与 Telegram 官方 FAQ 是原首批域名选择的官方依据：
 
@@ -234,9 +263,10 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-静态表按 hostname 长度从长到短排列，构建时使用 `BUILD_BUG_ON`、单元检查或
-生成期脚本验证顺序、重复项、合法 label 和固定 app ID；数据面仍只扫描被选择的
-小型应用表。若域名数量明显增长，再评审静态 trie/hash，不预先引入通用引擎。
+表中 58 条精确项排在 111 条后缀项之前，仅后缀项按长度降序排列。
+模块初始化时检查合法名称、顺序、重复项和品牌应用引用。匹配时先用长度和
+标签边界排除不可能命中的规则，再比较字符串。每次最多检查 169 项。
+若域名数量继续增长，先测量查找成本，再评估静态 trie 或哈希索引。
 
 DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作另一个连接的证据。
 

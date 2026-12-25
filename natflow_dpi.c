@@ -190,6 +190,7 @@ struct natflow_dpi_static_domain {
 static int natflow_dpi_host_normalize(unsigned char *dst,
                                       const unsigned char *src, unsigned int len);
 
+/* Sorted by published app_id. The protocol prefix is also indexed by proto - 1. */
 static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_DNS, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
 		NATFLOW_DPI_PROTO_DNS, "dns"
@@ -284,6 +285,9 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_SPOTIFY, NATFLOW_DPI_CATEGORY_STREAMING,
 		0, "spotify"
 	},
+	{	NATFLOW_DPI_APP_APPLE_TV, NATFLOW_DPI_CATEGORY_STREAMING,
+		0, "apple-tv"
+	},
 	{	NATFLOW_DPI_APP_TELEGRAM, NATFLOW_DPI_CATEGORY_COMMUNICATION,
 		0, "telegram"
 	},
@@ -308,8 +312,32 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_ZOOM, NATFLOW_DPI_CATEGORY_REALTIME,
 		0, "zoom"
 	},
+	{	NATFLOW_DPI_APP_GOOGLE_MEET, NATFLOW_DPI_CATEGORY_REALTIME,
+		0, "google-meet"
+	},
+	{	NATFLOW_DPI_APP_GOOGLE_CHAT, NATFLOW_DPI_CATEGORY_COMMUNICATION,
+		0, "google-chat"
+	},
+	{	NATFLOW_DPI_APP_MS_TEAMS, NATFLOW_DPI_CATEGORY_COLLABORATION,
+		0, "ms-teams"
+	},
+	{	NATFLOW_DPI_APP_GMAIL, NATFLOW_DPI_CATEGORY_EMAIL,
+		0, "gmail"
+	},
+	{	NATFLOW_DPI_APP_OUTLOOK, NATFLOW_DPI_CATEGORY_EMAIL,
+		0, "outlook"
+	},
 	{	NATFLOW_DPI_APP_TAOBAO, NATFLOW_DPI_CATEGORY_SHOPPING,
 		0, "taobao"
+	},
+	{	NATFLOW_DPI_APP_ALIEXPRESS, NATFLOW_DPI_CATEGORY_SHOPPING,
+		0, "aliexpress"
+	},
+	{	NATFLOW_DPI_APP_TEMU, NATFLOW_DPI_CATEGORY_SHOPPING,
+		0, "temu"
+	},
+	{	NATFLOW_DPI_APP_SHEIN, NATFLOW_DPI_CATEGORY_SHOPPING,
+		0, "shein"
 	},
 	{	NATFLOW_DPI_APP_TIKTOK, NATFLOW_DPI_CATEGORY_SOCIAL_NETWORK,
 		0, "tiktok"
@@ -325,6 +353,66 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	},
 	{	NATFLOW_DPI_APP_WEIBO, NATFLOW_DPI_CATEGORY_SOCIAL_NETWORK,
 		0, "weibo"
+	},
+	{	NATFLOW_DPI_APP_CHATGPT, NATFLOW_DPI_CATEGORY_ARTIFICIAL_INTELLIGENCE,
+		0, "chatgpt"
+	},
+	{	NATFLOW_DPI_APP_DEEPSEEK, NATFLOW_DPI_CATEGORY_ARTIFICIAL_INTELLIGENCE,
+		0, "deepseek"
+	},
+	{	NATFLOW_DPI_APP_GEMINI, NATFLOW_DPI_CATEGORY_ARTIFICIAL_INTELLIGENCE,
+		0, "gemini"
+	},
+	{	NATFLOW_DPI_APP_CLAUDE, NATFLOW_DPI_CATEGORY_ARTIFICIAL_INTELLIGENCE,
+		0, "claude"
+	},
+	{	NATFLOW_DPI_APP_PERPLEXITY, NATFLOW_DPI_CATEGORY_ARTIFICIAL_INTELLIGENCE,
+		0, "perplexity"
+	},
+	{	NATFLOW_DPI_APP_NOTEBOOKLM, NATFLOW_DPI_CATEGORY_ARTIFICIAL_INTELLIGENCE,
+		0, "notebooklm"
+	},
+	{	NATFLOW_DPI_APP_APPLE_PUSH, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
+		0, "apple-push"
+	},
+	{	NATFLOW_DPI_APP_APPLE_ICLOUD, NATFLOW_DPI_CATEGORY_CLOUD,
+		0, "apple-icloud"
+	},
+	{	NATFLOW_DPI_APP_ICLOUD_PRIVATE_RELAY, NATFLOW_DPI_CATEGORY_VPN_TUNNEL,
+		0, "icloud-private-relay"
+	},
+	{	NATFLOW_DPI_APP_APPLE_APP_STORE, NATFLOW_DPI_CATEGORY_SOFTWARE_DISTRIBUTION,
+		0, "apple-app-store"
+	},
+	{	NATFLOW_DPI_APP_GOOGLE_PLAY, NATFLOW_DPI_CATEGORY_SOFTWARE_DISTRIBUTION,
+		0, "google-play"
+	},
+	{	NATFLOW_DPI_APP_GOOGLE_SERVICES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
+		0, "google-services"
+	},
+	{	NATFLOW_DPI_APP_WINDOWS_UPDATE, NATFLOW_DPI_CATEGORY_SOFTWARE_DISTRIBUTION,
+		0, "windows-update"
+	},
+	{	NATFLOW_DPI_APP_GOOGLE_DRIVE, NATFLOW_DPI_CATEGORY_CLOUD,
+		0, "google-drive"
+	},
+	{	NATFLOW_DPI_APP_GOOGLE_DOCS, NATFLOW_DPI_CATEGORY_COLLABORATION,
+		0, "google-docs"
+	},
+	{	NATFLOW_DPI_APP_HUAWEI_CLOUD, NATFLOW_DPI_CATEGORY_CLOUD,
+		0, "huawei-cloud"
+	},
+	{	NATFLOW_DPI_APP_APPLE_SERVICES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
+		0, "apple-services"
+	},
+	{	NATFLOW_DPI_APP_MICROSOFT_SERVICES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
+		0, "microsoft-services"
+	},
+	{	NATFLOW_DPI_APP_ALIPAY, NATFLOW_DPI_CATEGORY_PAYMENT,
+		0, "alipay"
+	},
+	{	NATFLOW_DPI_APP_BAIDU_SEARCH, NATFLOW_DPI_CATEGORY_SEARCH,
+		0, "baidu-search"
 	},
 };
 
@@ -371,27 +459,162 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	NATFLOW_DPI_STATIC_DOMAIN("spotify.demdex.net",
 	                          NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_SPOTIFY),
+	NATFLOW_DPI_STATIC_DOMAIN("tv.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_TV),
+	NATFLOW_DPI_STATIC_DOMAIN("tv.g.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_TV),
+	NATFLOW_DPI_STATIC_DOMAIN("tv.v.aaplimg.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_TV),
+	NATFLOW_DPI_STATIC_DOMAIN("meet.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_MEET),
+	NATFLOW_DPI_STATIC_DOMAIN("chat.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_CHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("teams.live.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_MS_TEAMS),
+	NATFLOW_DPI_STATIC_DOMAIN("teams-ring.msedge.net", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_MS_TEAMS),
+	NATFLOW_DPI_STATIC_DOMAIN("mail.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("inbox.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("outlook.cloud.microsoft",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_OUTLOOK),
+	NATFLOW_DPI_STATIC_DOMAIN("outlook.office365.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_OUTLOOK),
+	NATFLOW_DPI_STATIC_DOMAIN("outlook.office.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_OUTLOOK),
+	NATFLOW_DPI_STATIC_DOMAIN("gemini.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GEMINI),
+	NATFLOW_DPI_STATIC_DOMAIN("notebooklm.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_NOTEBOOKLM),
+	NATFLOW_DPI_STATIC_DOMAIN("mask.icloud.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ICLOUD_PRIVATE_RELAY),
+	NATFLOW_DPI_STATIC_DOMAIN("mask-h2.icloud.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ICLOUD_PRIVATE_RELAY),
+	NATFLOW_DPI_STATIC_DOMAIN("mask-api.icloud.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ICLOUD_PRIVATE_RELAY),
+	NATFLOW_DPI_STATIC_DOMAIN("su.itunes.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_APP_STORE),
+	NATFLOW_DPI_STATIC_DOMAIN("se.itunes.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_APP_STORE),
+	NATFLOW_DPI_STATIC_DOMAIN("myapp.itunes.apple.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_APP_STORE),
+	NATFLOW_DPI_STATIC_DOMAIN("play.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PLAY),
+	NATFLOW_DPI_STATIC_DOMAIN("play.googleapis.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PLAY),
+	NATFLOW_DPI_STATIC_DOMAIN("play-lh.googleusercontent.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PLAY),
+	NATFLOW_DPI_STATIC_DOMAIN("play-fe.googleusercontent.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PLAY),
+	NATFLOW_DPI_STATIC_DOMAIN("play-fe.googleapis.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PLAY),
+	NATFLOW_DPI_STATIC_DOMAIN("mtalk.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("connectivitycheck.android.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("connectivitycheck.gstatic.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("emdl.ws.microsoft.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
+	NATFLOW_DPI_STATIC_DOMAIN("update.microsoft.com.akadns.net",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
+	NATFLOW_DPI_STATIC_DOMAIN("ntservicepack.microsoft.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
+	NATFLOW_DPI_STATIC_DOMAIN("wustat.windows.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
+	NATFLOW_DPI_STATIC_DOMAIN("drive.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_DRIVE),
+	NATFLOW_DPI_STATIC_DOMAIN("drive-thirdparty.googleusercontent.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_DRIVE),
+	NATFLOW_DPI_STATIC_DOMAIN("drivefrontend-pa.googleapis.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_DRIVE),
+	NATFLOW_DPI_STATIC_DOMAIN("docs.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_DOCS),
+	NATFLOW_DPI_STATIC_DOMAIN("docs.googleusercontent.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_DOCS),
+	NATFLOW_DPI_STATIC_DOMAIN("captive.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("gsp1.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("baidu.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_BAIDU_SEARCH),
+	NATFLOW_DPI_STATIC_DOMAIN("www.baidu.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_BAIDU_SEARCH),
+	NATFLOW_DPI_STATIC_DOMAIN("youtubei.googleapis.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_YOUTUBE),
+	NATFLOW_DPI_STATIC_DOMAIN("yt3.ggpht.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_YOUTUBE),
+	NATFLOW_DPI_STATIC_DOMAIN("youtube-ui.l.google.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_YOUTUBE),
+	NATFLOW_DPI_STATIC_DOMAIN("prod.do.dsp.mp.microsoft.com",
+	                          NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
 	NATFLOW_DPI_STATIC_DOMAIN("chat-e2ee-mini.facebook.com",
 	                          NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_WHATSAPP),
+	NATFLOW_DPI_STATIC_DOMAIN("delivery.mp.microsoft.com",
+	                          NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
+	NATFLOW_DPI_STATIC_DOMAIN("iosapps.itunes.apple.com",
+	                          NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_APPLE_APP_STORE),
+	NATFLOW_DPI_STATIC_DOMAIN("osxapps.itunes.apple.com",
+	                          NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_APPLE_APP_STORE),
 	NATFLOW_DPI_STATIC_DOMAIN("edge-mqtt.facebook.com",
 	                          NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_MESSENGER),
 	NATFLOW_DPI_STATIC_DOMAIN("mqtt-mini.facebook.com",
 	                          NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_MESSENGER),
+	NATFLOW_DPI_STATIC_DOMAIN("teams.cloud.microsoft",
+	                          NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_MS_TEAMS),
 	NATFLOW_DPI_STATIC_DOMAIN("youtube-nocookie.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_YOUTUBE),
+	NATFLOW_DPI_STATIC_DOMAIN("aliexpress-media.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_ALIEXPRESS),
+	NATFLOW_DPI_STATIC_DOMAIN("buy.itunes.apple.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_APPLE_APP_STORE),
+	NATFLOW_DPI_STATIC_DOMAIN("update.microsoft.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
+	NATFLOW_DPI_STATIC_DOMAIN("teams.microsoft.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_MS_TEAMS),
+	NATFLOW_DPI_STATIC_DOMAIN("msftconnecttest.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_MICROSOFT_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("icloud-content.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_APPLE_ICLOUD),
+	NATFLOW_DPI_STATIC_DOMAIN("windowsupdate.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
 	NATFLOW_DPI_STATIC_DOMAIN("cdninstagram.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_INSTAGRAM),
 	NATFLOW_DPI_STATIC_DOMAIN("tiktokcdn-eu.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("tiktokcdn-us.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
+	NATFLOW_DPI_STATIC_DOMAIN("cloud.huawei.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_HUAWEI_CLOUD),
 	NATFLOW_DPI_STATIC_DOMAIN("byteoversea.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("googlevideo.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_YOUTUBE),
+	NATFLOW_DPI_STATIC_DOMAIN("cloud.huawei.eu", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_HUAWEI_CLOUD),
 	NATFLOW_DPI_STATIC_DOMAIN("discordapp.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_DISCORD),
 	NATFLOW_DPI_STATIC_DOMAIN("discordapp.net", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -404,6 +627,14 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_SPOTIFY),
 	NATFLOW_DPI_STATIC_DOMAIN("tik-tokcdn.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
+	NATFLOW_DPI_STATIC_DOMAIN("aliexpress.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_ALIEXPRESS),
+	NATFLOW_DPI_STATIC_DOMAIN("push.apple.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_APPLE_PUSH),
+	NATFLOW_DPI_STATIC_DOMAIN("push-apple.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_APPLE_PUSH),
+	NATFLOW_DPI_STATIC_DOMAIN("dbankcloud.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_HUAWEI_CLOUD),
 	NATFLOW_DPI_STATIC_DOMAIN("discord.media", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_DISCORD),
 	NATFLOW_DPI_STATIC_DOMAIN("instagram.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -418,6 +649,10 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("wechatapp.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("perplexity.ai", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_PERPLEXITY),
+	NATFLOW_DPI_STATIC_DOMAIN("dbankcloud.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_HUAWEI_CLOUD),
 	NATFLOW_DPI_STATIC_DOMAIN("byteicdn.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("dingtalk.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -436,6 +671,10 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_WHATSAPP),
 	NATFLOW_DPI_STATIC_DOMAIN("whatsapp.net", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_WHATSAPP),
+	NATFLOW_DPI_STATIC_DOMAIN("deepseek.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_DEEPSEEK),
+	NATFLOW_DPI_STATIC_DOMAIN("chatgpt.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_CHATGPT),
 	NATFLOW_DPI_STATIC_DOMAIN("discord.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_DISCORD),
 	NATFLOW_DPI_STATIC_DOMAIN("musemuse.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -458,6 +697,12 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_TWITTER),
 	NATFLOW_DPI_STATIC_DOMAIN("youtube.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_YOUTUBE),
+	NATFLOW_DPI_STATIC_DOMAIN("outlook.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_OUTLOOK),
+	NATFLOW_DPI_STATIC_DOMAIN("hotmail.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_OUTLOOK),
+	NATFLOW_DPI_STATIC_DOMAIN("hicloud.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_HUAWEI_CLOUD),
 	NATFLOW_DPI_STATIC_DOMAIN("bytecdn.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("discord.gg", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -480,6 +725,10 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("wechat.org", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("icloud.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_APPLE_ICLOUD),
+	NATFLOW_DPI_STATIC_DOMAIN("alipay.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_ALIPAY),
 	NATFLOW_DPI_STATIC_DOMAIN("byted.org", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("fbcdn.net", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -500,6 +749,12 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_WEIBO),
 	NATFLOW_DPI_STATIC_DOMAIN("ytimg.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_YOUTUBE),
+	NATFLOW_DPI_STATIC_DOMAIN("gmail.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_GMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("shein.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_SHEIN),
+	NATFLOW_DPI_STATIC_DOMAIN("claude.ai", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_CLAUDE),
 	NATFLOW_DPI_STATIC_DOMAIN("fbwat.ch", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_FACEBOOK),
 	NATFLOW_DPI_STATIC_DOMAIN("pscdn.co", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -508,6 +763,8 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
 	NATFLOW_DPI_STATIC_DOMAIN("weibo.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_WEIBO),
+	NATFLOW_DPI_STATIC_DOMAIN("temu.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_TEMU),
 	NATFLOW_DPI_STATIC_DOMAIN("scdn.co", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_SPOTIFY),
 	NATFLOW_DPI_STATIC_DOMAIN("we.chat", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -539,88 +796,48 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 static const struct natflow_dpi_app_meta *
 natflow_dpi_app_by_id(unsigned int app_id)
 {
-	switch (app_id) {
-	case NATFLOW_DPI_APP_YOUTUBE:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP];
-	case NATFLOW_DPI_APP_NETFLIX:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 1];
-	case NATFLOW_DPI_APP_IQIYI:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 2];
-	case NATFLOW_DPI_APP_TENCENT_VIDEO:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 3];
-	case NATFLOW_DPI_APP_SPOTIFY:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 4];
-	case NATFLOW_DPI_APP_TELEGRAM:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 5];
-	case NATFLOW_DPI_APP_WECHAT:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 6];
-	case NATFLOW_DPI_APP_QQ:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 7];
-	case NATFLOW_DPI_APP_DINGTALK:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 8];
-	case NATFLOW_DPI_APP_WHATSAPP:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 9];
-	case NATFLOW_DPI_APP_MESSENGER:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 10];
-	case NATFLOW_DPI_APP_DISCORD:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 11];
-	case NATFLOW_DPI_APP_ZOOM:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 12];
-	case NATFLOW_DPI_APP_TAOBAO:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 13];
-	case NATFLOW_DPI_APP_TIKTOK:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 14];
-	case NATFLOW_DPI_APP_FACEBOOK:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 15];
-	case NATFLOW_DPI_APP_INSTAGRAM:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 16];
-	case NATFLOW_DPI_APP_TWITTER:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 17];
-	case NATFLOW_DPI_APP_WEIBO:
-		return &natflow_dpi_app_catalog[NATFLOW_DPI_PROTO_COAP + 18];
-	default:
-		return NULL;
+	unsigned int lo = 0;
+	unsigned int hi = ARRAY_SIZE(natflow_dpi_app_catalog);
+
+	while (lo < hi) {
+		unsigned int mid = lo + (hi - lo) / 2;
+		const struct natflow_dpi_app_meta *app = &natflow_dpi_app_catalog[mid];
+
+		if (app_id == app->app_id)
+			return app;
+		if (app_id < app->app_id)
+			hi = mid;
+		else
+			lo = mid + 1;
 	}
+	return NULL;
 }
 
-/* Snapshot lookup covers both protocols and brands. Protocol numbers are
- * internal and need not match the published application IDs.
- */
 unsigned int natflow_dpi_category_by_id(unsigned int app_id)
 {
-	unsigned int i;
+	const struct natflow_dpi_app_meta *app;
 
-	if (app_id != NATFLOW_DPI_APP_UNKNOWN) {
-		for (i = 0; i < ARRAY_SIZE(natflow_dpi_app_catalog); i++) {
-			if (natflow_dpi_app_catalog[i].app_id == app_id)
-				return natflow_dpi_app_catalog[i].category_id;
-		}
-	}
-	return NATFLOW_DPI_CATEGORY_UNKNOWN;
+	if (app_id == NATFLOW_DPI_APP_UNKNOWN)
+		return NATFLOW_DPI_CATEGORY_UNKNOWN;
+	app = natflow_dpi_app_by_id(app_id);
+	return app ? app->category_id : NATFLOW_DPI_CATEGORY_UNKNOWN;
 }
 
 static int natflow_dpi_app_catalog_validate(void)
 {
 	unsigned int i;
-	unsigned int j;
 
 	for (i = 0; i < ARRAY_SIZE(natflow_dpi_app_catalog); i++) {
 		const struct natflow_dpi_app_meta *app =
 			    &natflow_dpi_app_catalog[i];
 
 		if (app->app_id == NATFLOW_DPI_APP_UNKNOWN ||
+		        (i && app->app_id <= natflow_dpi_app_catalog[i - 1].app_id) ||
 		        app->category_id == NATFLOW_DPI_CATEGORY_UNKNOWN ||
 		        (i < NATFLOW_DPI_PROTO_COAP && app->proto != i + 1) ||
 		        (i >= NATFLOW_DPI_PROTO_COAP && app->proto != 0) ||
 		        !app->name || app->name[0] == 0)
 			return -EINVAL;
-
-		for (j = i + 1; j < ARRAY_SIZE(natflow_dpi_app_catalog); j++) {
-			if (app->app_id == natflow_dpi_app_catalog[j].app_id ||
-			        (app->proto != 0 &&
-			         app->proto == natflow_dpi_app_catalog[j].proto))
-				return -EINVAL;
-		}
 	}
 
 	return 0;
@@ -635,11 +852,10 @@ static bool natflow_dpi_static_domain_matches(
 	if (host_len < domain->host_len)
 		return false;
 	offset = host_len - domain->host_len;
-	if (memcmp(host + offset, domain->host, domain->host_len) != 0)
+	if (offset && (domain->kind == NATFLOW_DPI_DOMAIN_EXACT ||
+	               host[offset - 1] != '.'))
 		return false;
-	if (domain->kind == NATFLOW_DPI_DOMAIN_EXACT)
-		return offset == 0;
-	return offset == 0 || host[offset - 1] == '.';
+	return memcmp(host + offset, domain->host, domain->host_len) == 0;
 }
 
 static int natflow_dpi_static_domain_catalog_validate(void)
@@ -652,13 +868,14 @@ static int natflow_dpi_static_domain_catalog_validate(void)
 	for (i = 0; i < ARRAY_SIZE(natflow_dpi_static_domains); i++) {
 		const struct natflow_dpi_static_domain *domain =
 			    &natflow_dpi_static_domains[i];
+		const struct natflow_dpi_app_meta *app = natflow_dpi_app_by_id(domain->app_id);
 
 		if (!domain->host || domain->host_len == 0 ||
 		        domain->host_len > NATFLOW_DPI_HOST_MAX_LEN ||
 		        natflow_dpi_host_normalize(NULL,
 		                                   (const unsigned char *)domain->host,
 		                                   domain->host_len) != domain->host_len ||
-		        !natflow_dpi_app_by_id(domain->app_id))
+		        !app || app->proto)
 			return -EINVAL;
 		if (domain->kind == NATFLOW_DPI_DOMAIN_SUFFIX) {
 			suffix_seen = true;
@@ -3971,7 +4188,7 @@ int natflow_dpi_init(void)
 	             NATFLOW_DPI_AUTOMATON_STATE_MASK);
 	BUILD_BUG_ON(NATFLOW_DPI_PROTO_ALL_MASK !=
 	             (NATFLOW_DPI_PROTO_BIT(NATFLOW_DPI_PROTO_COAP + 1) - 1));
-	BUILD_BUG_ON(ARRAY_SIZE(natflow_dpi_app_catalog) != 45);
+	BUILD_BUG_ON(ARRAY_SIZE(natflow_dpi_app_catalog) != 74);
 
 	ret = natflow_dpi_app_catalog_validate();
 	if (ret != 0)

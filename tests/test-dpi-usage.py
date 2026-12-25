@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -126,7 +127,7 @@ __attribute__((destructor)) static void check_calls(void)
 ctl = """# Version: test
 #    history_enable=0|1 history_capacity=N history_clear
 enable=1
-catalog_revision=3
+catalog_revision=5
 ct_final_upload_bytes=12345
 history_available=1
 history_allocated=1
@@ -280,6 +281,33 @@ with tempfile.TemporaryDirectory() as tmp:
     many = run("--raw")
     assert many["connections"] == [first] * 257 and many["history"] == raw["history"][:1] * 129
     print("PASS raw history and individual connections, nulls, filters, tuples and block boundaries")
+
+    data(current(ipv4, 0x6001, 3, 4).replace("category_id=0", "category_id=15"),
+         history(ipv4, 0x6001, 10))
+    chat = run("--raw")
+    assert chat["meta"]["catalog_revision"] == 5
+    assert chat["history"][0]["app_name"] == chat["connections"][0]["app_name"] == "CHATGPT"
+    assert chat["connections"][0]["category_id"] == 15
+    app = run("--app", "0x6001")["apps"][0]
+    assert app["app_name"] == "CHATGPT" and app["total"]["upload_bytes"] == "13"
+
+    # The standalone tools must agree with the kernel's public IDs.
+    def catalog(path, kind):
+        entries = re.findall(rf"^\s*NATFLOW_DPI_{kind}_(\w+) = (\w+),",
+                             (root / path).read_text(), re.M)
+        return {int(value, 0): name for name, value in entries if name != "UNKNOWN"}
+
+    names = catalog("natflow_dpi.h", "APP")
+    categories = catalog("natflow_dpi.h", "CATEGORY")
+    assert len(names) == 74 and names == catalog("tools/natflow-dpi-event.h", "APP")
+    assert len(categories) == 20 and categories == catalog("tools/natflow-dpi-event.h", "CATEGORY")
+    data("".join(current(ipv4, i, 3, 4) for i in names),
+         "".join(history(ipv4, i, 10) for i in names))
+    raw = run("--raw")
+    for rows in (raw["connections"], raw["history"]):
+        assert {r["app_id"]: r["app_name"] for r in rows} == names
+    assert run("--app", "0x7007")["apps"][0]["app_name"] == "WINDOWS_UPDATE"
+    print("PASS application names in kernel, event header, raw data and app filters")
 
     data(current(ipv4, 4, 100, 0) + current(ipv4, 1, 60, 0) + current(ipv6, 1, 60, 0))
     out = run("--top", "1")
