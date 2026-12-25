@@ -11,9 +11,11 @@ enum natflow_flow_state {
 	NATFLOW_FLOW_PENDING,
 };
 
-/* High half of dpi_automaton: first host miss, then the terminal reason.
+/* High half of dpi_automaton: host evidence, then the terminal reason.
  * Zero also covers pre-upgrade connections that have no such evidence. */
 #define NATFLOW_DPI_MISS_SHIFT 16
+#define NATFLOW_DPI_MISS_SOURCE 0x7fU
+#define NATFLOW_DPI_MISS_NO_SNI 0x80U
 #define NATFLOW_DPI_MISS_MASK (0xffU << NATFLOW_DPI_MISS_SHIFT)
 #define NATFLOW_DPI_END_SHIFT 24
 

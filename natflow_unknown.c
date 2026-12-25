@@ -30,7 +30,7 @@ const char *natflow_unknown_end(unsigned int reason)
 
 const char *natflow_unknown_miss(unsigned int source)
 {
-	switch (source) {
+	switch (source & NATFLOW_DPI_MISS_SOURCE) {
 	case NATFLOW_DPI_EVENT_SOURCE_HTTP:
 		return "http";
 	case NATFLOW_DPI_EVENT_SOURCE_TLS:
@@ -40,6 +40,18 @@ const char *natflow_unknown_miss(unsigned int source)
 	default:
 		return "none";
 	}
+}
+
+const char *natflow_unknown_reason(unsigned int end, unsigned int miss)
+{
+	if (!end)
+		return "unavailable";
+	/* A real lookup is stronger evidence than a hello without SNI. */
+	if (miss & NATFLOW_DPI_MISS_SOURCE)
+		return "domain_miss";
+	if (miss & NATFLOW_DPI_MISS_NO_SNI)
+		return "no_sni";
+	return "no_evidence";
 }
 
 #if defined(NF_CT_UNLINK_API_VERSION) && NF_CT_UNLINK_API_VERSION == 1
@@ -192,9 +204,10 @@ static int unknown_show(struct seq_file *m, void *v)
 	else
 		seq_printf(m, "user_ip=%pI6c src=%pI6c dst=%pI6c ", e->user.all, e->src.all, e->dst.all);
 	seq_printf(m, "sport=%u dport=%u upload_dir=%u upload_bytes=%llu download_bytes=%llu "
-	           "dpi_end=%s dpi_miss=%s\n",
+	           "dpi_end=%s dpi_miss=%s dpi_reason=%s\n",
 	           e->sport, e->dport, e->upload, e->up, e->down,
-	           natflow_unknown_end(e->end), natflow_unknown_miss(e->miss));
+	           natflow_unknown_end(e->end), natflow_unknown_miss(e->miss),
+	           natflow_unknown_reason(e->end, e->miss));
 	return 0;
 }
 

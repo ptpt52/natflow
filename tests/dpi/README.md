@@ -93,8 +93,16 @@ report [the detection outcome](../../README.md#dpi-unknown). The test checks
 `budget/none` for UDP, `transport/http` for an unmatched HTTP Host and
 `no_candidate/none` for an invalid SOCKS5 reply. Library reload checks
 `aborted/none`, and the packet limit test checks `acct_limit/none`.
-TCP/995 tests compare a ClientHello with a known SNI against one without
-the server_name extension. Only the first flow should match.
+On TCP/995, a known SNI should match Gmail. A complete ClientHello without
+server_name should report `dpi_reason=no_sni`, an unlisted SNI should report
+`domain_miss`, and a truncated extension or an empty server_name should report
+`no_evidence`. The [host test](../test-dpi-tls.py) also checks every prefix.
+To check late activation, keep the test flow in the slow path with the URL
+logger off. Enable DPI after TCP connect, first before sending the known
+ClientHello, then on a fresh tuple after the peer acknowledges its payload.
+Expect Gmail in the first case and `no_evidence` in the second once the
+inspection budget expires. With sampling enabled, compare the same fields
+in the live dump, raw JSON and the sample after unlink.
 For direction checks with SNAT and DNAT and for [bulk export](../README.md#conntrack-export),
 see the gateway tests in the [test guide](../README.md#forwarding).
 
@@ -221,9 +229,13 @@ and handshakes with the complete SNI in the first datagram do not exercise it.
 
 For the diagnostic fields, send both Initial datagrams for `test.invalid`
 on the same CPU. Use the same tuple for another six one-byte UDP payloads.
-Check `dpi_end=budget dpi_miss=quic` in the extended connection row.
+Check `dpi_end=budget dpi_miss=quic dpi_reason=domain_miss` in the extended
+connection row. Repeat on fresh tuples with a complete ClientHello without
+server_name and with only the first fragment of the two-part ClientHello.
+Send enough one-byte payloads to reach eight in each case. Both should show
+`dpi_miss=none`, with `no_sni` and `no_evidence` respectively.
 On a separate tuple, send a TLS ClientHello with an unmatched SNI over TCP
-and close the connection. Expect `dpi_end=transport dpi_miss=tls`.
+and close the connection. Expect `dpi_end=transport dpi_miss=tls dpi_reason=domain_miss`.
 
 ## Fixture coverage
 

@@ -107,7 +107,7 @@ MVP 是审计和机会性分类能力。`UNKNOWN`、`ERROR`、预算耗尽、不
 | `/dev/hostacl_ctl` | 保持命令、32 个 ACL 槽位、ipset 命名和四种 action。 |
 | `/proc/sys/urllogger_store/*` | 保持路径、字段名和语义。尤其 `enable=0` 表示 URL event 和 Host ACL 都不执行。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 继续表示启用 legacy URL logger、Host ACL 和 sysctl。 |
-| `NF_FF_L7_URL_DONE` / `NF_FF_L7_DPI_DOMAIN_DONE` / `NF_FF_L7_DPI_PACKET_DONE` | URL、DPI domain、DPI packet 独立终态标记，保存在 `natflow_t.status`；任一终态不关闭其他仍 pending 的 consumer。 |
+| `NF_FF_L7_URL_DONE` / `NF_FF_L7_DPI_DOMAIN_DONE` / `NF_FF_L7_DPI_PACKET_DONE` | 终态标记保存在 `natflow_t.status`。URL 与 DPI 独立。DPI domain 可先完成，DPI packet 结束时同时设置两个 DPI 终态位。 |
 
 共享 hook、parser 和 dispatcher 必须使用 `natflow_l7_*` 命名；只有 URL event、Host ACL 和兼容资源 consumer 使用 `natflow_urllogger_*` 命名。用户可见 ABI 以当前 `/dev/natflow_urllogger_queue`、`/dev/hostacl_ctl` 和 `urllogger_store` 为准。
 

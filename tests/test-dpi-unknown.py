@@ -63,6 +63,12 @@ with tempfile.TemporaryDirectory() as directory:
     v6, reverse, conflict, multiple, missing, reused = result["connections"]
     assert v6["total_bytes"] == str(2**64) and v6["scope"] == "closed" and v6["ended_uptime"] == 100
     assert v6["dpi_miss"] == v6["host_source"] == "quic" and v6["rule_app"] == "YOUTUBE"
+    assert v6["dpi_reason"] == conflict["dpi_reason"] == "domain_miss"
+    assert reverse["dpi_reason"] == "unavailable"
+    assert meta["by_reason"]["domain_miss"] == {"connections": 2, "total_bytes": str(2**64 + 65536)}
+    assert meta["by_reason"]["unavailable"]["connections"] == 4
+    assert run(*opts, "--top", "1")["meta"]["by_reason"] == meta["by_reason"]
+    assert run(*opts, "--user", v6client)["meta"]["by_reason"]["domain_miss"]["connections"] == 1
     assert reverse["user_ip"] == "192.0.2.9" and reverse["src"] == client
     assert reverse["upload_bytes"] == "1" and reverse["download_bytes"] == "65535"
     assert reverse["host"] == "youtu.be" and reverse["rule_check"] == "covered"
@@ -89,10 +95,34 @@ with tempfile.TemporaryDirectory() as directory:
     target.write_text(prefix + "tuple_mode\n")
     assert run("--ssh", "mock", "--with-log", offline=False)["meta"]["log"] == "tuple_mode"
 
+    raw.write_text(json.dumps({"connections": [
+        live(1, dpi_end="budget", dpi_miss="none", dpi_reason="no_sni"),
+        live(2, dpi_end="transport", dpi_miss="tls", dpi_reason="domain_miss"),
+        live(3, dpi_end="budget", dpi_miss="none", dpi_reason="no_evidence"),
+        live(4, dpi_end="unavailable", dpi_miss="none", dpi_reason="unavailable"),
+        live(5, dpi_end="budget", dpi_miss="none")]}))
+    closed.write_text(header + first.rstrip() + " dpi_reason=domain_miss\n" +
+                      second.rstrip() + " dpi_reason=no_sni\n")
+    log.write_text(url(1, "youtu.be") + url(2, "test.invalid"))
+    result = run(*opts, "--min-bytes", "0")
+    no_sni, unlisted = result["connections"][1:3]
+    assert no_sni["log_evidence"] == "source_conflict" and no_sni["host"] is None
+    assert no_sni["rule_check"] == "unchecked" and unlisted["rule_check"] == "missing"
+    assert result["meta"]["by_reason"] == {
+        "no_sni": {"connections": 2, "total_bytes": str(65536 + 2010)},
+        "no_evidence": {"connections": 1, "total_bytes": "65536"},
+        "domain_miss": {"connections": 2, "total_bytes": str(2**64 + 65536)},
+        "unavailable": {"connections": 2, "total_bytes": "131072"}}
+    text = subprocess.check_output([sys.executable, tool, "--snapshot", raw, "--top", "1"], text=True)
+    assert "dpi_reason=no_sni connections=1 total_bytes=65536" in text and "none no_sni" in text
     closed.write_text(header + first)
     run("--closed", closed, valid=False)
     run("--rules", rules, valid=False)
     for invalid in ([], {"connections": [live(1, dpi_end="aborted")]},
+                    {"connections": [live(1, dpi_reason="no_sni")]},
+                    {"connections": [live(1, dpi_end="budget", dpi_miss="none", dpi_reason="unknown")]},
+                    {"connections": [live(1, dpi_end="budget", dpi_miss="tls", dpi_reason="no_sni")]},
+                    {"connections": [live(1, dpi_end="unavailable", dpi_miss="none", dpi_reason="no_evidence")]},
                     {"connections": [live(1, upload_dir=2)]}, {"connections": [live(1, app_id=1)]}):
         raw.write_text(json.dumps(invalid))
         run(valid=False)

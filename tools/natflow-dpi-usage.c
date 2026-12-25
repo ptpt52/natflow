@@ -51,6 +51,9 @@ static const char *const end_labels[] = {
 	NULL, "unavailable", "budget", "transport", "acct_limit", "no_candidate", "aborted"
 };
 static const char *const miss_labels[] = { NULL, "none", "http", "tls", "quic" };
+static const char *const reason_labels[] = {
+	NULL, "unavailable", "no_sni", "domain_miss", "no_evidence"
+};
 
 static uint8_t label_index(const char *value, const char *const *names, size_t count)
 {
@@ -68,7 +71,7 @@ struct connection {
 	uint32_t category, timeout, mark;
 	char transport_state[24];
 	uint16_t family;
-	uint8_t protocol, addresses, end, miss;
+	uint8_t protocol, addresses, end, miss, reason;
 	int8_t upload;
 	bool accounted, ports, has_mark, assured, unreplied;
 };
@@ -458,7 +461,7 @@ static int traffic_line(char *line, struct report *report, bool live)
 	struct connection conn = { .upload = -1 };
 	struct tuple_fields f = { .src = {NULL} };
 	const char *ip = NULL, *app = NULL, *state = NULL, *dir = NULL;
-	const char *category = NULL, *end = NULL, *miss = NULL;
+	const char *category = NULL, *end = NULL, *miss = NULL, *reason = NULL;
 	uint64_t id;
 	unsigned int np = 0, nb = 0, seen = 0, i;
 	char *value;
@@ -505,6 +508,8 @@ static int traffic_line(char *line, struct report *report, bool live)
 					field = &end;
 				else if (!strcmp(token, "dpi_miss"))
 					field = &miss;
+				else if (!strcmp(token, "dpi_reason"))
+					field = &reason;
 				else if (!strcmp(token, "src"))
 					field = &f.src[f.src[0] != NULL];
 				else if (!strcmp(token, "dst"))
@@ -556,13 +561,20 @@ static int traffic_line(char *line, struct report *report, bool live)
 			if (*dir != '-')
 				conn.upload = *dir - '0';
 			conn.accounted = np != 0;
-			if (end || miss) {
+			if (end || miss || reason) {
 				if (!end || !miss || key.state != UNKNOWN)
 					return -EPROTO;
 				conn.end = label_index(end, end_labels, ARRAY_SIZE(end_labels));
 				conn.miss = label_index(miss, miss_labels, ARRAY_SIZE(miss_labels));
 				if (!conn.end || !conn.miss)
 					return -EPROTO;
+				if (reason) {
+					conn.reason = label_index(reason, reason_labels, ARRAY_SIZE(reason_labels));
+					if (!conn.reason ||
+					        (!strcmp(reason, "unavailable") != !strcmp(end, "unavailable")) ||
+					        (!strcmp(reason, "domain_miss") != !!strcmp(miss, "none")))
+						return -EPROTO;
+				}
 			}
 		} else if (key.state == UNTRACKED)
 			report->untracked++;
@@ -866,6 +878,8 @@ static void print_connection(const struct connection *conn)
 	if (conn->end)
 		printf(",\"dpi_end\":\"%s\",\"dpi_miss\":\"%s\"",
 		       end_labels[conn->end], miss_labels[conn->miss]);
+	if (conn->reason)
+		printf(",\"dpi_reason\":\"%s\"", reason_labels[conn->reason]);
 	printf(",\"category_id\":%" PRIu32 ",\"upload_dir\":", conn->category);
 	if (conn->upload < 0)
 		printf("null");

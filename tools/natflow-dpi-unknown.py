@@ -45,6 +45,7 @@ fi
 
 SOURCES = {"HTTP": ("http", 6), "HTTPS": ("tls", 6), "QUIC": ("quic", 17)}
 ENDS = {"unavailable", "budget", "transport", "acct_limit", "no_candidate", "aborted"}
+REASONS = ("no_sni", "domain_miss", "no_evidence", "unavailable")
 DATE = "%Y-%m-%d %H:%M:%S"
 
 
@@ -67,11 +68,24 @@ def tuple_key(proto, src, sport, dst, dport):
     return proto, str(src), uint(sport, 65535), str(dst), uint(dport, 65535)
 
 
-def flow(r, key, up, down, ended=None):
-    end, miss = r.get("dpi_end", "unavailable"), r.get("dpi_miss", "unavailable")
-    if (("dpi_end" in r) != ("dpi_miss" in r) or end not in ENDS or
-            miss not in ("none", "http", "tls", "quic", "unavailable")):
+def diagnostics(r):
+    if not any(k in r for k in ("dpi_end", "dpi_miss", "dpi_reason")):
+        return "unavailable", "unavailable", "unavailable"
+    end, miss = r.get("dpi_end"), r.get("dpi_miss")
+    if end not in ENDS or miss not in ("none", "http", "tls", "quic"):
         raise ValueError("invalid diagnostic field")
+    if "dpi_reason" not in r:
+        # Older snapshots prove a lookup, but 'none' cannot prove SNI absence.
+        return end, miss, "domain_miss" if miss != "none" else "unavailable"
+    reason = r["dpi_reason"]
+    if (reason not in REASONS or (reason == "domain_miss") != (miss != "none") or
+            (reason == "unavailable") != (end == "unavailable")):
+        raise ValueError("inconsistent diagnostic fields")
+    return end, miss, reason
+
+
+def flow(r, key, up, down, ended=None):
+    end, miss, reason = diagnostics(r)
     user = address(r["user_ip"])
     direction = uint(r["upload_dir"], 1)
     if user.version != ip_address(key[1]).version:
@@ -80,7 +94,8 @@ def flow(r, key, up, down, ended=None):
     return dict(scope="live" if ended is None else "closed", user_ip=str(user),
                 protocol=key[0], src=key[1], sport=key[2], dst=key[3], dport=key[4],
                 upload_dir=direction, upload_bytes=str(up), download_bytes=str(down),
-                total_bytes=str(up + down), dpi_end=end, dpi_miss=miss, ended_uptime=ended)
+                total_bytes=str(up + down), dpi_end=end, dpi_miss=miss, dpi_reason=reason,
+                ended_uptime=ended)
 
 
 def read_closed(text, meta):
@@ -184,7 +199,8 @@ def correlate(selected, counts, log, clock, meta, table):
                 evidence = "not_found"
             else:
                 source, host = hosts[key]
-                if row["dpi_miss"] not in ("unavailable", "none", source):
+                if (row["dpi_reason"] == "no_sni" or
+                        row["dpi_miss"] not in ("unavailable", "none", source)):
                     evidence = "source_conflict"
                 else:
                     evidence = "tuple_only"
@@ -233,6 +249,7 @@ def collect(args):
     meta["library_version"] = data.get("meta", {}).get("library_version")
     meta["library_generation"] = data.get("meta", {}).get("library_generation")
     counts = Counter()
+    reason_counts, reason_bytes = Counter(), Counter()
     selected = []
     for group in (read_closed(closed, meta), read_live(data, meta)):
         for key, row in group:
@@ -241,7 +258,11 @@ def collect(args):
                 continue
             if args.user and str(args.user) != row["user_ip"]:
                 continue
+            reason_counts[row["dpi_reason"]] += 1
+            reason_bytes[row["dpi_reason"]] += int(row["total_bytes"])
             selected.append((key, row))
+    meta["by_reason"] = {k: {"connections": reason_counts[k], "total_bytes": str(reason_bytes[k])}
+                         for k in REASONS}
     selected.sort(key=lambda p: (-int(p[1]["total_bytes"]), p[0]))
     meta["qualifying"] = len(selected)
     selected = selected[:args.top]
@@ -265,7 +286,11 @@ def report(result):
         print("closed_min_bytes={min_bytes} recorded={recorded} overwritten={overwritten}".format(**info))
     else:
         print("closed=unavailable")
-    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS LOG HOST RULE_CHECK")
+    for reason, totals in meta["by_reason"].items():
+        if totals["connections"]:
+            print("dpi_reason=%s connections=%d total_bytes=%s" %
+                  (reason, totals["connections"], totals["total_bytes"]))
+    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS REASON LOG HOST RULE_CHECK")
     for r in result["connections"]:
         proto = "TCP" if r["protocol"] == 6 else "UDP"
         def endpoint(addr, port):
@@ -273,7 +298,7 @@ def report(result):
         orig = endpoint(r["src"], r["sport"]) + "->" + endpoint(r["dst"], r["dport"])
         host = (r["host_source"] + "/" + r["host"]) if r["host"] else "-"
         print(r["total_bytes"], r["upload_bytes"], r["download_bytes"], r["scope"],
-              r["user_ip"], proto, orig, r["dpi_end"], r["dpi_miss"],
+              r["user_ip"], proto, orig, r["dpi_end"], r["dpi_miss"], r["dpi_reason"],
               r["log_evidence"], host, r["rule_app"] or r["rule_check"])
 
 

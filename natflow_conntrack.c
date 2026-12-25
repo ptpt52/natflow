@@ -60,7 +60,8 @@ struct conntrackinfo {
 #define CONNTRACKINFO_MEMSIZE ALIGN(sizeof(struct conntrackinfo), 4096)
 #define CONNTRACKINFO_DATALEN (CONNTRACKINFO_MEMSIZE - sizeof(struct conntrackinfo))
 #define CONNTRACKINFO_LINE_MAX 448
-#define CONNTRACKINFO_DPI_EXTRA sizeof("dpi_end=no_candidate dpi_miss=http user_ip=ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255 upload_dir=0 " \
+#define CONNTRACKINFO_DPI_EXTRA sizeof("dpi_end=no_candidate dpi_miss=http dpi_reason=no_evidence " \
+                                       "user_ip=ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255 upload_dir=0 " \
                                        "app_id=4294967295 category_id=4294967295 dpi_state=untracked ")
 
 struct conntrackinfo_user {
@@ -338,8 +339,9 @@ static unsigned int conntrackinfo_print_dpi(char *buf, struct nf_conn *ct)
 
 	flow.state = natflow_ct_dpi_state(ct, &flow);
 	if (flow.state == NATFLOW_FLOW_UNKNOWN)
-		len = sprintf(buf, "dpi_end=%s dpi_miss=%s ",
-		              natflow_unknown_end(flow.end), natflow_unknown_miss(flow.host_miss));
+		len = sprintf(buf, "dpi_end=%s dpi_miss=%s dpi_reason=%s ",
+		              natflow_unknown_end(flow.end), natflow_unknown_miss(flow.host_miss),
+		              natflow_unknown_reason(flow.end, flow.host_miss));
 	if (natflow_ct_business(ct) && natflow_ct_user(ct, &flow)) {
 		upload = natflow_ct_upload_dir(ct, &flow);
 		if (flow.family == AF_INET)

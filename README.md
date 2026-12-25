@@ -1292,7 +1292,7 @@ cat /dev/natflow_conntrackinfo_ctl
 )
 ```
 
-每条连接只输出一行。正反向共用一个分类结果。开启扩展输出后，在 `use=` 前增加以下五个基础字段。仅 `unknown` 行还会在 `user_ip` 前显示 [`dpi_end` 和 `dpi_miss`](#dpi-unknown)。下面是一条通过 DNAT 访问内网服务器的 STUN 连接。
+每条连接只输出一行。正反向共用一个分类结果。开启扩展输出后，在 `use=` 前增加以下五个基础字段。仅 `unknown` 行还会在 `user_ip` 前显示 [`dpi_end`、`dpi_miss` 和 `dpi_reason`](#dpi-unknown)。下面是一条通过 DNAT 访问内网服务器的 STUN 连接。
 
 ```text
 user_ip=198.18.0.2 upload_dir=1 app_id=4 category_id=4 dpi_state=matched
@@ -1461,14 +1461,25 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
 
 工具先读可用的摘链样本，再调用一次 `natflow-dpi-usage --raw --app 0`。仅选 `dpi_state=unknown` 的 TCP/UDP 连接。按用户上传加下载的总字节数降序排列，默认至少 64 KiB，最多显示 20 条。可用 `--user IP` 限定用户。缺少用户、方向或字节计数的未知连接计入 `live_skipped`。在设备本地运行可省略 `--ssh`。离线分析用 `--snapshot raw.json`，可附加 `--closed closed.txt` 和 `--url-log url.log`，分别对应原始 JSON、下方设备输出和原始方向的 X-WRT 日志。
 
-**先看内核记录了什么。** 扩展连接行和新版 `--raw` 的未知连接含以下两个字段。旧版缺少字段时工具显示 `unavailable`。在线连接的诊断不依赖摘链补丁。要获取新增字段，请更新 `natflow.ko` 和 `natflow-dpi-usage`。识别库接口保持兼容，单独替换 `natflow_dpi_lib.ko` 无法增加这些字段。
+**先看 `dpi_reason` 决定排查方向。** 文本报告和 JSON 的 `meta.by_reason` 都按原因汇总连接数 `connections` 和双向总字节数 `total_bytes`（十进制字符串）。统计覆盖通过阈值和用户过滤的全部在线连接及可用摘链样本。`--top` 仅限制明细行数。
+
+| `dpi_reason` | 能确认什么 | 下一步 |
+| --- | --- | --- |
+| `domain_miss` | 识别库查过 HTTP Host、TLS SNI 或 QUIC SNI，未得到有效应用 ID | 用日志核对具体主机名和规则覆盖范围 |
+| `no_sni` | 完整解析了可见的 TCP TLS 或 QUIC ClientHello，未发现 `server_name` 扩展 | 检查是否有其他协议特征，仅增加域名规则无法识别这次握手 |
+| `no_evidence` | 检测窗口内没有记录以上两类证据 | 对照新建连接，排查错过握手、分段不全、格式异常或其他协议 |
+| `unavailable` | 连接缺少可用的诊断信息 | 核对模块和工具版本，观察新建连接 |
+
+**再看检测结束时机和查库来源。** 扩展连接行、摘链样本和新版 `--raw` 的未知连接还保留以下两个字段。
 
 | 字段 | 读法 |
 | --- | --- |
 | `dpi_end` | `budget` 耗尽双向共 8 个载荷包的检测预算，`transport` 收到 TCP FIN/RST，`acct_limit` 双向记账包数超过 256，`no_candidate` 识别库未留下候选状态，`aborted` 由主模块终止检测（例如缺库时遇到后续包），`unavailable` 无结束原因 |
 | `dpi_miss` | `http`、`tls`、`quic` 分别表示首次送到识别库却未得到有效应用的 HTTP Host、TLS SNI、QUIC SNI。排除 DNS 查询。`none` 仅表示未记录这类未命中 |
 
-例如 `dpi_end=budget dpi_miss=tls` 表明曾解析出 TLS SNI 并查过库，检测持续到包数上限。若 `dpi_miss=none`，仅凭这两个字段无法区分未携带域名、解析失败或检测窗口内没有看到相关报文。
+例如，同样是 `dpi_end=budget dpi_miss=none`，完整握手没有 SNI 会显示 `dpi_reason=no_sni`。错过握手、仅看到部分握手或遇到空的 `server_name` 扩展且没有其他域名证据时，显示 `dpi_reason=no_evidence`。后者不能单独证明连接建立于启用 DPI 之前。
+
+在线诊断不依赖摘链补丁。新增字段需要更新 `natflow.ko` 和 `natflow-dpi-usage`，识别库接口保持兼容。旧快照没有 `dpi_reason` 时，管理端仅根据明确的 `http/tls/quic` 查库记录推断 `domain_miss`，其余归入 `unavailable`。
 
 **排查 TLS 时看 ClientHello 到达的时机。** 对仍在慢路径、有可用 Natflow 会话且域名检测未结束的连接，在 TCP 三次握手后、首个 ClientHello 前启用 DPI，仍有机会识别 SNI。若在 ClientHello 通过后才启用，先前的握手不会回放。新建连接也可能不携带 SNI。TCP/995 等端口不能单独证明应用身份。
 
@@ -1485,7 +1496,7 @@ cat /dev/natflow_dpi_unknown
 - `unknown_capacity=128`，按摘链顺序保留最近 128 条，最新在前。`unknown_recorded` 为本轮累计采样数，`unknown_overwritten` 为已覆盖数。设备首行给出 `min_bytes`、`recorded` 和 `capacity`。每行包含摘链时的系统运行秒数 `ended`、原始五元组、用户、方向、双向字节和诊断字段。缓存不保存域名、URL 或载荷。
 - 工具标明 `scope=live` 或 `closed`。两次读取有时间差。样本已包含在相应的历史汇总中，不能再次相加。降低工具侧阈值无法找回内核未采集或已覆盖的记录。
 
-**最后核对域名。** `--with-log` 只在 `tuple_type=0` 时从设备读取现有 `/tmp/url.log` 中的时间、原始五元组和主机名。工具不会开启日志或传回请求路径。`log_evidence=tuple_only` 表示五元组相同，仍可能发生端口复用。多个候选或来源冲突时显示 `ambiguous` 或 `source_conflict` 并隐藏域名。日志缺失、轮转和合并都可能导致无法关联。
+**最后核对域名。** `--with-log` 只在 `tuple_type=0` 时从设备读取现有 `/tmp/url.log` 中的时间、原始五元组和主机名。工具不会开启日志或传回请求路径。`log_evidence=tuple_only` 表示五元组相同，仍可能发生端口复用。多个候选或来源冲突（含 `no_sni` 连接关联到主机名）时显示 `ambiguous` 或 `source_conflict` 并隐藏域名。日志缺失、轮转和合并都可能导致无法关联。
 
 `--rules` 按所给源码中的精确和域名后缀规则检查候选主机名。`rule_check=missing` 表示该份域名表没有覆盖，`covered` 会附带候选应用名，`unchecked` 表示未比较。换库或日志关联偏差都可能造成结果与连接分类不一致。工具不修改分类。输出可能含用户 IP 和域名，请限制报告的读取权限。
 

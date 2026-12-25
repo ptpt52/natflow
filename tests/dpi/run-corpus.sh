@@ -602,15 +602,15 @@ expect_conntrack_dpi()
 
 expect_unknown_reason()
 {
-	awk -v tuple="sport=$1 dport=$2 " -v diag="dpi_end=$3 dpi_miss=$4 " '
+	awk -v tuple="sport=$1 dport=$2 " -v diag="dpi_end=$3 dpi_miss=$4 dpi_reason=$5 " '
 		$0 ~ tuple { seen++; if (index($0, diag) && / dpi_state=unknown /) matched++ }
 		END { exit !(seen == 1 && matched == 1) }
-	' <&3 || fail "expected unknown ($3/$4) on $1 -> $2"
+	' <&3 || fail "expected unknown ($3/$4/$5) on $1 -> $2"
 }
 
 expect_plain_conntrack()
 {
-	awk '/ (user_ip|upload_dir|app_id|category_id|dpi_state|dpi_end|dpi_miss)=/ { bad++ }
+	awk '/ (user_ip|upload_dir|app_id|category_id|dpi_state|dpi_end|dpi_miss|dpi_reason)=/ { bad++ }
 		END { exit (NR == 0 || bad) }' ||
 		fail "missing conntrack rows or unexpected DPI fields"
 }
@@ -641,7 +641,7 @@ check_library()
 	inject_case udp original 46100 00 "$base"
 	inject_case udp original 46100 "$PRESSURE_PAYLOAD" "$((base + 2))"
 	expect_conntrack_dpi "$base" 46100 0 0 unknown
-	expect_unknown_reason "$base" 46100 aborted none
+	expect_unknown_reason "$base" 46100 aborted none no_evidence
 	expect_conntrack_dpi "$((base + 1))" 46100 4 4 matched
 	expect_conntrack_dpi "$((base + 2))" 46100 0 0 untracked
 	for fault in 1 2 3 4 5; do
@@ -676,7 +676,7 @@ check_library()
 check_conntrack()
 {
 	# Avoid stale tuples when re-running the test on the same host.
-	base=$((47000 + ($$ % 500) * 8))
+	base=$((47000 + ($$ % 250) * 16))
 	write_ctl enable=0
 	inject_case udp original 46100 00 "$base"
 	write_ctl enable=1
@@ -706,20 +706,30 @@ check_conntrack()
 		inject_case udp original 46100 00 "$((base + 1))"
 	done
 	expect_conntrack_dpi "$((base + 1))" 46100 0 0 unknown
-	expect_unknown_reason "$((base + 1))" 46100 budget none
+	expect_unknown_reason "$((base + 1))" 46100 budget none no_evidence
 	# An HTTP host without a rule. TCP close ends packet inspection.
 	inject_case tcp original 46102 474554202f20485454502f312e310d0a486f73743a20746573742e696e76616c69640d0a0d0a "$((base + 4))"
-	expect_unknown_reason "$((base + 4))" 46102 transport http
+	expect_unknown_reason "$((base + 4))" 46102 transport http domain_miss
 	# A SOCKS5 request claims the machine, then an invalid reply excludes it.
 	# The sequence client chooses its own ephemeral source port.
 	inject_case tcp reply "$((base + 5))" seq:s050100,r00
-	expect_unknown_reason '[0-9]+' "$((base + 5))" no_candidate none
-	# TCP/995 accepts an explicit SNI on the first payload. A ClientHello
-	# without server_name gives no domain evidence, even on the same port.
-	inject_case tcp original 995 160301004f0100004b0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002002f01000020000a00040002001d00000014001200000f6d61696c2e676f6f676c652e636f6d "$((base + 6))"
+	expect_unknown_reason '[0-9]+' "$((base + 5))" no_candidate none no_evidence
+	# TCP/995 only supplies a port. Check the first ClientHello itself.
+	hello=0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002002f0100
+	with_sni="160301004f0100004b${hello}0020000a00040002001d00000014001200000f"
+	without_sni="160301003701000033${hello}0008000a00040002001d"
+	# mail.google.com and unknown.invalid have equal lengths.
+	inject_case tcp original 995 "${with_sni}6d61696c2e676f6f676c652e636f6d" "$((base + 6))"
 	expect_conntrack_dpi "$((base + 6))" 995 8204 7 matched
-	inject_case tcp original 995 1603010037010000330303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002002f01000008000a00040002001d "$((base + 7))"
-	expect_unknown_reason "$((base + 7))" 995 transport none
+	inject_case tcp original 995 "$without_sni" "$((base + 7))"
+	expect_unknown_reason "$((base + 7))" 995 transport none no_sni
+	inject_case tcp original 995 "${with_sni}756e6b6e6f776e2e696e76616c6964" "$((base + 8))"
+	expect_unknown_reason "$((base + 8))" 995 transport tls domain_miss
+	# A truncated extension and a present but empty server_name prove neither.
+	inject_case tcp original 995 "${without_sni%??}" "$((base + 9))"
+	expect_unknown_reason "$((base + 9))" 995 transport none no_evidence
+	inject_case tcp original 995 "16030100330100002f${hello}000400000000" "$((base + 10))"
+	expect_unknown_reason "$((base + 10))" 995 transport none no_evidence
 	write_ctl events_clear
 	write_ctl enable=0
 	expect_conntrack_dpi "$((base + 2))" 46100 4 4 matched
@@ -1157,7 +1167,7 @@ if [ "$packet_limit_mode" = 1 ]; then
 		fail "packet 257 did not clear context, context_cleared_acct_limit=$actual_limit"
 	exec 3<>"$CONNTRACK_CTL"
 	printf 'dpi=1\n' >&3
-	expect_unknown_reason "$((PACKET_LIMIT_UDP_SOURCE_PORT + 1))" "$((PACKET_LIMIT_UDP_PORT + 1))" acct_limit none
+	expect_unknown_reason "$((PACKET_LIMIT_UDP_SOURCE_PORT + 1))" "$((PACKET_LIMIT_UDP_PORT + 1))" acct_limit none no_evidence
 	exec 3>&-
 	[ "$actual_matches" -eq 0 ] && [ "$actual_events" -eq 0 ] ||
 		fail "empty UDP packet-limit traffic produced a DPI match or event"

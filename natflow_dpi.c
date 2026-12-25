@@ -425,7 +425,7 @@ void natflow_dpi_classify_host_normalized(struct nf_conn *ct,
 		if (nf) {
 			spin_lock_bh(&ct->lock);
 			if (!(READ_ONCE(nf->status) & NF_FF_L7_DPI_PACKET_DONE) &&
-			        !(nf->dpi_automaton & NATFLOW_DPI_MISS_MASK))
+			        !(nf->dpi_automaton & (NATFLOW_DPI_MISS_SOURCE << NATFLOW_DPI_MISS_SHIFT)))
 				nf->dpi_automaton |= source << NATFLOW_DPI_MISS_SHIFT;
 			spin_unlock_bh(&ct->lock);
 		}
@@ -1093,6 +1093,12 @@ unsigned int natflow_dpi_consume_packet_view(
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
 	}
+	/* QUIC finishes its host consumer before packet dispatch. Use the
+	 * original view mask here, under the existing packet lock. */
+	if ((view->flags & NATFLOW_L7_PACKET_F_NO_SNI) &&
+	        (view->consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN) &&
+	        view->direction == NATFLOW_L7_DIR_ORIGINAL)
+		nf->dpi_automaton |= NATFLOW_DPI_MISS_NO_SNI << NATFLOW_DPI_MISS_SHIFT;
 	if (natflow_dpi_packet_is_terminal(view)) {
 		if (natflow_dpi_finish_locked(nf, NATFLOW_DPI_END_TRANSPORT))
 			atomic64_inc(&natflow_dpi_context_cleared_transport);

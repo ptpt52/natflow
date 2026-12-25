@@ -49,6 +49,8 @@ enum natflow_l7_tls_search_result {
 	NATFLOW_L7_TLS_SEARCH_FOUND,
 	NATFLOW_L7_TLS_SEARCH_NEED_MORE,
 	NATFLOW_L7_TLS_SEARCH_NOT_CLIENT_HELLO,
+	NATFLOW_L7_TLS_SEARCH_NO_HOST,
+	/* Complete ClientHello with no server_name extension. */
 	NATFLOW_L7_TLS_SEARCH_NO_SNI,
 	NATFLOW_L7_TLS_SEARCH_MALFORMED,
 };
@@ -63,6 +65,7 @@ struct natflow_l7_packet_view {
 	struct nf_conn *ct;
 	unsigned int flags;
 #define NATFLOW_L7_PACKET_F_PPPOE 0x01
+#define NATFLOW_L7_PACKET_F_NO_SNI 0x02
 	unsigned int consumer_mask;
 	int l3num;
 	unsigned char l4proto;

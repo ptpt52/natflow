@@ -1168,7 +1168,7 @@ static unsigned int natflow_l7_dispatch_host_view(unsigned int hooknum,
 }
 
 static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
-        const struct natflow_l7_packet_view *view)
+        struct natflow_l7_packet_view *view)
 {
 	struct natflow_l7_quic_initial_info quic_info;
 	enum natflow_l7_tls_search_result sni_result;
@@ -1219,6 +1219,8 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	             &crypto_data,
 	             &crypto_len,
 	             &host, &host_len);
+	if (sni_result == NATFLOW_L7_TLS_SEARCH_NO_SNI)
+		view->flags |= NATFLOW_L7_PACKET_F_NO_SNI;
 	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
 		if (crypto_data != NULL && crypto_len > 0 &&
 		        natflow_l7_quic_cache_attach(iph->saddr, UDPH(l4)->source,
@@ -1249,7 +1251,7 @@ done:
 }
 
 static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
-        const struct natflow_l7_packet_view *view)
+        struct natflow_l7_packet_view *view)
 {
 	struct natflow_l7_quic_initial_info quic_info;
 	enum natflow_l7_tls_search_result sni_result;
@@ -1300,6 +1302,8 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	             &crypto_data,
 	             &crypto_len,
 	             &host, &host_len);
+	if (sni_result == NATFLOW_L7_TLS_SEARCH_NO_SNI)
+		view->flags |= NATFLOW_L7_PACKET_F_NO_SNI;
 	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
 		if (crypto_data != NULL && crypto_len > 0 &&
 		        natflow_l7_quic_cache_attach6(&ip6h->saddr, UDPH(l4)->source,
@@ -1658,7 +1662,7 @@ static noinline unsigned int natflow_l7_tcp_dispatch_http(
     const struct natflow_l7_tcp_flow *flow);
 
 static noinline unsigned int natflow_l7_tcp_process(NATFLOW_L7_HOOK_ARGS,
-        const struct natflow_l7_packet_view *view,
+        struct natflow_l7_packet_view *view,
         const struct net_device *reply_dev,
         int bridge,
         const struct natflow_l7_tcp_flow *flow)
@@ -1817,6 +1821,8 @@ static noinline unsigned int natflow_l7_tcp_process(NATFLOW_L7_HOOK_ARGS,
 			goto done;
 		}
 	}
+	if (sni_result == NATFLOW_L7_TLS_SEARCH_NO_SNI)
+		view->flags |= NATFLOW_L7_PACKET_F_NO_SNI;
 
 terminal:
 	if (host) {
@@ -2922,6 +2928,7 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 	unsigned int i_data_len;
 	unsigned int i = 0;
 	unsigned int len;
+	bool valid_layout;
 
 	*host = NULL;
 
@@ -2953,6 +2960,9 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 		return NATFLOW_L7_TLS_SEARCH_MALFORMED;
 	if (!natflow_l7_tls_has_bytes(i, 2 + 32, i_data_len))
 		goto need_more;
+	/* Require a complete, well-framed hello to assert absence. Keep the
+	 * existing early return for a visible hostname in a partial record. */
+	valid_layout = p_len <= i_data_len && p[0] == 3 && p[1] <= 3;
 	i += 2 + 32;
 
 	if (!natflow_l7_tls_has_bytes(i, 1, p_len))
@@ -2960,6 +2970,7 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 	if (!natflow_l7_tls_has_bytes(i, 1, i_data_len))
 		goto need_more;
 	len = p[i + 0];
+	valid_layout &= len <= 32;
 	i += 1;
 	if (!natflow_l7_tls_has_bytes(i, len, p_len))
 		return NATFLOW_L7_TLS_SEARCH_MALFORMED;
@@ -2972,6 +2983,7 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 	if (!natflow_l7_tls_has_bytes(i, 2, i_data_len))
 		goto need_more;
 	len = ntohs(get_byte2(p + i + 0));
+	valid_layout &= len >= 2 && !(len & 1);
 	i += 2;
 	if (!natflow_l7_tls_has_bytes(i, len, p_len))
 		return NATFLOW_L7_TLS_SEARCH_MALFORMED;
@@ -2984,6 +2996,7 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 	if (!natflow_l7_tls_has_bytes(i, 1, i_data_len))
 		goto need_more;
 	len = p[i + 0];
+	valid_layout &= len != 0;
 	i += 1;
 	if (!natflow_l7_tls_has_bytes(i, len, p_len))
 		return NATFLOW_L7_TLS_SEARCH_MALFORMED;
@@ -2992,13 +3005,15 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 	i += len;
 
 	if (!natflow_l7_tls_has_bytes(i, 2, p_len))
-		return NATFLOW_L7_TLS_SEARCH_NO_SNI;
+		return valid_layout && i == p_len ? NATFLOW_L7_TLS_SEARCH_NO_SNI :
+		       NATFLOW_L7_TLS_SEARCH_MALFORMED;
 	if (!natflow_l7_tls_has_bytes(i, 2, i_data_len))
 		goto need_more;
 	len = ntohs(get_byte2(p + i + 0));
 	i += 2;
 	if (!natflow_l7_tls_has_bytes(i, len, p_len))
 		return NATFLOW_L7_TLS_SEARCH_MALFORMED;
+	valid_layout &= len == p_len - i;
 
 	p = p + i;
 	p_len = len;
@@ -3020,7 +3035,7 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 			continue;
 		}
 		i += 4;
-		if (!natflow_l7_tls_has_bytes(i, len, p_len))
+		if (!len || !natflow_l7_tls_has_bytes(i, len, p_len))
 			return NATFLOW_L7_TLS_SEARCH_MALFORMED;
 
 		p = p + i;
@@ -3032,7 +3047,8 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 	if (i >= i_data_len && i < p_len)
 		goto need_more;
 	if (i >= p_len)
-		return NATFLOW_L7_TLS_SEARCH_NO_SNI;
+		return valid_layout ? NATFLOW_L7_TLS_SEARCH_NO_SNI :
+		       NATFLOW_L7_TLS_SEARCH_MALFORMED;
 
 	if (!natflow_l7_tls_has_bytes(i, 2, p_len))
 		return NATFLOW_L7_TLS_SEARCH_MALFORMED;
@@ -3084,7 +3100,8 @@ enum natflow_l7_tls_search_result natflow_l7_tls_client_hello_search(unsigned ch
 	if (i >= i_data_len && i < p_len)
 		goto need_more;
 
-	return NATFLOW_L7_TLS_SEARCH_NO_SNI;
+	/* server_name was present, but supplied no usable host_name. */
+	return NATFLOW_L7_TLS_SEARCH_NO_HOST;
 
 need_more:
 	return NATFLOW_L7_TLS_SEARCH_NEED_MORE;
@@ -3094,6 +3111,7 @@ enum natflow_l7_tls_search_result natflow_l7_tls_sni_search(unsigned char *data,
         int *data_len, unsigned char **host)
 {
 	unsigned char *p = data;
+	enum natflow_l7_tls_search_result result;
 	unsigned int p_len;
 	unsigned int i_data_len;
 	unsigned int actual_len;
@@ -3138,7 +3156,11 @@ enum natflow_l7_tls_search_result natflow_l7_tls_sni_search(unsigned char *data,
 	}
 
 	*data_len = actual_len;
-	return natflow_l7_tls_client_hello_search(p + i, data_len, host);
+	result = natflow_l7_tls_client_hello_search(p + i, data_len, host);
+	if (result == NATFLOW_L7_TLS_SEARCH_NO_SNI &&
+	        (actual_len != len || p[1] != 3 || p[2] > 3))
+		return NATFLOW_L7_TLS_SEARCH_NO_HOST;
+	return result;
 
 need_more:
 	return NATFLOW_L7_TLS_SEARCH_NEED_MORE;
@@ -3356,7 +3378,7 @@ enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const uns
 			break;
 		}
 		default:
-			return has_crypto ? sni_result : NATFLOW_L7_TLS_SEARCH_NO_SNI;
+			return has_crypto ? sni_result : NATFLOW_L7_TLS_SEARCH_NOT_CLIENT_HELLO;
 		}
 	}
 
@@ -3365,7 +3387,7 @@ enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const uns
 		sni_result = natflow_l7_tls_client_hello_search(*crypto_data, host_len, host);
 	}
 
-	return has_crypto ? sni_result : NATFLOW_L7_TLS_SEARCH_NO_SNI;
+	return has_crypto ? sni_result : NATFLOW_L7_TLS_SEARCH_NOT_CLIENT_HELLO;
 }
 
 #define NATFLOW_L7_DNS_POINTER_MAX 16

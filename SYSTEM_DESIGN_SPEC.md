@@ -511,10 +511,10 @@ simple QoS 是首个 userinfo hotplug consumer：
 - 三个入口通过 `natflow_ct_scan_get()` 取得非零引用后复核 `IPS_CONFIRMED`，防止 RCU 遍历中槽位复用后访问未确认对象。`refcount_t` 分支补 acquire 屏障，旧 `atomic_inc_not_zero()` 成功时已有序。只处理 original 方向，确认后通过读屏障再访问超时和扩展，内核提供 `nf_ct_is_expired()` 时过滤过期项。过滤分支释放已取引用，成功时交给调用方释放。
 - 连接列表跳过 fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`)。用户列表与用户 `kickall` 只处理 fakeuser。
 - 输出类似 `/proc/net/nf_conntrack` 的文本，包括 l3/l4、超时、tuple、协议私有状态、acct、`[UNREPLIED]`、`[ASSURED]`、mark、use 等。
-- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。当且仅当状态为 `unknown`，在 `user_ip` 前再输出 [`dpi_end=%s dpi_miss=%s`](#dpi-unknown)。行长上界额外计入最长诊断名称、最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
+- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。当且仅当状态为 `unknown`，在 `user_ip` 前再输出 [`dpi_end=%s dpi_miss=%s dpi_reason=%s`](#dpi-unknown)。行长上界额外计入最长诊断名称、最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
 - 对 `init_net` 已确认的 TCP/UDP 业务连接，快照与[摘链结算](#ct-final)共用 `natflow_ct_user()` 和 `natflow_ct_upload_dir()`。用户 IP 按历史表格式输出 IPv4 或压缩 IPv6 地址。只有用户地址唯一匹配原始或应答元组的源地址时，才输出对应方向 `0` 或 `1`。方向不明时保留已知用户并输出 `upload_dir=-`，没有归属时两个字段均为 `-`。归属查询独立于分类与 accounting，不依赖 `nf_ct_unlink_api`。
 - 两组 `packets` 和 `bytes` 沿用原始、应答顺序，`upload_dir` 指向上传组，另一组为下载。无 accounting 时两组均省略。用户态[先读历史再读连接](README.md#dpi-aggregate)，按地址族、用户地址、应用和分类状态重算本轮结果。两个接口无跨表锁或共同采样时点。
-- 在持有 conntrack 引用期间，用 `natflow_session_get_safe()` 读取已有会话。在 `ct->lock` 下复制 `app_id`、`status`、结束原因和首次域名未命中来源，锁外按主模块保留的目录查询类别并格式化。查询不创建会话、不修改包处理状态、不读事件队列。类别 ID 不常驻连接，目录中查不到时为 0。
+- 在持有 conntrack 引用期间，用 `natflow_session_get_safe()` 读取已有会话。在 `ct->lock` 下复制 `app_id`、`status`、结束原因和域名证据，锁外按主模块保留的目录查询类别并格式化。查询不创建会话、不修改包处理状态、不读事件队列。类别 ID 不常驻连接，目录中查不到时为 0。
 - 状态按优先级取值。非零 `app_id` 为 `matched`。否则 `NF_FF_L7_DPI_PACKET_DONE` 为 `unknown`，`NF_FF_DPI_USE` 为 `pending`，其余情况（含无会话）为 `untracked`。共享的 `NF_FF_L7_USE` 也可能由 URL 或 Host ACL 持有，不能据此推断 DPI 正在等待。全局开关不改变快照判定。
 
 写命令：
@@ -694,12 +694,14 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 
 #### 未知连接诊断
 
-- [主模块](natflow_dpi.c)在 `ct->lock` 内复用 `dpi_automaton` 的高半部。位 16..23 记录首次未得到有效应用 ID 的 HTTP Host、TLS SNI 或 QUIC SNI 来源，沿用事件源编号 1..3。仅处理已注册库实际查过的主机名，不含 DNS 查询。位 24..31 记录首次结束原因，取值和文本见 [natflow_history.h](natflow_history.h)、[字段说明](README.md#dpi-unknown)。没有来源时显示 `none`，没有结束原因时显示 `unavailable`。
-- 识别库仅收发低 16 位。等待时保留已记录的来源。未命中终态清除预算和低 16 位，保留诊断信息。命中清除整个状态字。终态后的清理和迟到的域名结果均不能改写诊断。两个字段不参与应用判定、加速准入或事件编码。在线诊断随 DPI 编译，独立于摘链接口和采样开关。
+- [主模块](natflow_dpi.c)在 `ct->lock` 内复用 `dpi_automaton` 的高半部。位 16..22 记录首次未得到有效应用 ID 的 HTTP Host、TLS SNI 或 QUIC SNI 来源，沿用事件源编号 1..3。仅处理已注册库实际查过的主机名，不含 DNS 查询。位 23 记录完整 ClientHello 没有 `server_name` 扩展。位 24..31 记录首次结束原因，取值和文本见 [natflow_history.h](natflow_history.h)、[字段说明](README.md#dpi-unknown)。没有来源时显示 `none`，没有结束原因时显示 `unavailable`。
+- L7 的 TCP、QUIC 共用解析结果。只有 ClientHello 结构完整、扩展边界恰好覆盖剩余握手且没有类型 0 才能置位，允许旧版握手省略扩展区。TCP 还要求本条 TLS record 已收齐。缺少 QUIC CRYPTO、截断、扩展长度异常、存在但为空或无可用主机名的类型 0 均不置位。已有可见主机名的提前返回逻辑保留。此判断检查结构边界，不校验所有扩展内部语义。
+- L7 通过 packet view 的 `NATFLOW_L7_PACKET_F_NO_SNI` 传递结果。QUIC 先结束 host consumer，故在 packet consumer 原有锁内检查本包入口的原始方向与 DPI domain 掩码，在检测结束前记入位 23。在线与摘链输出共用 `natflow_unknown_reason()`。结束原因缺失时返回 `unavailable`，否则依次检查查库来源、无 SNI 标志，分别输出 `domain_miss`、`no_sni`，余下为 `no_evidence`。位 23 不影响 `dpi_miss` 文本。
+- 识别库仅收发低 16 位。等待时保留已记录的证据。未命中终态清除预算和低 16 位，保留诊断信息。命中清除整个状态字。终态后的清理和迟到的域名结果均不能改写诊断。诊断字段不参与应用判定、加速准入或事件编码。在线诊断随 DPI 编译，独立于摘链接口和采样开关。
 - [摘链采样](natflow_unknown.c)在 v1 回调注册成功后独立注册 0400 的 misc 设备。不可用时 `unknown_available=0`，设置阈值返回 `-EOPNOTSUPP`，不影响全局结算和历史。设置阈值和打开设备都检查 `ns_capable(&init_user_ns, CAP_NET_ADMIN)`。默认 `unknown_min_bytes=0` 不分配常驻缓存。启用时写十进制 u32 正数，输出 `unknown_capacity=128`、`unknown_recorded` 和 `unknown_overwritten` 等状态。
 - 只采集成功结算的 `unknown`。按上传和下载字节之和判断是否达到阈值，使用差值比较避免 u64 回绕。先用 `READ_ONCE` 快速排除，再持 `raw_spin_lock_irqsave` 复核缓存及阈值，直接覆盖最旧槽。按值保存用户、原始五元组、上传方向、上下行字节、诊断字段和摘链时的运行秒数。回调不分配、格式化或持有指针。读取量与历史表大小无关。
 - 配置写由 mutex 串行，先分配新缓存，再持自旋锁交换，释放锁后回收旧缓存。分配失败或重复写原值保留旧样本。换阈值清空计数，设零停采并释放。改 DPI 开关、换库、清队或清历史均不清样本。每次打开先分配一份有界快照，在自旋锁下复制，锁外用 `seq_file` 输出，关闭时释放。已打开的快照不随新写入或停采改变。卸载时先注销摘链回调再销毁设备和缓存。
-- [管理端工具](tools/natflow-dpi-unknown.py)先读已摘链样本，再读一次 `--raw --app 0` 并筛出未知连接。跨表读取可能短暂漏掉刚摘链的记录。样本不能再叠加到历史流量。可选 X-WRT 日志只按原始五元组关联，在线采集时还排除显著晚于摘链时刻的日志。重复元组、多个主机或来源冲突不选域名。本地源码对照仅说明该份静态域名表是否覆盖候选，不能证明连接使用了同一版本的库。
+- [管理端工具](tools/natflow-dpi-unknown.py)先读已摘链样本，再读一次 `--raw --app 0` 并筛出未知连接。按用户和阈值过滤后，先按原因汇总连接数和字节，再截取前 N 条明细。旧快照仅有明确的查库来源时可推断 `domain_miss`。跨表读取可能短暂漏掉刚摘链的记录。样本不能再叠加到历史流量。可选 X-WRT 日志只按原始五元组关联，在线采集时还排除显著晚于摘链时刻的日志。重复元组、多个主机、`no_sni` 或来源冲突不选域名。本地源码对照仅说明该份静态域名表是否覆盖候选，不能证明连接使用了同一版本的库。
 
 <a id="dpi-history"></a>
 
@@ -749,7 +751,7 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - 64 KiB 缓冲按换行分割，跨 read 保留未完成行。`EINTR` 和 `EAGAIN` 在同一 fd 重试，写操作遇到 `EAGAIN` 重发完整命令。缺失必需字段、只有一组计数、记录截断或数值越界使本轮失败。输出从采集、复核和所需汇总全部成功后开始。
 - 汇总模式的用户应用表按 16 字节二进制地址、地址族、u32 应用 ID、分类状态索引，按需扩容。每个值分别保存历史和当前连接的五项 u64 统计。新连接行贡献一个当前连接，历史行取 `connections`，累计溢出报错。跳过 `untracked`、无用户、无方向、无计数的连接。保留 ID 为 0 的 `unknown` 和 `pending` 两组。全局结算和历史溢出计数不参与分组。
 - 汇总时先按可选的地址和应用筛选，再从所有命中分组按应用及状态生成合计。两表各自按双向总字节数降序，同值按应用 ID、状态、地址族、地址升序。`--top` 仅限制输出。内存随分组数增长，不保存整张连接表。
-- [`--raw`](README.md#dpi-raw) 共用采集和重试流程，跳过分组和排序。按扫描顺序每 128 行分配一块，暂存筛选后的二进制记录。内存随输出行数增长。复核通过后一次输出 `meta/history/connections`，重试时释放本轮全部记录。历史沿用已结算的用户应用行，连接保留原始和应答两个方向、计数和上传方向，未纳入汇总的连接仍可查，缺失值用 `null`。仅在内核提供时为未知连接透传成对的 `dpi_end` 和 `dpi_miss`，其他状态、旧内核格式和汇总输出保持不变。原始输出不支持 `--top` 或 `--apps`。
+- [`--raw`](README.md#dpi-raw) 共用采集和重试流程，跳过分组和排序。按扫描顺序每 128 行分配一块，暂存筛选后的二进制记录。内存随输出行数增长。复核通过后一次输出 `meta/history/connections`，重试时释放本轮全部记录。历史沿用已结算的用户应用行，连接保留原始和应答两个方向、计数和上传方向，未纳入汇总的连接仍可查，缺失值用 `null`。未知连接只透传内核提供的诊断字段，兼容无字段、仅 `dpi_end/dpi_miss` 和追加 `dpi_reason` 三种格式。其他状态、旧内核格式和汇总输出保持不变。原始输出不支持 `--top` 或 `--apps`。
 - [前端示例](docs/examples/dpi-usage.mjs)每次刷新只解析一份全量响应。按用户建立连接引用索引，用 `BigInt` 计算各用户和全网的应用排行。后续按用户、应用、状态、协议筛选和分页均在本地完成。回归入口为 [test-dpi-usage.py](tests/test-dpi-usage.py)。
 
 <a id="sysctl"></a>
@@ -981,7 +983,7 @@ fakeuser 不是普通用户态对象，而是特殊 conntrack：
 - `ct->ext->len` 超过 `NATCAP_MAX_OFF = 512` 不支持。
 - `natflow_session_get()` 会校验 status bit、ext、magic、ext_magic 和 offset；任何不匹配均视为无 natflow 会话。
 - `static_fixed_ext_off` 会在 `natflow_probe_ct_ext()` 中通过构造临时 conntrack 并添加所有扩展来探测；探测失败时使用默认 `256 / NATCAP_FACTOR`。
-- 编译期通过 `BUILD_BUG_ON()` 验证 L7/DPI busy/done bit、`NF_FF_BUSY_USE`，并确认 `app_id` 后的 DPI 尾部布局为 4 字节 byte counters、2 字节 packet counters、2 字节快表失败时间 `ff_fail_second` 和 4 字节自然对齐的 `dpi_automaton`。automaton 使用低 16 位编码，高 16 位为主模块保留的来源和结束原因。DPI 尾部共 12 字节。conntrack ext 分配长度按目标 ABI 的 `sizeof(natflow_t)` 和对齐计算，包含 `ppp[2]`。`natflow_ct_ext_layout_validate()` 在运行期校验探测得到的 `nat_key_t` 偏移和 `natflow_off`。
+- 编译期通过 `BUILD_BUG_ON()` 验证 L7/DPI busy/done bit、`NF_FF_BUSY_USE`，并确认 `app_id` 后的 DPI 尾部布局为 4 字节 byte counters、2 字节 packet counters、2 字节快表失败时间 `ff_fail_second` 和 4 字节自然对齐的 `dpi_automaton`。automaton 使用低 16 位编码，高 16 位为主模块保留的域名证据和结束原因。DPI 尾部共 12 字节。conntrack ext 分配长度按目标 ABI 的 `sizeof(natflow_t)` 和对齐计算，包含 `ppp[2]`。`natflow_ct_ext_layout_validate()` 在运行期校验探测得到的 `nat_key_t` 偏移和 `natflow_off`。
 
 AI 重建实现时必须显式处理 conntrack ext 内存布局，不能把 `natflow_t` 放进独立哈希表后声称兼容。
 
@@ -1535,7 +1537,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 1. 若 URL、DPI domain 和 DPI packet consumer 都未激活，则直接 accept；`/proc/sys/urllogger_store/enable=1` 激活 URL/HostACL consumer，DPI `enable=1` 且识别库已注册时激活静态 host 与固定 protocol packet consumer，不要求存在规则。
 2. 跳过已设置 `IPS_NATFLOW_CT_DROP` 的连接。
 3. original 方向可进入 URL、DPI domain 和 DPI packet consumer；reply 方向只进入 DPI packet consumer。进入解析前统一调用 `natflow_session_in()` 确保存在 natflow session。若 confirmed、内存或布局限制导致无法创建 session，则 fail-open 跳过本次 L7 解析，避免在无 `nf->status` 可写时产生无状态 URL/DPI 结果。
-4. 若 `IPS_NATFLOW_L7_HANDLED` 已设置，则作为 L7_SKIP hint 在入口处快速跳过所有 L7 解析。否则从 active consumer mask 中扣除 `NF_FF_L7_URL_DONE`、`NF_FF_L7_DPI_DOMAIN_DONE` 和 `NF_FF_L7_DPI_PACKET_DONE` 对应 consumer。URL done 不会阻止 DPI 后续解析；DPI packet done 不会关闭仍在等待 SNI/DNS QNAME 的 DPI domain；DPI domain done 也不会阻止 URL consumer 后续解析。若 active consumer 已全部 done，则设置 L7_SKIP hint 并跳过所有 L7 解析。
+4. 若 `IPS_NATFLOW_L7_HANDLED` 已设置，则作为 L7_SKIP hint 在入口处快速跳过所有 L7 解析。否则从 active consumer mask 中扣除 `NF_FF_L7_URL_DONE`、`NF_FF_L7_DPI_DOMAIN_DONE` 和 `NF_FF_L7_DPI_PACKET_DONE` 对应 consumer。URL 和 DPI 的终态互不影响。DPI domain 可先完成，DPI packet 进入终态时在连接锁内同时结束两项 DPI 检测。若 active consumer 已全部 done，则设置 L7_SKIP hint 并跳过所有 L7 解析。
 5. 设置 `NF_FF_L7_USE` 暂停 fast path。
 6. 解析 HTTP：
    - 方法只识别 `GET `、`POST `、`HEAD `。
@@ -1545,7 +1547,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
    - 不识别 absolute-form URI、CONNECT、HTTP/2 cleartext 或其他 HTTP 方法。
    - 会剥离合法十进制 `:port`，但不支持 IPv6 literal Host，不做 IDNA/punycode 转换。
 7. 解析 TLS SNI：
-   - 在仍允许原始方向域名检测的 TCP 连接上解析 TLS ClientHello extension type 0，不限定目的端口 443。识别依赖可见的 ClientHello。启用 DPI 不回放旧包，握手未携带 SNI 和错过握手都可能显示 `dpi_miss=none`。
+   - 在仍允许原始方向域名检测的 TCP 连接上解析 TLS ClientHello extension type 0，不限定目的端口 443。识别依赖可见的 ClientHello。启用 DPI 不回放旧包，使用 [`dpi_reason`](#dpi-unknown) 区分确认无 SNI 和未获得证据。
    - 使用 per-CPU SNI cache 拼接跨包数据。仅缓存纯 payload 数据而非原始 skb，以避免复杂的 ownership/destructor 问题和降低内存占用。
    - TLS cache key 包含地址族、源/目的地址及端口；IPv4 和 IPv6 不会因地址联合体前四字节相同而互相命中。
    - 单条追加数据小于 32KB。
