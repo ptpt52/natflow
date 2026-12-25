@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 5，包含 26 个协议和 48 个品牌应用。169 条域名特征与 7 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 5，包含 26 个协议和 48 个品牌应用。171 条域名特征与 7 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -223,6 +223,7 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 
 - AI 类别按服务拆分。`chatgpt.com` 及其子域归入 ChatGPT，`api.openai.com` 保持未命中。
 - Gmail 的 `gmail.` 和 `mail.google.` 收窄到 `gmail.com` 后缀和 `mail.google.com` 精确项。百度搜索仅匹配 `baidu.com` 和 `www.baidu.com`，不覆盖网盘等其他子域。
+- 识别库版本 2 精确匹配 `clients4.google.com` 和 `publicassets.cdn-apple.com`，分别计入 Google、Apple 通用服务。[Google 的网络要求](https://support.google.com/work/android/answer/10513641?hl=en)将前者列为共享后台端点。[Apple 的网络要求](https://support.apple.com/en-us/101555)列出同一 CDN 下的多种用途。保留精确主机名边界，不将整个 CDN 归到某一产品。
 - Apple、Google 和 Microsoft 通用服务只覆盖表内的系统端点，例如连通性检测和 `mtalk.google.com`。细分服务独立计数，未登记的共享平台主机不兜底归给厂商。
 - `mask.icloud.com`、`mask-h2.icloud.com`、`mask-api.icloud.com` 精确归入专用代理，其他 `icloud.com` 子域沿用 iCloud 后缀。服务命中只说明访问了对应端点，无法推断代理内部的应用。
 
@@ -248,9 +249,9 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 58 条精确项排在 111 条后缀项之前，仅后缀项按长度降序排列。
+表中 60 条精确项排在 111 条后缀项之前，仅后缀项按长度降序排列。
 模块初始化时检查合法名称、顺序、重复项和品牌应用引用。匹配时先用长度和
-标签边界排除不可能命中的规则，再比较字符串。每次最多检查 169 项。
+标签边界排除不可能命中的规则，再比较字符串。每次最多检查 171 项。
 若域名数量继续增长，先测量查找成本，再评估静态 trie 或哈希索引。
 
 DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作另一个连接的证据。

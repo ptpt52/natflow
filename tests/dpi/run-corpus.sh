@@ -376,11 +376,13 @@ proto_values()
 	apple-app-store) printf '%s\n' '1 28676 17 0' ;;
 	google-play) printf '%s\n' '1 28677 17 0' ;;
 	google-services) printf '%s\n' '1 28678 1 0' ;;
+	google-services-tls) printf '%s\n' '2 28678 1 0' ;;
 	windows-update-tls) printf '%s\n' '2 28679 17 0' ;;
 	google-drive-tls) printf '%s\n' '2 28680 16 0' ;;
 	google-docs) printf '%s\n' '1 28681 18 0' ;;
 	huawei-cloud) printf '%s\n' '1 28682 16 0' ;;
 	apple-services) printf '%s\n' '1 28683 1 0' ;;
+	apple-services-tls) printf '%s\n' '2 28683 1 0' ;;
 	microsoft-services) printf '%s\n' '1 28684 1 0' ;;
 	alipay) printf '%s\n' '1 32769 19 0' ;;
 	baidu-search) printf '%s\n' '1 36865 20 0' ;;
@@ -674,7 +676,7 @@ check_library()
 check_conntrack()
 {
 	# Avoid stale tuples when re-running the test on the same host.
-	base=$((47000 + ($$ % 650) * 6))
+	base=$((47000 + ($$ % 500) * 8))
 	write_ctl enable=0
 	inject_case udp original 46100 00 "$base"
 	write_ctl enable=1
@@ -712,6 +714,12 @@ check_conntrack()
 	# The sequence client chooses its own ephemeral source port.
 	inject_case tcp reply "$((base + 5))" seq:s050100,r00
 	expect_unknown_reason '[0-9]+' "$((base + 5))" no_candidate none
+	# TCP/995 accepts an explicit SNI on the first payload. A ClientHello
+	# without server_name gives no domain evidence, even on the same port.
+	inject_case tcp original 995 160301004f0100004b0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002002f01000020000a00040002001d00000014001200000f6d61696c2e676f6f676c652e636f6d "$((base + 6))"
+	expect_conntrack_dpi "$((base + 6))" 995 8204 7 matched
+	inject_case tcp original 995 1603010037010000330303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002002f01000008000a00040002001d "$((base + 7))"
+	expect_unknown_reason "$((base + 7))" 995 transport none
 	write_ctl events_clear
 	write_ctl enable=0
 	expect_conntrack_dpi "$((base + 2))" 46100 4 4 matched

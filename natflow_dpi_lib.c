@@ -472,6 +472,8 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_GOOGLE_PLAY),
 	NATFLOW_DPI_STATIC_DOMAIN("mtalk.google.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("clients4.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("connectivitycheck.android.com",
 	                          NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
@@ -504,6 +506,8 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	NATFLOW_DPI_STATIC_DOMAIN("captive.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_APPLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("gsp1.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("publicassets.cdn-apple.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_APPLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("baidu.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_BAIDU_SEARCH),
@@ -2566,7 +2570,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 1
+#define NATFLOW_DPI_LIBRARY_VERSION 2
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {

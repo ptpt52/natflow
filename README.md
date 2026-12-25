@@ -54,7 +54,7 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | `CONFIG_NATFLOW_PATH` | 启用 fast path、vline/relay、硬件 offload 相关控制。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 启用 URL logger、Host ACL 和 `/proc/sys/urllogger_store`。 |
 | `CONFIG_NATFLOW_DPI` | 在主模块启用 DPI 控制、观测和结算接口，另生成识别库 `natflow_dpi_lib.ko`。默认关闭识别，加载库并写入 `enable=1` 后生效 |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 1。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=2` 单独指定非零整数版本 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 2。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=3` 单独指定非零整数版本 |
 | `NATFLOW_OFFLOAD_HWNAT_FAKE` + (`CONFIG_NET_MEDIATEK_SOC` 或 `CONFIG_NET_AIROHA`) | 使用内核补丁提供的 fake HWNAT ABI；Airoha 支持由 AN7563 PPE 驱动提供。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_16K_4WAY` | 由 MT7987 SDK 的 995 内核补丁导出，选择 16384 项、4-way hash 和 14-bit 回注索引；无需包 Makefile 传入。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
@@ -1030,7 +1030,7 @@ head /dev/natflow_dpi_catalog
 
 ```sh
 make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers \
-    EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=2
+    EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=3
 modinfo .dpi-lib/natflow_dpi_lib.ko
 ```
 
@@ -1082,7 +1082,8 @@ cat /dev/natflow_dpi_ctl
 - 目录修订号为 5，共 74 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。新版 `natflow-dpi-usage` 从目录读取名称。旧工具遇到新 ID 仍能输出数值，`app_name` 为 `null`。
 - 修订号 4 加入 ChatGPT（`0x6001`，人工智能类别 15），只接受 `chatgpt.com` 及其子域。`api.openai.com` 和共享 CDN 不在范围内。查询 `chatgpt.com` 时，命中的 QNAME 只增加 `dns_app_intents`，连接仍归为 DNS。
 - 修订号 5 加入 28 个应用和服务，涵盖 Apple 推送、iCloud、Google Play、Windows 更新、Teams、Outlook、DeepSeek、Gemini、支付宝、百度搜索等。新增类别为云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。例如，`natflow-dpi-usage --app 0x7007 --json` 可查看已归入 Windows 更新的流量。
-- 静态域名表有 58 条精确规则和 111 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，其他 `googleapis.com` 主机不会因此命中。
+- 识别库版本 2 增加两个精确主机名。`clients4.google.com` 计入 Google 通用服务，`publicassets.cdn-apple.com` 计入 Apple 通用服务。只归属所访问的服务端点，不能据此推断发起请求的具体客户端。应用 ID 和目录修订号不变。
+- 静态域名表有 60 条精确规则和 111 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，其他 `googleapis.com` 主机不会因此命中。
 - 应用名表示连接访问的服务。浏览器、系统组件和多个客户端都可能访问同一个服务。Apple 推送等共享连接的流量只归入推送服务，无法据此判断是哪款客户端发起了通知。
 - App HTTP step 可在 original request 或 reply response 的当前有界 payload 中解析 request/status line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和 header 后可见 body。第一批 nDPI 规则只使用 request Host；没有可追溯来源的 header/body 关键字不会单独终态。当前不做 TCP stream reassembly、chunked 解码、gzip/br 解压或跨包 body 拼接。
 - DNS QNAME 路径：original direction TCP/UDP 53 标准 query 的第一问 QNAME 会经过同一静态 matcher，但只增加 `dns_app_intents`，不会把查询目标应用写入 DNS 连接的 `app_id`；该连接仍终态为 DNS。FORWARD 和 DNS-only LOCAL_IN 都按 conntrack original tuple 的目的端口选择 DNS 候选，支持目的端口已被 DNAT/REDIRECT 改写的流量。parser 支持 compression pointer，最多跳转 16 次并拒绝指针环、越界和展开后超长名称。FORWARD reply 只用于 DNS protocol 证据；本机 DNS 应答不挂 LOCAL_OUT。
@@ -1468,6 +1469,8 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
 | `dpi_miss` | `http`、`tls`、`quic` 分别表示首次送到识别库却未得到有效应用的 HTTP Host、TLS SNI、QUIC SNI。排除 DNS 查询。`none` 仅表示未记录这类未命中 |
 
 例如 `dpi_end=budget dpi_miss=tls` 表明曾解析出 TLS SNI 并查过库，检测持续到包数上限。若 `dpi_miss=none`，仅凭这两个字段无法区分未携带域名、解析失败或检测窗口内没有看到相关报文。
+
+**排查 TLS 时看 ClientHello 到达的时机。** 对仍在慢路径、有可用 Natflow 会话且域名检测未结束的连接，在 TCP 三次握手后、首个 ClientHello 前启用 DPI，仍有机会识别 SNI。若在 ClientHello 通过后才启用，先前的握手不会回放。新建连接也可能不携带 SNI。TCP/995 等端口不能单独证明应用身份。
 
 **按需保留已摘链的连接。** 在设备上确认 `unknown_available=1` 后设置采样阈值。采样要求 [v1 摘链接口](#ct-final)、用户归属、确定的上传方向和连接记账，独立于历史表开关。控制和读取需要初始用户命名空间的 `CAP_NET_ADMIN`。
 

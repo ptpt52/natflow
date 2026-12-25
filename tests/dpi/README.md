@@ -93,8 +93,9 @@ report [the detection outcome](../../README.md#dpi-unknown). The test checks
 `budget/none` for UDP, `transport/http` for an unmatched HTTP Host and
 `no_candidate/none` for an invalid SOCKS5 reply. Library reload checks
 `aborted/none`, and the packet limit test checks `acct_limit/none`.
-For direction checks
-with SNAT and DNAT and for [bulk export](../README.md#conntrack-export),
+TCP/995 tests compare a ClientHello with a known SNI against one without
+the server_name extension. Only the first flow should match.
+For direction checks with SNAT and DNAT and for [bulk export](../README.md#conntrack-export),
 see the gateway tests in the [test guide](../README.md#forwarding).
 
 ## Local DNS and packet limits
@@ -181,7 +182,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 260 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 266 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -189,9 +190,11 @@ QQ/OICQ, and iQIYI native application cases. The second batch adds 36 common
 application hostname/payload cases and 37 NTP, SNMP, RADIUS, TFTP, LDAP, NFS,
 SOCKS, and CoAP cases. Six ChatGPT cases check HTTP Host, TLS SNI, label
 boundaries, separation from the OpenAI API, and the DNS protocol result.
-The 56 service-domain cases exercise all 28 applications added in catalog
+The 62 service-domain cases exercise all 28 applications added in catalog
 revision 5, the additional YouTube API hostname, exact host priority and
-unrelated siblings on shared infrastructure.
+unrelated siblings on shared infrastructure. Library version 2 adds two TLS
+positives for the Google and Apple service hosts and four negative checks
+for children and siblings. The catalog revision stays at 5.
 
 <a id="quic-cpu"></a>
 
