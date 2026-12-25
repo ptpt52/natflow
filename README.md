@@ -9,7 +9,7 @@ Natflow 从 Linux 路由、桥接和 conntrack 学习双向转发信息。后续
 | 编译、加载和启用 | [构建与安装](#build) · [快速启动](#start) · [硬件与驱动](#hardware) |
 | 配置网络 | [主开关、接口组与 vline](#path) · [LAN/WAN 区域](#zone) · [连接快照和清表](#conntrack) |
 | 管理用户 | [认证](#auth) · [状态与限速](#userinfo) · [用户事件和 OpenWrt hotplug](#userinfo-events) · [QoS](#qos) |
-| 记录与分类 | [Host ACL](#hostacl) · [URL 和 SNI](#url) · [DPI](#dpi) · [ipset 名称](#ipsets) |
+| 记录与分类 | [Host ACL](#hostacl) · [URL 和 SNI](#url) · [DPI](#dpi) · [X-WRT 应用识别](#dpi-xwrt) · [ipset 名称](#ipsets) |
 | 对接和排错 | [读写协议](#control) · [接口索引](#interfaces) · [常见问题](#troubleshooting) |
 | 开发和验收 | [实现规格](SYSTEM_DESIGN_SPEC.md) · [测试指南](tests/README.md) · [文档地图](docs/README.md) · [贡献入口](AGENTS.md) |
 
@@ -1268,6 +1268,28 @@ user_ip=198.18.0.2 upload_dir=1 app_id=4 category_id=4 dpi_state=matched
 `dpi=1` 只选择当前打开实例的显示格式，不会开启[全局 DPI 识别](#dpi)或消费事件。清空事件或关闭识别后，存活连接上已提交的结果仍可查到。快照反映逐条读取时的状态，快转发的包数和字节数可能延迟回写。
 
 独立打开的 fd 默认保持原格式。读到 EOF 后可继续使用同一格式，或写入 `dpi=0` 恢复默认格式。扫描途中切换格式返回 `EBUSY`，无效的 `dpi=` 值返回 `EINVAL`。未编译 DPI 时，`dpi=1` 返回 `EOPNOTSUPP`。
+
+<a id="dpi-xwrt"></a>
+
+### X-WRT 应用识别
+
+配套 X-WRT 软件包中，`natflow-auth` 提供 UCI 配置、用户和区域识别及 `/etc/init.d/natflow-dpi`。`natflow-dpi-usage` 独立提供采集命令。安装配套 `luci-app-natflow-users` 后可在 **网络 → 应用识别** 配置和查看数据。保存并应用后按需刷新。每次刷新只取一份[原始数据](#dpi-raw)，切换用户、应用、协议和页码都在浏览器内完成。
+
+首次使用时，确认 LAN/WAN 区域和用户识别正常，并在建立新连接前检查 `net.netfilter.nf_conntrack_acct=1`。DPI 和历史累计默认关闭。也可以通过命令行启用。
+
+```sh
+uci -q get natflow.dpi >/dev/null || uci set natflow.dpi=dpi
+uci set natflow.dpi.enabled='1'
+uci set natflow.dpi.history_enabled='1'
+uci set natflow.dpi.history_capacity='4096'
+uci commit natflow
+/etc/init.d/natflow-dpi reload
+natflow-dpi-usage --apps
+```
+
+- 无摘链支持时仍可查询当前连接，应用排行仅含当前可归属的流量。缺少用户、方向或计数的连接仍可在明细中查看。
+- 使用 UCI 关闭识别或历史累计会暂停历史写入，已有历史仍可查。普通重载和服务重启不会清表。历史只存在内存中，设备重启后丢失。
+- `history_capacity` 可选 64 至 32768 之间的 2 的幂。表已分配时保留现有容量，新值在设备重启或[手动释放表](#dpi-history)后重新启用时生效。
 
 <a id="dpi-aggregate"></a>
 

@@ -725,6 +725,8 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 
 [natflow-dpi-usage](tools/natflow-dpi-usage.c) 是一次性 C 采集程序。[选项及 JSON 字段](README.md#dpi-aggregate)由工具提供。它不创建内核统计表，不接管事件队列。
 
+[X-WRT 配套包](README.md#dpi-xwrt)把采集命令与配置服务分开。`natflow-auth` 在用户和区域初始化后应用 `natflow.dpi.enabled`、`history_enabled` 和 `history_capacity`。服务根据 `history_available` 判断能否写历史控制命令，关闭识别或停止服务时暂停历史，重载不清表，不调整已分配表的容量。该联动由 init 脚本实现，内核的 `enable` 和 `history_enable` 仍可独立控制。LuCI 的应用识别页面只需在刷新时执行一次 `natflow-dpi-usage --raw`，不占用 DPI 事件队列。
+
 - 每轮读取 DPI 控制状态，历史表已分配时读取一次历史（含暂停的表），随后在同一连接 fd 选择 `dpi=1` 并读到首个 EOF，最后重新打开控制口复核历史可用性、代次、分配和启用状态。变化或 `ESTALE` 导致整轮重采，最多 3 轮。各轮共享约 30 秒的单调时钟预算，在读写系统调用之间检查。
 - 64 KiB 缓冲按换行分割，跨 read 保留未完成行。`EINTR` 和 `EAGAIN` 在同一 fd 重试，写操作遇到 `EAGAIN` 重发完整命令。缺失必需字段、只有一组计数、记录截断或数值越界使本轮失败。输出从采集、复核和所需汇总全部成功后开始。
 - 汇总模式的用户应用表按 16 字节二进制地址、地址族、u32 应用 ID、分类状态索引，按需扩容。每个值分别保存历史和当前连接的五项 u64 统计。新连接行贡献一个当前连接，历史行取 `connections`，累计溢出报错。跳过 `untracked`、无用户、无方向、无计数的连接。保留 ID 为 0 的 `unknown` 和 `pending` 两组。全局结算和历史溢出计数不参与分组。

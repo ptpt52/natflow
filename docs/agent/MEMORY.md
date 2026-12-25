@@ -247,6 +247,8 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 ### 事件采集与配套软件包
 
+- [X-WRT 应用识别](../../README.md#dpi-xwrt)的 UCI、init 和 LuCI 位于配套 feed 的 `natflow` 与 `luci-app-natflow-users`。采集包 `natflow-dpi-usage` 独立于事件 reader。`natflow-auth` 持有 `natflow.dpi`，默认关闭，缺少摘链支持只用当前连接。服务重载不得清除历史或强制修改已分配表的容量。
+
 - `/dev/natflow_userinfo_queue`、`/dev/natflow_urllogger_queue` 和 `/dev/natflow_dpi_queue` 只允许一个 reader，默认 cache 为 0；三者都使用 reader count + cache limit 控制入队，reader 打开时清空残留队列并要求同一个 O_RDWR fd 写入正数 `cache=N` 才缓存新事件，最多缓存 N 条，队列满时丢弃新事件；写入 `cache=0` 或关闭 fd 会关闭缓存并清空未读事件；未知 queue 写命令返回 `-EINVAL`。三个队列 `read()` 空队列都返回 0，不挂起，不返回 partial record；用户 buffer 足够时单次 `read()` 可返回多条完整记录，`poll()` 在有可读事件时返回 readable。URL logger 的 `memsize_limit/memsize/count_limit` sysctl 已废弃，`count` 只观测当前待读 URL 记录数；DPI 不再有固定 1024 事件上限。DPI 事件 `timestamp` 是 uptime 秒数，与 URL logger 一致；事件 ABI 为 v3 固定头，original tuple 的 `family/l4proto/tuple_dir/sport/dport/sip/dip` 保持稳定连接身份，新增 `evidence_dir` 记录实际命中 packet 的 original/reply 方向。URL 输出 v2 `natflow_urllogger_event_hdr` 加不带结尾 NUL 的 `host + uri` payload；userinfo 输出 v3 固定头 `natflow_userinfo_event_hdr`，尾部 `ifname[IFNAMSIZ]` 记录 path 学习到的用户侧三层入口设备，字段语义与 `/dev/natflow_userinfo_ctl` 文本快照一致。
 - 2026-08-27 OpenWrt userinfo 分发：`natflow-userinfo-eventd` 独占 `/dev/natflow_userinfo_queue` 并同步投递 `/sbin/hotplug-call userinfo`；`ACTION=start/reload` 要求 consumer 全量协调当前快照，`update` 携带 v3 用户字段并只处理单用户，`stop` 在 reader 关闭后清理状态。simple QoS 是 hotplug consumer：全量与增量通过文件锁串行，未匹配规则也写 `set-token-ctrl <ip> 0 0`；兼容 `natflow-simple-qos` init 不再持有 daemon。
 
