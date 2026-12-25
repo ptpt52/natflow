@@ -103,7 +103,8 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - path 默认关闭，通常通过 `/dev/natflow_ctl` 的 `disabled=0` 开启。
 - `CONFIG_NATFLOW_PATH` 控制 fast path、vline/relay 和硬件 offload 相关能力。
 - `natflow_fastnat_node_t` 保留 64/128/192 字节布局。网络序端口对与源、目的端口字段重叠，保持软件和硬件 hash 一致。IPv4/IPv6 校验地址族，先判超时再判入口 ifindex。当前方向软件命中接受恰好 25 秒，保活刷新对端要求小于 25 秒。
-- 节点 `owner_cpu` 位于偏移 84，零表示空闲，否则为 CPU 编号加一。总包数在合并速度前对四个 `speed_packets` 求和。建表与认领共用非阻塞桶忙位，同 tuple 优先匹配，归属释放前不可覆盖。只有归属 CPU 可以累计和结算本方向，其他 CPU 回到依赖 conntrack 的路径。
+- 节点 `owner_cpu` 位于偏移 84，零表示空闲，否则为 CPU 编号加一。总包数在合并速度前对四个 `speed_packets` 求和。建表与认领共用非阻塞桶忙位，同 tuple 优先匹配，归属释放前不可覆盖。
+- [CPU 归属](../../SYSTEM_DESIGN_SPEC.md#fastnat-owner)按方向和批次独立。Linux 不保证同一五元组始终同核。保留单写者检查，批次内其他 CPU 的包走 conntrack，可能影响 VLAN 接口计数和硬件卸载门槛判断。批次释放后允许重新认领。
 - 报文采样仍按 2 秒或 2 GiB 触发。每个有待结算批次的 CPU 约每 20 ms 扫描 256 个节点。以 `sample_jiffies` 计龄，普通后台补账窗口为闭区间 [3, 8] 秒。失效、CPU 下线、卸载和 `conntrackinfo_ctl kickall` 可提前结算。超过 8 秒丢弃尾量，25 秒只用于转发有效期。补账不续期。批次不持有连接引用，结算时按五元组临时查找，外部删除后立即复用相同五元组不保证隔离。回归见 `tests/test-speed.py`。
 - `TRY_OFFLOAD` 先清采样方向的 CHECK，双向校验失败时仅重试失效的对端，按 `-EAGAIN` 处理。保留有效且有 CPU 归属的对端槽，避免持续双向流量反复重建失败。回归见 `tests/test-fastnat-expiry.py`。
 - 用户速率统计统一按完整 jiffies 计算 2 秒窗口，字节桶为 64 位，输出保持 u32。读取当前窗口之前的第二个窗口，空闲后的过期采样仅结算累计量。
