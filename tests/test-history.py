@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the DPI history store against deterministic collisions and concurrent producers."""
+"""Exercise DPI history and the combined read-only snapshot under churn."""
 import os
 from pathlib import Path
 import shlex
@@ -11,6 +11,9 @@ header = (root / "natflow_history.h").read_text()
 source = (root / "natflow_history.c").read_text()
 prod = header[header.index("enum natflow_flow_state {"):header.index("extern const char")]
 prod += source[source.index("#define HISTORY_MIN_ENTRIES"):source.index("/* One seq_file record")]
+prod += source[source.index("/* Immutable after"):source.index("static void *stats_row")]
+prod += source[source.index("static void *stats_row"):source.index("static void *stats_seq_start")]
+prod += source[source.index("static void stats_show_overflow"):source.index("static const struct seq_operations stats_seq_ops")]
 prod += source[source.index("void natflow_history_init("):source.index("#else")] + "#endif\n"
 
 model = r"""
@@ -20,13 +23,14 @@ model = r"""
 #include <pthread.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
-typedef uint64_t u64;
+typedef unsigned long long u64;
 union nf_inet_addr { u32 ip, all[4]; struct in6_addr in6; };
 #define U16_MAX UINT16_MAX
 #define BUILD_BUG_ON(x) _Static_assert(!(x), #x)
@@ -38,7 +42,15 @@ union nf_inet_addr { u32 ip, all[4]; struct in6_addr in6; };
 #define pr_warn(...) ((void)0)
 static bool authorized;
 #define ns_capable(ns, cap) authorized
-static int history_device;
+struct natflow_stats;
+static void natflow_ct_scan(struct natflow_stats *s);
+struct seq_file { struct natflow_stats *private; FILE *out; };
+#define SEQ_START_TOKEN ((void *)1)
+#define SEQ_SKIP 1
+#define seq_printf(m, ...) fprintf((m)->out, __VA_ARGS__)
+#define seq_putc(m, c) fputc(c, (m)->out)
+#define history_show_key(m, e) seq_printf(m, "key=%u", (e)->user_ip.ip)
+static int history_device, stats_device;
 #define misc_register(dev) (*(dev) = 1, 0)
 #define misc_deregister(dev) (*(dev) = 0)
 /* Adjacent IPv4 addresses use adjacent buckets. Step by 32 for collisions. */
@@ -60,6 +72,12 @@ static void *vzalloc(size_t size)
 #define vfree free
 typedef int atomic_t;
 typedef uint64_t atomic64_t;
+#define ATOMIC_INIT(v) (v)
+#define atomic_read(p) __atomic_load_n(p, __ATOMIC_RELAXED)
+#define atomic_set(p, v) __atomic_store_n(p, v, __ATOMIC_RELAXED)
+#define atomic_inc(p) __atomic_fetch_add(p, 1, __ATOMIC_RELAXED)
+#define atomic64_read atomic_read
+#define atomic64_set atomic_set
 #define atomic64_inc(p) __atomic_fetch_add(p, 1, __ATOMIC_RELAXED)
 #define atomic64_add(v, p) __atomic_fetch_add(p, v, __ATOMIC_RELAXED)
 static int atomic_fetch_add_unless(atomic_t *p, int inc, int limit)
@@ -73,6 +91,8 @@ typedef unsigned char raw_spinlock_t;
 #define raw_spin_lock_irqsave(p, f) do { (f) = 0; while (__atomic_test_and_set(p, __ATOMIC_ACQUIRE)) {} } while (0)
 #define raw_spin_unlock_irqrestore(p, f) do { (void)(f); __atomic_clear(p, __ATOMIC_RELEASE); } while (0)
 #define DEFINE_MUTEX(m) pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER
+#define cond_resched() ((void)0)
+#define mutex_lock_interruptible(p) pthread_mutex_lock(p)
 #define mutex_lock(p) assert(!pthread_mutex_lock(p))
 #define mutex_unlock(p) assert(!pthread_mutex_unlock(p))
 static pthread_rwlock_t readers = PTHREAD_RWLOCK_INITIALIZER;
@@ -104,6 +124,100 @@ static struct natflow_final_flow sample = {
     .upload_packets = 3, .upload_bytes = 5000000000ULL,
     .download_packets = 7, .download_bytes = 8000000000ULL
 };
+static unsigned scans, changes, extra_keys;
+static void natflow_ct_scan(struct natflow_stats *s)
+{
+    struct natflow_final_flow f = sample;
+    if (++scans <= changes)
+        submit(sample); /* unlink after the history copy, ahead of the cursor */
+    natflow_stats_account(s, &sample, true);
+    natflow_stats_account(s, &sample, false);
+    for (unsigned i = 0; i < extra_keys; i++) {
+        f.user_ip.ip = 1000 + i;
+        natflow_stats_account(s, &f, true);
+    }
+}
+
+static void check_rows(struct natflow_stats *s)
+{
+    char buf[2048];
+    unsigned emitted = 0, skipped = 0;
+    struct seq_file m = {s, fmemopen(buf, sizeof(buf), "w")};
+    assert(m.out);
+    for (loff_t pos = 0; ; pos++) {
+        void *row = stats_row(s, pos);
+        if (!row)
+            break;
+        if (stats_seq_show(&m, row) == SEQ_SKIP)
+            skipped++;
+        else
+            emitted++;
+    }
+    assert(!fclose(m.out) && emitted == 2 && skipped == 1);
+    assert(!strncmp(buf, "# history_enable=1 ", 19));
+    assert(strstr(buf, " raced=1 history_overflow_connections=0 "));
+    assert(strstr(buf, " resident_overflow_connections=0 "));
+    assert(!strcmp(strchr(buf, '\n') + 1,
+        "key=0 connections=4 active_connections=1 closing_connections=1 history_connections=2"
+        " upload_bytes=20000000000 download_bytes=32000000000 upload_packets=12 download_packets=28"
+        " resident_upload_bytes=10000000000 resident_download_bytes=16000000000"
+        " resident_upload_packets=6 resident_download_packets=14\n"));
+}
+
+static void snapshots(void)
+{
+    struct natflow_stats s = {0};
+    struct history_entry *e;
+    assert(!stats_opened && stats_available && stats_device);
+    /* A full history table and its overflow do not consume the resident pool. */
+    extra_keys = 65;
+    assert(!stats_build(&s) && scans == 1 && s.enabled && !s.raced);
+    assert(s.closed->used == 64 && s.closed->insert_failed == 2);
+    assert(s.closed->overflow_upload_bytes == 2 * sample.upload_bytes);
+    assert(s.resident->used == 64 && s.resident->insert_failed == 2);
+    assert(s.resident->overflow_download_bytes == 2 * sample.download_bytes);
+    e = stats_peer(s.closed, &s.resident->entries[0]);
+    assert(e && e->connections == 2 && stats_peer(s.resident, e) == s.resident->entries);
+    assert(!stats_peer(s.closed, &s.resident->entries[1]));
+    command("history_clear", 0);
+    assert(s.generation != history_generation && e->upload_bytes == 2 * sample.upload_bytes);
+    stats_free(&s);
+    extra_keys = 0;
+
+    for (unsigned i = 1; i <= 5; i++) {
+        fail_at = i;
+        assert(stats_build(&s) == -ENOMEM && !s.resident && !s.closed && !s.active);
+    }
+    scans = 0;
+    changes = 1;
+    extra_keys = 65;
+    fail_at = 6; /* The retry must reuse all five allocations. */
+    assert(!stats_build(&s) && scans == 2 && !s.raced);
+    assert(fail_at == 1);
+    fail_at = 0;
+    assert(s.closed->used == 1 && s.closed->entries[0].connections == 1);
+    assert(s.resident->used == 64 && s.resident->entries[0].connections == 2 && s.active[0] == 1);
+    assert(s.resident->insert_failed == 2 && s.resident->overflow_upload_bytes == 2 * sample.upload_bytes);
+    stats_free(&s);
+    extra_keys = 0;
+    scans = 0;
+    changes = 2;
+    assert(!stats_build(&s) && scans == 2 && s.raced);
+    assert(s.closed->entries[0].connections == 2 && history_table->entries[0].connections == 3);
+    assert(s.resident->entries[0].connections == 2 && s.active[0] == 1);
+    check_rows(&s);
+    stats_free(&s);
+
+    command("history_enable=0", 0);
+    assert(!stats_build(&s) && !s.enabled && !s.raced && s.closed->entries[0].connections == 3);
+    stats_free(&s);
+    command("history_clear", 0);
+    assert(!stats_build(&s) && !s.enabled && !s.closed && s.resident->used == 1);
+    assert(!stats_peer(s.closed, s.resident->entries));
+    stats_free(&s);
+    command("history_enable=1", 0);
+}
+
 static void *producer(void *arg)
 {
     struct natflow_final_flow f = sample;
@@ -210,6 +324,7 @@ int main(void)
     assert(history_table->overflow_upload_packets == 6 && history_table->overflow_download_packets == 14);
     assert(history_table->overflow_upload_bytes == 10000000000ULL);
     assert(history_table->overflow_download_bytes == 16000000000ULL);
+    snapshots();
     concurrent(false);
     concurrent(true);
     command("history_enable=0", 0);
@@ -224,7 +339,7 @@ int main(void)
     submit(f);
     assert(history_table->entries[32767].connections == 2 && !history_table->insert_failed);
     natflow_history_exit();
-    assert(!history_active && !history_table && !history_device);
+    assert(!history_active && !history_table && !history_device && !stats_device);
     return 0;
 }
 """
@@ -237,4 +352,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2", "-pthread",
                     "-fsanitize=address,undefined", "-no-pie", str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-    print("PASS DPI history collisions, pool exhaustion, 64-bit totals, pause, clear and concurrency")
+    print("PASS DPI history and snapshots: collisions, overflow, retries, pause, clear and concurrency")

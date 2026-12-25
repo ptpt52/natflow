@@ -46,8 +46,8 @@ Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfil
 | `natflow_async.h`、`natflow_qca.h`、`natflow_zte.h` | 后端头 | 异步请求、槽位归属、保活、撤销与后端适配。 |
 | `natflow_urllogger.c/.h` | 编译源码/头 | Legacy URL consumer；通过 `natflow_urllogger_consume_host_view()` 消费 L7 host view，驱动 URL record、Host ACL、DPI classify 和 ACL 回复策略，保留 URL/SNI 记录、URL store、Host ACL、302/RST 动作和 sysctl 资源。 |
 | `natflow_zone.c/.h` | 编译源码/头 | LAN/WAN zone 控制、设备 zone 标记、zone notifier。 |
-| `natflow_conntrack.c/.h` | 编译源码/头 | 连接快照、过滤清表和可选的摘链结算。 |
-| `natflow_history.c/.h` | 编译源码/头 | 共享结算记录、用户应用聚合表和只读历史接口。 |
+| `natflow_conntrack.c/.h` | 编译源码/头 | 连接快照、过滤清表、只读遍历和可选的摘链结算。 |
+| `natflow_history.c/.h` | 编译源码/头 | 共享采样记录、用户应用历史表及当前与历史流量汇总。 |
 | `natflow_compat.h` | 公共头 | 大量内核版本和 API 兼容宏。 |
 | `Makefile` | 构建入口 | 编译 `natflow.o`，对象始终包含所有 `.o`，功能由 C 宏决定。 |
 | `Makefile.dkms`、`dkms.conf` | DKMS 入口 | 安装到 `/usr/src/natflow-<version>` 并通过 DKMS build/install。 |
@@ -146,7 +146,7 @@ Natflow 分为控制面、策略面、数据面和观测面。
 
 控制面：
 
-- 字符设备：`/dev/natflow_ctl`、`/dev/natflow_zone_ctl`、`/dev/natflow_user_ctl`、`/dev/natflow_qos_ctl`、`/dev/natflow_userinfo_ctl`、`/dev/natflow_userinfo_queue`、`/dev/natflow_conntrackinfo_ctl`、`/dev/hostacl_ctl`、`/dev/natflow_urllogger_queue`、`/dev/natflow_dpi_ctl`、`/dev/natflow_dpi_queue` 和可选的 `/dev/natflow_dpi_history`。
+- 字符设备：`/dev/natflow_ctl`、`/dev/natflow_zone_ctl`、`/dev/natflow_user_ctl`、`/dev/natflow_qos_ctl`、`/dev/natflow_userinfo_ctl`、`/dev/natflow_userinfo_queue`、`/dev/natflow_conntrackinfo_ctl`、`/dev/hostacl_ctl`、`/dev/natflow_urllogger_queue`、`/dev/natflow_dpi_ctl`、`/dev/natflow_dpi_queue` 和可选的 `/dev/natflow_dpi_history`、`/dev/natflow_dpi_stats`。
 - sysctl：`/proc/sys/urllogger_store/*`。
 - ipset：认证白名单、旁路名单、QoS 集合、vline 过滤集合、host ACL 过滤集合。
 
@@ -186,7 +186,7 @@ Natflow 分为控制面、策略面、数据面和观测面。
 4. 初始化 `/dev/natflow_ctl` 的 cdev/class/device。
 5. 初始化 zone：`natflow_zone_init()`。
 6. 初始化 user/auth/QoS/userinfo：`natflow_user_init()`。
-7. `conntrackinfo_init()` 注册连接快照设备，成功注册摘链结算观察者后尝试注册历史设备。
+7. `conntrackinfo_init()` 注册连接快照设备，成功注册摘链结算观察者后依次尝试注册历史和汇总设备。
 8. 若 `CONFIG_NATFLOW_PATH`，初始化 path：`natflow_path_init()`。
 9. 若 `CONFIG_NATFLOW_URLLOGGER`，初始化 urllogger 设备、Host ACL 和 sysctl：`natflow_urllogger_init()`。
 10. 若 `CONFIG_NATFLOW_DPI`，初始化 DPI 固定目录、控制和事件接口：`natflow_dpi_init()`。
@@ -198,7 +198,7 @@ Natflow 分为控制面、策略面、数据面和观测面。
 2. DPI 控制和事件接口退出。
 3. URL logger 退出。
 4. path 退出。
-5. conntrackinfo 注销摘链结算观察者，排空在途回调后注销历史设备并释放表，再移除连接快照设备。
+5. conntrackinfo 注销摘链结算观察者，排空在途回调后注销汇总和历史设备并释放表，再移除连接快照设备。
 6. user 退出。
 7. zone 退出。
 8. 注销 `/dev/natflow_ctl`。
@@ -248,7 +248,7 @@ AI 重建时必须保留换行结束、上述长度上限、per-open 半行状�
 
 读接口分为三类：
 
-- `seq_file` 配置接口：`natflow_ctl`、`natflow_zone_ctl`、`natflow_user_ctl`、`natflow_qos_ctl`、`hostacl_ctl`、`natflow_dpi_ctl`。只读的 `natflow_dpi_history` 也用 `seq_file` 分批输出。
+- `seq_file` 配置接口：`natflow_ctl`、`natflow_zone_ctl`、`natflow_user_ctl`、`natflow_qos_ctl`、`hostacl_ctl`、`natflow_dpi_ctl`。只读的 `natflow_dpi_history` 和 `natflow_dpi_stats` 也用 `seq_file` 分批输出。
 - 支持 partial read 的流接口：`natflow_conntrackinfo_ctl` 和 `natflow_userinfo_ctl`，都使用 per-open residual buffer 把一条长记录分多次 copy 到用户 buffer。
 - 不支持 partial record 的接口：三个 `natflow_*_queue` 不拆分单条二进制记录，用户 buffer 小于单条记录时返回 `-EINVAL`，buffer 足够时一次 `read()` 可返回多条完整记录。
 
@@ -566,7 +566,7 @@ X-WRT 的 `999-Z-0400-netfilter-conntrack-unlink-callback.patch` 为 6.18 和 7.
    回写在采样后更新计数造成的尾量遗漏，最终释放时不补差。外部清零、超过软件补账窗口
    或提前删除导致未回写的流量也无法恢复。注销本身不触发存活连接的结算。
 5. 连接快照会过滤已超时条目，内核仍可能等到查找或 GC 才实际摘链。此间流量仍在
-   conntrack 内，尚未进入历史。直接相加当前快照和历史不能保证连续或原子一致。
+   conntrack 内，尚未进入历史。[用户应用汇总](#dpi-stats)独立遍历所有仍挂表的连接，保留这部分流量。
 
 **诊断接口** 读取 `/dev/natflow_dpi_ctl` 时，原有字段之后追加 `ct_final`。
 编译或运行时无兼容接口为 `unsupported`，回调被占用为 `busy`，注册成功为 `ready`。
@@ -670,12 +670,13 @@ struct natflow_urllogger_event_hdr {
 
 ### 7.10 DPI 控制与事件
 
-`CONFIG_NATFLOW_DPI` 注册控制和事件设备。历史设备还要求可用的摘链结算接口。控制命令与事件定义分别见 [natflow_dpi.c](natflow_dpi.c) 和 [natflow_dpi.h](natflow_dpi.h)。
+`CONFIG_NATFLOW_DPI` 注册控制和事件设备。历史和汇总设备还要求可用的摘链结算接口。控制命令与事件定义分别见 [natflow_dpi.c](natflow_dpi.c) 和 [natflow_dpi.h](natflow_dpi.h)。
 
 | 设备 | 写入 | 读取 |
 | --- | --- | --- |
 | `/dev/natflow_dpi_ctl` | `enable=1` 或 `enable`，`enable=0` 或 `disable`，`events_clear` 和下述历史命令 | 开关、目录修订号、条目数与统计，按 seq_file 输出 |
 | `/dev/natflow_dpi_history` | 只读 | 按用户 IP、应用、状态输出已摘链连接的累计值 |
+| `/dev/natflow_dpi_stats` | 只读 | 同一分组下合计历史与仍挂表连接，区分活跃、待摘链和已结算连接数 |
 | `/dev/natflow_dpi_queue` | `cache=N` | v3 固定 78 字节记录，连接身份取 original tuple，`evidence_dir` 单独记录证据方向 |
 
 DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂停生产、等待在途 hook 退出、清队和清分类计数，再恢复开关状态。保留已写入连接的 `app_id` 和[连接结算统计](#ct-final)。分类路径及计数口径见[第 15.4 节](#dpi)。
@@ -713,7 +714,36 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
   顺序输出一行一项的 `key=value` 文本。读操作不消费记录。换表后旧缓冲可能仍有剩余数据，
   下一次继续扫描时返回 `-ESTALE`，调用方须丢弃整次采样并重新打开。
 - `natflow_dpi_exit()` 不持有历史表。PATH 退出后，`conntrackinfo_exit()` 在注销观察者并
-  等待 RCU 后移除历史设备和表，最后释放可选内核符号。新源码和头文件需同时进入 Kbuild 与 DKMS 源码清单。
+  等待 RCU 后移除汇总设备、历史设备和表，最后释放可选内核符号。新源码和头文件需同时进入 Kbuild 与 DKMS 源码清单。
+
+<a id="dpi-stats"></a>
+
+#### 按需汇总用户应用流量
+
+- 历史设备注册成功后才尝试注册只读 misc 设备 `natflow_dpi_stats`，动态 minor，权限 0400。
+  DPI 控制接口始终给出 `stats_available=0|1`。汇总设备注册失败不影响历史和全局结算。
+  仅允许一个 open 实例，其他 open 返回 `-EBUSY`。首次非零长度读取构造快照，成功后每次短读都使用
+  同一份私有数据，读到 EOF 不重建，不可 seek。最后关闭时释放快照和独占标记。
+- `stats_build()` 在进程上下文持 `history_lock`，固定容量、启用状态、历史表地址和代次。
+  分配独立的挂表池及每槽 u32 活跃数，有历史表时再分配历史副本。两池各有 `history_capacity`
+  个 64 字节节点和一半数量的 u16 桶头，每桶上限 16 项，合计主要开销每槽 134 字节，
+  锁和暂存区另计。分配失败释放本轮临时数据并返回 `-ENOMEM`。输出期间不持控制锁。
+- 先逐桶复制已保留的历史，桶锁内最多暂存 16 项，锁外用相同种子重建连续下标。
+  暂停时也复制保留表。随后 `natflow_ct_scan()` 借用 `nf_ct_iterate_cleanup_net` 遍历 `init_net`。
+  6.18 和 7.3 内核在 `nf_conntrack_mutex` 保护下按 reply 元组访问每个连接一次，
+  包括仅挂 reply 的 NAT clash。回调在 conntrack 桶锁下执行，**所有路径必须返回 0**，
+  禁止触发删除、分配、睡眠或向外传递连接指针。扫描期间不会进行 conntrack 哈希表扩缩容。
+- `natflow_ct_sample()` 与摘链回调共用分类、用户归属、方向及 accounting 读取逻辑。
+  只向私有挂表池累计，超时或 DYING 条目计入待摘链，其余计入活跃。不更新 `ct_final_*`
+  和历史，不刷新 timeout，不触发快表回写。查询结束后不再读取任何连接对象。
+- 先复制历史可避免一条连接在挂表和已结算两处重复计算。若尚未扫描的连接在复制后摘链，
+  可能两侧都没采到。启用历史时每次累计或溢出均在桶锁内递增 `revision`。复制前和扫描后
+  读数不同时复用私有池重做一次，第二次仍变化则输出 `raced=1`。标记只反映观测到的历史更新，
+  不覆盖摘链到回调写表之间的间隙、并发新建、分类迁移、计数变化及尚未回写的流量。
+- 首行输出 `# history_enable=… history_generation=… raced=…` 及 `history_overflow_*`、
+  `resident_overflow_*` 两组连接数、双向字节数和包数。先输出历史键并合入同键挂表值，再输出仅挂表的键。
+  `connections = active_connections + closing_connections + history_connections`。
+  双向包数和字节数为合计，`resident_*` 仅含活跃和待摘链部分。字段及示例见[使用手册](README.md#dpi-stats)。
 
 <a id="sysctl"></a>
 

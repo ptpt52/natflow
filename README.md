@@ -329,6 +329,7 @@ natflow 对各端口组合使用同一套双向请求，由 ZTE 驱动根据实�
 | [`/proc/sys/urllogger_store/*`](#url) | URLLOGGER | URL 与 Host ACL 开关、合并窗口、队列条数 |
 | [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、固定目录信息、计数、事件清理和历史统计控制 |
 | [`/dev/natflow_dpi_history`](#dpi-history) | DPI，`history_available=1` | 按用户 IP 和应用累计已结算的连接数、包数和字节数 |
+| [`/dev/natflow_dpi_stats`](#dpi-stats) | DPI，`stats_available=1` | 按用户 IP 和应用合计仍在连接表中的流量与已结算历史 |
 | [`/dev/natflow_dpi_queue`](#dpi) | DPI | 应用和协议匹配事件 |
 
 **同名命令的作用范围**
@@ -1152,6 +1153,7 @@ X-WRT 在 `target/linux/generic/` 下的 `hack-6.18/` 和 `hack-7.3/` 提供
 
 连接超时与摘链可能相隔一段时间。[连接快照](#conntrack)会跳过已超时的连接，
 内核在后续查找或垃圾回收时才可能将其摘链。期间直接相加快照与历史会暂时少算。
+[用户应用流量汇总](#dpi-stats)保留这些连接的计数，并单列待摘链的连接数。
 
 关闭 DPI 后，已有分类状态的连接仍可结算。`events_clear` 保留这些统计，重新加载模块后
 从零累计。各字段独立读取，并发结算时可能短暂不一致。
@@ -1160,7 +1162,8 @@ X-WRT 在 `target/linux/generic/` 下的 `hack-6.18/` 和 `hack-7.3/` 提供
 
 ### 按用户 IP 和应用查询历史流量
 
-历史表只统计**启用期间摘链**的连接。查看长连接当前的流量，请用[连接快照](#conntrack)。
+历史表只统计**启用期间摘链**的连接。查看单条长连接用[连接快照](#conntrack)，
+将长连接与历史合并统计用[用户应用流量汇总](#dpi-stats)。
 先按[连接结算说明](#ct-final)配置用户识别、DPI 和 accounting，再确认设备可用。
 
 ```sh
@@ -1213,6 +1216,47 @@ echo history_enable=1 >/dev/natflow_dpi_ctl
 | `history_overflow_download_packets`、`history_overflow_download_bytes` | 未进入明细的下载包数和字节数 |
 
 表满后继续更新已有记录，不主动淘汰。连续启用且未清空时，等流量静止再比较同一区间的增量。各方向的明细合计加溢出量应等于相应的 `ct_final_*` 增量。
+
+<a id="dpi-stats"></a>
+
+### 按用户 IP 和应用汇总当前与历史流量
+
+要查看某个 IP 使用某个应用累计传输了多少数据，先按[连接结算说明](#ct-final)配置用户识别、
+DPI 和 accounting。确认 `stats_available=1`，需要保留连接结束后的流量时，提前开启历史统计。
+
+```sh
+grep -E '^(ct_final|stats_available|history_enable)=' /dev/natflow_dpi_ctl
+echo history_enable=1 >/dev/natflow_dpi_ctl
+cat /dev/natflow_dpi_stats
+```
+
+每次打开设备，首次读取时生成一份快照。首行以 `#` 开头，后续每行按地址族、用户 IP、
+应用 ID 和分类状态分组。下面这条记录包含两条仍活跃的连接和一条已结算连接，
+上传共 144 字节，其中 96 字节来自仍在表中的连接，历史贡献 48 字节。
+
+```text
+ip=198.18.0.2 app_id=4 state=matched connections=3 active_connections=2 closing_connections=0 history_connections=1 upload_bytes=144 download_bytes=0 upload_packets=3 download_packets=0 resident_upload_bytes=96 resident_download_bytes=0 resident_upload_packets=2 resident_download_packets=0
+```
+
+| 明细字段 | 统计范围 |
+| --- | --- |
+| `active_connections` | 仍挂在 conntrack 表中，未超时且未标记 DYING 的连接 |
+| `closing_connections` | 仍挂表，但已超时或已标记 DYING 的连接 |
+| `history_connections` | 已摘链并进入历史表的连接 |
+| `connections` | 以上三项之和 |
+| `upload_bytes`、`download_bytes`、`upload_packets`、`download_packets` | 三类连接合计的上传、下载字节数和包数 |
+| 对应的 `resident_*` | 前两类仍挂表连接的合计，已包含在总量内。总量减去它即为本次快照中的历史量 |
+
+**如何判断结果是否完整**
+
+- 首行的 `history_enable`、`history_generation` 说明历史是否在累计及表的代次。未分配历史表时只统计仍挂表的连接。暂停后仍包含暂停前保留的历史，暂停期间摘链的连接会从汇总消失。清空历史不会清零仍挂表的连接。
+- 历史和挂表连接各有 `history_capacity` 个记录位置，单桶各限 16 条。首行的 `history_overflow_*`、`resident_overflow_*` 分别列出两部分未能写入明细的 `connections`、`upload_bytes`、`download_bytes`、`upload_packets` 和 `download_packets`。计算全局合计时应加上两组溢出量。溢出无法再分摊到具体 IP 或应用。
+- 先复制历史，再扫描连接，避免重复计算已结算的连接。扫描期间发现历史更新会重试一次，重试仍有更新时首行标记 `raced=1`，本轮可能少算，可稍后重新打开设备。`raced=0` 仅表示未检测到历史更新。摘链后尚未写入历史的连接、扫描期间新建的连接和仍待回写的快转发流量都可能暂时看不到。分类进展也会使连接从 `pending` 移到其他分组。
+
+设备只读，同一时间只允许一个打开实例，重复打开返回 `EBUSY`。短读和期间清空历史都不改变
+已生成的快照。读完应关闭设备，再次查询需重新打开。查询最多扫描两遍连接表，
+建议按需读取。保留历史且容量为默认 4096 时，快照的记录和索引额外占用约 536 KiB，
+另有锁和缓冲区。分配失败返回 `ENOMEM`，已有历史不受影响。`stats_available=0` 时无此设备。
 
 <a id="conntrack"></a>
 

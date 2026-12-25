@@ -335,46 +335,86 @@ static void natflow_final_account(const struct natflow_final_flow *flow)
 	natflow_history_account(flow);
 }
 
-/* Both tuples are unlinked. The table reference still pins ct and its
- * masters. Sample each counter once, with no catch-up at the last put.
- */
-static void natflow_ct_unlink(struct nf_conn *ct)
+enum natflow_sample_result {
+	NATFLOW_SAMPLE_OK,
+	NATFLOW_SAMPLE_SKIP,
+	NATFLOW_SAMPLE_NO_USER,
+	NATFLOW_SAMPLE_BAD_DIRECTION,
+	NATFLOW_SAMPLE_NO_ACCT,
+};
+
+/* The caller pins ct and its masters. Sampling never modifies accounting. */
+static enum natflow_sample_result natflow_ct_sample(struct nf_conn *ct, struct natflow_final_flow *flow)
 {
 	const struct nf_conntrack_tuple *orig = &ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
 	const struct nf_conntrack_tuple *reply = &ct->tuplehash[IP_CT_DIR_REPLY].tuple;
 	const struct nf_conn_acct *acct;
-	struct natflow_final_flow flow = {};
 	bool orig_user, reply_user;
 	int upload;
 
 	if (!net_eq(nf_ct_net(ct), &init_net) ||
 	        (READ_ONCE(ct->status) & (IPS_NATFLOW_USER | IPS_NATCAP_PEER)) ||
 	        (orig->dst.protonum != IPPROTO_TCP && orig->dst.protonum != IPPROTO_UDP))
-		return;
-	flow.state = natflow_ct_dpi_state(ct, &flow.app_id);
-	if (flow.state == NATFLOW_FLOW_UNTRACKED)
-		return;
-	if (!natflow_final_user(ct, &flow)) {
-		atomic64_inc(&natflow_final_no_user);
-		return;
-	}
-	orig_user = natflow_final_source(&flow, orig);
-	reply_user = natflow_final_source(&flow, reply);
-	if (orig_user == reply_user) {
-		atomic64_inc(&natflow_final_bad_direction);
-		return;
-	}
+		return NATFLOW_SAMPLE_SKIP;
+	flow->state = natflow_ct_dpi_state(ct, &flow->app_id);
+	if (flow->state == NATFLOW_FLOW_UNTRACKED)
+		return NATFLOW_SAMPLE_SKIP;
+	if (!natflow_final_user(ct, flow))
+		return NATFLOW_SAMPLE_NO_USER;
+	orig_user = natflow_final_source(flow, orig);
+	reply_user = natflow_final_source(flow, reply);
+	if (orig_user == reply_user)
+		return NATFLOW_SAMPLE_BAD_DIRECTION;
 	acct = nf_conn_acct_find(ct);
-	if (!acct) {
-		atomic64_inc(&natflow_final_no_acct);
-		return;
-	}
+	if (!acct)
+		return NATFLOW_SAMPLE_NO_ACCT;
 	upload = orig_user ? IP_CT_DIR_ORIGINAL : IP_CT_DIR_REPLY;
-	flow.upload_packets = atomic64_read(&acct->counter[upload].packets);
-	flow.upload_bytes = atomic64_read(&acct->counter[upload].bytes);
-	flow.download_packets = atomic64_read(&acct->counter[!upload].packets);
-	flow.download_bytes = atomic64_read(&acct->counter[!upload].bytes);
-	natflow_final_account(&flow);
+	flow->upload_packets = atomic64_read(&acct->counter[upload].packets);
+	flow->upload_bytes = atomic64_read(&acct->counter[upload].bytes);
+	flow->download_packets = atomic64_read(&acct->counter[!upload].packets);
+	flow->download_bytes = atomic64_read(&acct->counter[!upload].bytes);
+	return NATFLOW_SAMPLE_OK;
+}
+
+/* Only unlink advances global totals and history. */
+static void natflow_ct_unlink(struct nf_conn *ct)
+{
+	struct natflow_final_flow flow = {};
+
+	switch (natflow_ct_sample(ct, &flow)) {
+	case NATFLOW_SAMPLE_OK:
+		natflow_final_account(&flow);
+		break;
+	case NATFLOW_SAMPLE_NO_USER:
+		atomic64_inc(&natflow_final_no_user);
+		break;
+	case NATFLOW_SAMPLE_BAD_DIRECTION:
+		atomic64_inc(&natflow_final_bad_direction);
+		break;
+	case NATFLOW_SAMPLE_NO_ACCT:
+		atomic64_inc(&natflow_final_no_acct);
+		break;
+	case NATFLOW_SAMPLE_SKIP:
+		break;
+	}
+}
+
+/* The iterator visits the reply tuple once under the bucket lock, even
+ * for a NAT clash. Expired entries still carry bytes until unlink.
+ * A nonzero return would delete the connection. Always return zero.
+ */
+static int natflow_ct_visit(struct nf_conn *ct, void *data)
+{
+	struct natflow_final_flow flow = {};
+
+	if (natflow_ct_sample(ct, &flow) == NATFLOW_SAMPLE_OK)
+		natflow_stats_account(data, &flow, !nf_ct_is_expired(ct) && !nf_ct_is_dying(ct));
+	return 0;
+}
+
+void natflow_ct_scan(struct natflow_stats *stats)
+{
+	conntrackinfo_iterate_cleanup_net(&init_net, natflow_ct_visit, stats);
 }
 
 static void natflow_ct_unlink_init(void)
