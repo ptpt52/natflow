@@ -65,27 +65,77 @@ path = (root / "natflow_path.c").read_text()
 user = (root / "natflow_user.h").read_text()
 prod = user[user.index("struct natflow_speed {"):user.index("typedef struct fakeuser_data_t")]
 prod += path[path.index("static void natflow_speed_merge("):path.index("static int natflow_fastnat_user_policy")]
+header = (root / "natflow_fastnat.h").read_text()
+prod += path[path.index("#define NATFLOW_SCAN_BATCH"):path.index("bool natflow_fastnat_claim(")]
 prod += r"""
+static struct natflow_fastnat_scan { unsigned int cpu, cursor, pending; } natflow_scans[2] = {{}, {.cpu=1}};
+static natflow_fastnat_node_t natflow_fast_nat_table[NATFLOW_FASTNAT_TABLE_SIZE];
+static struct nf_conn { bool dying, no_session; int refs; unsigned int refreshes; natflow_t nf; } conn;
+static struct nf_conntrack_tuple_hash { struct nf_conn *ct; int dir; } flows[] = {{&conn, 0}, {&conn, 1}};
+#define nf_ct_tuplehash_to_ctrack(h) ((h)->ct)
+#define NF_CT_DIRECTION(h) ((h)->dir)
+#define natflow_session_get_safe(ct) ((ct)->no_session ? NULL : &(ct)->nf)
+#define nf_ct_is_dying(ct) ((ct)->dying)
+#define nf_ct_put(ct) assert(--(ct)->refs >= 0)
+#define per_cpu_ptr(ptr, n) (&(*(ptr))[n])
+#define smp_store_release(ptr, v) (*(ptr) = (v))
+#define atomic_read_acquire atomic_read
+#define NATFLOW_PATH_MAGIC_MASK 0xffff
+#define rcu_read_lock() ((void)0)
+#define rcu_read_unlock() ((void)0)
+static unsigned long jiffies;
+static atomic_t natflow_path_magic = 42;
 static struct natflow_speed sampled;
-static natflow_fastnat_node_t natflow_fast_nat_table[1];
-static unsigned long settled_bytes, settled_packets;
-static void natflow_offload_keepalive(unsigned int hash, unsigned long bytes, unsigned long packets,
-                                     unsigned int *bins, unsigned int *pkts, int hw, unsigned long now)
+static unsigned long settled_bytes, settled_packets, live_credits, reply_bytes;
+static unsigned int lookups;
+static bool missing;
+static struct nf_conntrack_tuple_hash *natflow_fastnat_lookup(const natflow_fastnat_node_t *slot)
 {
-    assert(hash == 0);
+    lookups++;
+    if (missing)
+        return NULL;
+    assert(!conn.refs);
+    conn.refs++;
+    return &flows[slot->dir];
+}
+static void claim(unsigned int hash, unsigned int cpu, unsigned int dir)
+{
+    natflow_fastnat_node_t *slot = &natflow_fast_nat_table[hash];
+    assert(!slot->owner_cpu && !conn.refs);
+    slot->magic = natflow_path_magic;
+    slot->owner_cpu = cpu + 1;
+    slot->dir = dir;
+    natflow_scans[cpu].pending++;
+}
+static void natflow_fastnat_refresh(natflow_fastnat_node_t *slot, struct nf_conn *ct,
+                                    int dir, u16 magic, unsigned long now)
+{
+    assert(!ct->dying && magic == natflow_path_magic);
+    ct->refreshes++;
+}
+static int natflow_fastnat_credit(struct nf_conntrack_tuple_hash *h, natflow_t *nf, unsigned long bytes,
+                                  unsigned long packets, unsigned int *bins, unsigned int *pkts,
+                                  int hw, unsigned long now, u16 magic, bool netdev, bool live)
+{
+    assert(nf == &conn.nf && h->ct->refs == 1 && netdev && !hw);
+    live_credits += live;
+    if (h->dir)
+        reply_bytes += bytes;
     settled_bytes += bytes;
     settled_packets += packets;
     natflow_speed_merge(&sampled, now, bytes, packets, bins, pkts, hw);
+    return 0;
 }
 """
-header = (root / "natflow_fastnat.h").read_text()
 start = header.index("enum natflow_fastnat_action {")
 prod += header[start:header.index("};", start) + 2] + "\n"
 fastnat = (root / "natflow_fastnat.c").read_text()
 prod += fastnat[fastnat.index("static __always_inline void natflow_fastnat_account"):
                 fastnat.index("static __always_inline void natflow_fastnat_output_vlan(")]
-start = path.index("noinline void natflow_fastnat_sample(")
+start = path.index("static inline void natflow_fastnat_retire(")
 prod += path[start:path.index("\n}\n", start) + 3]
+start = path.index("static bool natflow_fastnat_settle(")
+prod += path[start:path.index("static void natflow_fastnat_scan_work(", start)]
 # Use the real session flags and bit operations to check both directions.
 header = (root / "natflow.h").read_text()
 prod += header[header.index("#define NF_FF_ORIGINAL_OFFLOAD_BIT"):header.index("#define NF_FF_FAIL_BIT")]
@@ -102,6 +152,7 @@ fixture = r"""
 #include <stddef.h>
 #include <string.h>
 typedef uint64_t u64, atomic64_t;
+typedef uint16_t u16;
 typedef uint32_t u32, atomic_t;
 typedef unsigned long atomic_long_t;
 #define atomic_long_read(p) (*(p))
@@ -127,11 +178,15 @@ typedef unsigned long atomic_long_t;
 static bool hwnat;
 typedef struct { unsigned int status; } natflow_t;
 #define NATFLOW_FF_SAMPLE_TIME 2
+#define NATFLOW_FF_TIMEOUT_HIGH (30 * HZ)
+#define NATFLOW_FASTNAT_TABLE_SIZE 512
 #define NATFLOW_FF_JIFFIES_REFRESH (HZ/4)
 typedef struct {
     unsigned long jiffies, sample_jiffies;
+    u16 magic, owner_cpu;
+    unsigned int dir;
     bool hw_offloaded;
-    u32 speed_bytes[4], speed_packets[4], flow_bytes, flow_packets;
+    u32 speed_bytes[4], speed_packets[4], flow_bytes;
 } natflow_fastnat_node_t;
 """
 cases = r"""
@@ -140,7 +195,9 @@ static enum natflow_fastnat_action sample_action(unsigned int bytes, bool offloa
     natflow_fastnat_node_t *slot = natflow_fast_nat_table;
     enum natflow_fastnat_action action = NATFLOW_FF_NO_ACTION;
 
-    slot->flow_bytes = bytes;
+    claim(0, 0, 0);
+    slot->sample_jiffies = 18 * HZ;
+    natflow_fastnat_account(slot, 19 * HZ, 19 * HZ, bytes);
     slot->hw_offloaded = offloaded;
     natflow_fastnat_sample(slot, 20 * HZ, &action);
     return action;
@@ -167,6 +224,7 @@ static void check_actions(void)
         const unsigned int reverse = dir == NF_FF_DIR_ORIGINAL ?
             NF_FF_REPLY | NF_FF_REPLY_OK : NF_FF_ORIGINAL | NF_FF_ORIGINAL_OK;
         const unsigned int current = dir == NF_FF_DIR_ORIGINAL ? NF_FF_ORIGINAL_OFFLOAD : NF_FF_REPLY_OFFLOAD;
+        const unsigned int sampled_check = dir == NF_FF_DIR_ORIGINAL ? NF_FF_ORIGINAL_CHECK : NF_FF_REPLY_CHECK;
         natflow_t nf = { .status = initial };
 
         natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_NO_ACTION);
@@ -175,6 +233,10 @@ static void check_actions(void)
         natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_RELEARN);
         assert(nf.status == (initial & ~(checks | reverse)));
         nf.status = initial;
+        natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_TRY_OFFLOAD);
+        assert(nf.status == (initial & ~sampled_check));
+        /* A missing peer must still be published before hardware setup. */
+        nf.status = (initial & ~checks) | sampled_check;
         natflow_fastnat_prepare_learn(&nf, dir, NATFLOW_FF_TRY_OFFLOAD);
         assert(nf.status == (initial & ~checks));
         nf.status = initial | both;
@@ -209,15 +271,96 @@ static void check_idle(void)
     assert(!bytes && !pkts);
 
     /* Late settlement must not replay the rate from eight seconds ago. */
+    claim(0, 0, 0);
     slot->sample_jiffies = 4 * HZ;
     natflow_fastnat_account(slot, 4 * HZ, 0, 400);
     natflow_fastnat_sample(slot, 12 * HZ, &action);
     assert(settled_bytes == 400 && settled_packets == 1);
+    claim(0, 0, 0);
     natflow_fastnat_account(slot, 12 * HZ, slot->jiffies, 700);
     natflow_fastnat_sample(slot, 16 * HZ, &action);
     natflow_speed_read(&sampled, 16 * HZ, &bytes, &pkts);
     assert(bytes == 350 && pkts == 1);
     assert(settled_bytes == 1100 && settled_packets == 2);
+    assert(!conn.refs && live_credits == 2 && conn.refreshes == 2);
+}
+
+static void check_scan(void)
+{
+    const unsigned int last = NATFLOW_FASTNAT_TABLE_SIZE - 1;
+    struct natflow_fastnat_scan *a = &natflow_scans[0], *b = &natflow_scans[1];
+    natflow_fastnat_node_t *table = natflow_fast_nat_table;
+    unsigned long start = ~0UL - HZ;
+    settled_bytes = settled_packets = lookups = 0;
+    claim(0, 0, 0);
+    claim(1, 1, 1);
+    table[last].owner_cpu = 1; /* Empty reservation belonging to another flow. */
+    a->pending++;
+    table[0].sample_jiffies = table[1].sample_jiffies = start;
+    natflow_fastnat_account(&table[0], start, start, 100);
+    natflow_fastnat_account(&table[1], start, start, 200);
+    jiffies = start + 3 * HZ - 1;
+    natflow_fastnat_scan_batch(a, false);
+    assert(a->cursor == NATFLOW_SCAN_BATCH && a->pending == 2 && !conn.refs && !lookups);
+    natflow_fastnat_scan_batch(a, false); /* empty reservation */
+    assert(!a->cursor && a->pending == 1 && !conn.refs && !lookups && !settled_packets);
+    jiffies++;
+    natflow_fastnat_scan_batch(a, false);
+    assert(!a->pending && b->pending == 1 && !conn.refs && lookups == 1 && table[1].owner_cpu == 2);
+    assert(!table[0].flow_bytes && !table[0].owner_cpu && table[0].sample_jiffies == start);
+    assert(settled_bytes == 100 && !reply_bytes);
+    natflow_fastnat_scan_batch(b, false);
+    assert(settled_bytes == 300 && reply_bytes == 200 && !conn.refs);
+    natflow_fastnat_scan_batch(a, true);
+    natflow_fastnat_scan_batch(b, true);
+    assert(settled_packets == 2);
+
+    /* Missing connections, dying connections and absent sessions cannot be credited. */
+    for (unsigned int i = 0; i < 5; ++i) {
+        claim(0, 1, 1);
+        table[0].sample_jiffies = jiffies;
+        natflow_fastnat_account(&table[0], jiffies, jiffies, 512);
+        if (!i) table[0].magic--;
+        conn.dying = i == 1;
+        missing = i == 2;
+        conn.no_session = i == 3;
+        if (i > 0 && i < 4) jiffies += 3 * HZ;
+        natflow_fastnat_scan_batch(b, i == 4); /* offline drain before 3 s */
+        natflow_fastnat_scan_batch(b, i == 4);
+        assert(!conn.refs && !b->pending && !table[0].owner_cpu);
+        assert((table[0].magic == natflow_path_magic) == (i == 4));
+    }
+    assert(settled_packets == 4 && settled_bytes == 300 + 2 * 512);
+    assert(reply_bytes == 200 + 2 * 512 && live_credits == 2 && conn.refreshes == 2);
+}
+
+static void check_deadline(void)
+{
+    natflow_fastnat_node_t *slot = natflow_fast_nat_table;
+    struct natflow_fastnat_scan *scan = &natflow_scans[0];
+    enum natflow_fastnat_action action = NATFLOW_FF_NO_ACTION;
+    unsigned long start = ~0UL - 4 * HZ;
+    settled_bytes = settled_packets = lookups = 0;
+
+    for (unsigned int i = 0; i < 4; ++i) {
+        claim(0, 0, 0);
+        slot->sample_jiffies = start;
+        /* A late sample must include all packet bins before clearing them. */
+        for (unsigned int k = 0; k < 4; ++k)
+            natflow_fastnat_account(slot, start + k * 2 * HZ, start, 100 + k);
+        jiffies = start + 8 * HZ + (i != 0);
+        if (i == 3)
+            natflow_fastnat_sample(slot, jiffies, &action);
+        else {
+            natflow_fastnat_scan_batch(scan, i == 2);
+            natflow_fastnat_scan_batch(scan, i == 2);
+        }
+        assert(!slot->flow_bytes && !slot->owner_cpu && !scan->pending && !conn.refs);
+        for (unsigned int k = 0; k < 4; ++k)
+            assert(!slot->speed_packets[k] && !slot->speed_bytes[k]);
+        assert(lookups == 1 && settled_bytes == 406 && settled_packets == 4);
+        assert(action == NATFLOW_FF_NO_ACTION);
+    }
 }
 
 static void check(unsigned long start, u64 total, unsigned int expected)
@@ -228,9 +371,9 @@ static void check(unsigned long start, u64 total, unsigned int expected)
     u64 done = 0;
     while (done < total) {
         if (natflow_fastnat_sample_due(&slot, start)) {
-            natflow_speed_merge(&speed, start, slot.flow_bytes, slot.flow_packets,
+            natflow_speed_merge(&speed, start, slot.flow_bytes, slot.speed_packets[natflow_speed_bin(start)],
                                 slot.speed_bytes, slot.speed_packets, 0);
-            slot.flow_bytes = slot.flow_packets = 0;
+            slot.flow_bytes = 0;
         }
         unsigned int n = min_t(u64, 64000, total - done);
         natflow_fastnat_account(&slot, start, slot.jiffies, n);
@@ -238,7 +381,7 @@ static void check(unsigned long start, u64 total, unsigned int expected)
         count++;
     }
     assert(natflow_fastnat_sample_due(&slot, start + 2 * HZ));
-    natflow_speed_merge(&speed, start + 2 * HZ, slot.flow_bytes, slot.flow_packets,
+    natflow_speed_merge(&speed, start + 2 * HZ, slot.flow_bytes, slot.speed_packets[natflow_speed_bin(start)],
                         slot.speed_bytes, slot.speed_packets, 0);
     assert(speed.bytes[natflow_speed_bin(start)] == total);
     natflow_speed_read(&speed, start + 4 * HZ, &bytes, &pkts);
@@ -256,6 +399,8 @@ int main(void)
     check_bins(t - 4 * HZ);
     check_bins(~0UL - 4 * HZ);
     check_idle();
+    check_scan();
+    check_deadline();
     check(t - HZ, 2500000000ULL, 1250000000U);
     check(t + HZ, 6250000000ULL, 3125000000U);
     check(t + 2 * HZ, 12500000000ULL, UINT32_MAX);
@@ -278,4 +423,4 @@ with tempfile.TemporaryDirectory() as tmp:
                         f"-DHZ={hz}", "-x", "c", "-", "-o", exe],
                        input=fixture + prod + cases, text=True, check=True)
         subprocess.run([exe], check=True)
-        print(f"PASS HZ={hz} idle bins, delayed samples, fastnat rollover, 10/25/50 Gbit/s hardware totals and offload actions")
+        print(f"PASS HZ={hz} idle bins, 3-8s CPU-owned settlement, missing sessions, fastnat rollover, 10/25/50 Gbit/s hardware totals and offload actions")

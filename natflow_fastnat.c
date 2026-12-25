@@ -16,7 +16,6 @@ static __always_inline void natflow_fastnat_account(natflow_fastnat_node_t *nfn,
 	nfn->speed_bytes[index] += bytes;
 	nfn->speed_packets[index]++;
 	nfn->flow_bytes += bytes;
-	nfn->flow_packets++;
 }
 
 static inline bool natflow_fastnat_sample_due(const natflow_fastnat_node_t *nfn, unsigned long now)
@@ -262,6 +261,13 @@ static __always_inline unsigned int natflow_fastnat_ingress(struct sk_buff *skb,
 		*action = NATFLOW_FF_TCP_CLOSE;
 		return NF_ACCEPT;
 	}
+
+	/* Only the owner can sample or write this direction. A migrated flow
+	 * uses conntrack until the old CPU has drained its batch.
+	 */
+	if (unlikely(READ_ONCE(nfn->owner_cpu) != smp_processor_id() + 1) &&
+	        !natflow_fastnat_claim(hash, path_magic, skb, ipv6, port_pair, proto))
+		return NF_ACCEPT;
 
 #if NATFLOW_HAVE_HW_OFFLOAD
 	hw_offloaded = READ_ONCE(nfn->hw_offloaded);

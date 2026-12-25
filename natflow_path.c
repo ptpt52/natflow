@@ -3,6 +3,7 @@
  *  Date : Mon, 14 May 2018 14:49:40 +0800
  */
 #include <linux/ctype.h>
+#include <linux/cpu.h>
 #include <linux/device.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
@@ -44,6 +45,9 @@
 #include <linux/if_pppox.h>
 #include <linux/ppp_defs.h>
 #include "natflow_compat.h"
+#if NATFLOW_HAVE_CPUHP_STATE
+#include <linux/cpuhotplug.h>
+#endif
 #if NATFLOW_HAVE_HW_OFFLOAD
 #include <net/netfilter/nf_flow_table.h>
 #endif
@@ -568,6 +572,9 @@ unsigned int go_slowpath_if_no_qos = 0;
 
 #if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
 static int natflow_async_drain(bool disconnect);
+#endif
+#ifdef CONFIG_NETFILTER_INGRESS
+static void natflow_fastnat_drain_all(void);
 static DEFINE_MUTEX(natflow_async_control_lock);
 static bool natflow_async_flushing;
 #endif
@@ -634,21 +641,25 @@ void natflow_update_magic(int init)
 /* Run from the privileged conntrack control path, never from the iterator. */
 int natflow_path_kickall_begin(void)
 {
+#ifdef CONFIG_NETFILTER_INGRESS
 #if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
 	int ret;
-
+#endif
 	mutex_lock(&natflow_async_control_lock);
 	WRITE_ONCE(natflow_async_flushing, true);
 	synchronize_net();
+#if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
 	ret = natflow_async_drain(false);
 	if (ret) {
 		WRITE_ONCE(natflow_async_flushing, false);
 		mutex_unlock(&natflow_async_control_lock);
+		return ret;
 	}
-	return ret;
-#else
-	return 0;
 #endif
+	/* The cleanup iterator can emit DESTROY before the last reference drops. */
+	natflow_fastnat_drain_all();
+#endif
+	return 0;
 }
 
 void natflow_path_kickall_end(void)
@@ -656,7 +667,7 @@ void natflow_path_kickall_end(void)
 	/* Cover slots learned during the walk and wait out pre-flush readers. */
 	natflow_update_magic(0);
 	synchronize_net();
-#if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
+#ifdef CONFIG_NETFILTER_INGRESS
 	WRITE_ONCE(natflow_async_flushing, false);
 	mutex_unlock(&natflow_async_control_lock);
 #endif
@@ -664,8 +675,27 @@ void natflow_path_kickall_end(void)
 
 #ifdef CONFIG_NETFILTER_INGRESS
 natflow_fastnat_node_t *natflow_fast_nat_table;
-/* Only publishers use this bitmap, from the first probe through the last slot write. */
+/* Claiming a batch and publishing a slot exclude one another. Subsequent
+ * packets on the owner CPU do not acquire the bucket bit.
+ */
 static DECLARE_BITMAP(natflow_fastnat_building, NATFLOW_FASTNAT_TABLE_SIZE / NATFLOW_FASTNAT_TABLE_WAYS);
+
+struct natflow_fastnat_scan {
+	struct delayed_work work;
+	unsigned int cursor;
+	unsigned int pending;
+	unsigned int cpu;
+	bool online;
+};
+
+static DEFINE_PER_CPU(struct natflow_fastnat_scan, natflow_scans);
+
+static inline void natflow_fastnat_retire(natflow_fastnat_node_t *nfn, u16 path_magic)
+{
+	/* An in-flight keepalive can refresh jiffies. Revoke this path as well. */
+	WRITE_ONCE(nfn->magic, (u16)(path_magic - 1));
+	WRITE_ONCE(nfn->jiffies, jiffies - NATFLOW_FF_TIMEOUT_HIGH - 1);
+}
 
 static noinline bool natflow_fastnat_expire_tuple(const struct nf_conntrack_tuple *tuple,
         u16 path_magic, int ifindex)
@@ -686,9 +716,7 @@ static noinline bool natflow_fastnat_expire_tuple(const struct nf_conntrack_tupl
 			continue;
 		if (ipv6 ? natflow_fastnat_match6(nfn, &tuple->src.u3.in6, &tuple->dst.u3.in6, source, dest, proto) :
 		        natflow_fastnat_match4(nfn, tuple->src.u3.ip, tuple->dst.u3.ip, source, dest, proto)) {
-			/* An in-flight keepalive can refresh jiffies. Revoke this path as well. */
-			WRITE_ONCE(nfn->magic, (u16)(path_magic - 1));
-			WRITE_ONCE(nfn->jiffies, jiffies - NATFLOW_FF_TIMEOUT_HIGH - 1);
+			natflow_fastnat_retire(nfn, path_magic);
 			found = true;
 		}
 	}
@@ -942,353 +970,193 @@ static int natflow_fastnat_user_policy(struct nf_conn *ct, natflow_t *nf,
 	return 0;
 }
 
-static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, unsigned long packets, unsigned int *speed_bytes, unsigned int *speed_packets, int hw, unsigned long current_jiffies, int account_netdev, struct nf_conn *expected_ct)
+/* Both software and hardware keepalives look up the connection only while
+ * settling counters. The caller releases the temporary reference.
+ */
+static struct nf_conntrack_tuple_hash *natflow_fastnat_lookup(const natflow_fastnat_node_t *nfn)
 {
-	struct nf_conn_acct *acct;
-	natflow_fastnat_node_t *nfn;
-	unsigned long diff_jiffies = 0;
-	natflow_fakeuser_t *user;
-	int ret;
-	unsigned short path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic)));
+	struct nf_conntrack_tuple tuple = {};
 
-	hash = hash % NATFLOW_FASTNAT_TABLE_SIZE;
-	nfn = &natflow_fast_nat_table[hash];
-
-	diff_jiffies = ulongmindiff(current_jiffies, nfn->jiffies);
-	if (nfn->magic == path_magic && ((u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW ||
-	                                 (!hw && diff_jiffies == NATFLOW_FF_TIMEOUT_LOW))) {
-		struct nf_conntrack_tuple tuple;
-		struct nf_conntrack_tuple_hash *h;
-
-		nfn->jiffies = current_jiffies;
-
-		memset(&tuple, 0, sizeof(tuple));
-		if (NFN_L3NUM_DEC(nfn->flags) == AF_INET6) {
-			goto __keepalive_ipv6_main;
-		}
-
-		tuple.src.u3.ip = nfn->saddr;
-		tuple.src.u.all = nfn->source;
-		tuple.dst.u3.ip = nfn->daddr;
-		tuple.dst.u.all = nfn->dest;
-		tuple.src.l3num = PF_INET;
-		tuple.dst.protonum = NFN_PROTO_DEC(nfn->flags);
-		h = natflow_nf_conntrack_find_get(&init_net, &tuple);
-		if (h) {
-			struct nf_conn *ct = nf_ct_tuplehash_to_ctrack(h);
-			natflow_t *nf;
-			int d = !NF_CT_DIRECTION(h);
-			__be32 saddr = ct->tuplehash[d].tuple.src.u3.ip;
-			__be32 daddr = ct->tuplehash[d].tuple.dst.u3.ip;
-			__be16 source = ct->tuplehash[d].tuple.src.u.all;
-			__be16 dest = ct->tuplehash[d].tuple.dst.u.all;
-			__be16 protonum = ct->tuplehash[d].tuple.dst.protonum;
-
-			if (expected_ct && ct != expected_ct) {
-				nf_ct_put(ct);
-				return -ESTALE;
-			}
-
-			if (d == 1) {
-				diff_jiffies = ulongmindiff(current_jiffies, nfn->keepalive_jiffies);
-				nfn->keepalive_jiffies = current_jiffies;
-				NATFLOW_INFO("keepalive[%u] nfn[%pI4:%u->%pI4:%u] ct%d diff_jiffies=%u HZ=%u bytes=%lu hw=%d\n",
-				             hash, &nfn->saddr, ntohs(nfn->source), &nfn->daddr, ntohs(nfn->dest), !d, (unsigned int)diff_jiffies, HZ, bytes, hw);
-				natflow_update_ct_timeout(ct, diff_jiffies);
-			}
-
-			hash = natflow_hash_v4(saddr, daddr, source, dest);
-			nfn = &natflow_fast_nat_table[hash];
-			if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
-				hash += 1;
-				nfn = &natflow_fast_nat_table[hash];
-			}
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
-				hash += 1;
-				nfn = &natflow_fast_nat_table[hash];
-			}
-			if (!natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
-				hash += 1;
-				nfn = &natflow_fast_nat_table[hash];
-			}
-#endif
-			diff_jiffies = ulongmindiff(current_jiffies, nfn->jiffies);
-			if (READ_ONCE(nfn->magic) == path_magic && (u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW &&
-			        natflow_fastnat_match4(nfn, saddr, daddr, source, dest, NFN_PROTO_ENC(protonum))) {
-				nfn->jiffies = current_jiffies;
-				if (d == 0) {
-					diff_jiffies = ulongmindiff(current_jiffies, nfn->keepalive_jiffies);
-					nfn->keepalive_jiffies = current_jiffies;
-					NATFLOW_INFO("keepalive[%u] nfn[%pI4:%u->%pI4:%u] ct%d diff_jiffies=%u HZ=%u bytes=%lu hw=%d\n",
-					             hash, &nfn->saddr, ntohs(nfn->source), &nfn->daddr, ntohs(nfn->dest), !d, (unsigned int)diff_jiffies, HZ, bytes, hw);
-					natflow_update_ct_timeout(ct, diff_jiffies);
-				}
-			}
-
-			acct = nf_conn_acct_find(ct);
-			if (acct) {
-				struct nf_conn_counter *counter = acct->counter;
-				atomic64_add(packets, &counter[!d].packets);
-				atomic64_add(bytes, &counter[!d].bytes);
-			}
-			nf = natflow_session_get(ct);
-			/* PPP was bypassed even when PPE accounts bridge/VLAN itself. */
-			natflow_ppp_account(nf, !d, bytes, packets, path_magic, 0);
-			/* PPE can account netdev statistics separately. */
-			do {
-				if (!account_netdev)
-					break;
-				if (nf) {
-					struct net_device *dev;
-
-					dev = nf->rroute[!d].outdev;
-#if NATFLOW_HAVE_HW_OFFLOAD
-					if (hw && (((nf->status & NF_FF_ORIGINAL_DSA) && d == NF_FF_DIR_REPLY) ||
-					           ((nf->status & NF_FF_REPLY_DSA) && d == NF_FF_DIR_ORIGINAL))) {
-						struct net_device_stats *stats = &dev->stats;
-						stats->tx_bytes += bytes;
-						stats->tx_packets += packets;
-					}
-#endif
-					if (nf->rroute[!d].vlan_present) {
-						rcu_read_lock();
-						dev = vlan_lookup_dev(dev, nf->rroute[!d].vlan_proto,
-						                      nf->rroute[!d].vlan_tci);
-						if (dev) {
-							struct vlan_pcpu_stats *vpstats = this_cpu_ptr(vlan_dev_priv(dev)->vlan_pcpu_stats);
-							u64_stats_update_begin(&vpstats->syncp);
-							compat_u64_stats_add(&vpstats->tx_bytes, bytes);
-							compat_u64_stats_add(&vpstats->tx_packets, packets);
-							u64_stats_update_end(&vpstats->syncp);
-						}
-						rcu_read_unlock();
-					}
-
-					dev = nf->rroute[d].outdev;
-#if NATFLOW_HAVE_HW_OFFLOAD
-					if (hw && (((nf->status & NF_FF_ORIGINAL_DSA) && (!d) == NF_FF_DIR_REPLY) ||
-					           ((nf->status & NF_FF_REPLY_DSA) && (!d) == NF_FF_DIR_ORIGINAL))) {
-						struct net_device_stats *stats = &dev->stats;
-						stats->rx_bytes += bytes;
-						stats->rx_packets += packets;
-					}
-#endif
-					if (nf->rroute[d].vlan_present) {
-						rcu_read_lock();
-						dev = vlan_lookup_dev(dev, nf->rroute[d].vlan_proto,
-						                      nf->rroute[d].vlan_tci);
-						if (dev) {
-							struct vlan_pcpu_stats *vpstats = this_cpu_ptr(vlan_dev_priv(dev)->vlan_pcpu_stats);
-							u64_stats_update_begin(&vpstats->syncp);
-							compat_u64_stats_add(&vpstats->rx_bytes, bytes);
-							compat_u64_stats_add(&vpstats->rx_packets, packets);
-							u64_stats_update_end(&vpstats->syncp);
-						}
-						rcu_read_unlock();
-					}
-				}
-			} while(0);
-			/* stats to user */
-			do {
-				user = natflow_user_get(ct);
-				if (NULL == user) {
-					break;
-				}
-				natflow_user_keepalive(user);
-				if (user->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3.ip != ct->tuplehash[!d].tuple.src.u3.ip)
-					d = 0; /* download */
-				else
-					d = 1; /* upload */
-				acct = nf_conn_acct_find(user);
-				if (acct) {
-					struct nf_conn_counter *counter = acct->counter;
-					atomic64_add(packets, &counter[d].packets);
-					atomic64_add(bytes, &counter[d].bytes);
-				}
-				natflow_speed_merge(&natflow_fakeuser_data(user)->speed[d], current_jiffies,
-				                    bytes, packets, speed_bytes, speed_packets, hw);
-			} while (0);
-			/* Finish consuming the slot counters before making it reusable. */
-			ret = user ? natflow_fastnat_user_policy(ct, nf, user, path_magic) : 0;
-			nf_ct_put(ct);
-			return ret;
-		}
-		NATFLOW_INFO("keepalive[%u] nfn[%pI4:%u->%pI4:%u] diff_jiffies=%u ct not found\n",
-		             hash, &nfn->saddr, ntohs(nfn->source), &nfn->daddr, ntohs(nfn->dest), (unsigned int)diff_jiffies);
-		nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-		return -1;
-
-__keepalive_ipv6_main:
-
+	tuple.src.l3num = NFN_L3NUM_DEC(nfn->flags);
+	tuple.dst.protonum = NFN_PROTO_DEC(nfn->flags);
+	tuple.src.u.all = nfn->source;
+	tuple.dst.u.all = nfn->dest;
+	if (tuple.src.l3num == AF_INET6) {
 		memcpy(tuple.src.u3.ip6, nfn->saddr6, 16);
-		tuple.src.u.all = nfn->source;
 		memcpy(tuple.dst.u3.ip6, nfn->daddr6, 16);
-		tuple.dst.u.all = nfn->dest;
-		tuple.src.l3num = AF_INET6;
-		tuple.dst.protonum = NFN_PROTO_DEC(nfn->flags);
-		h = natflow_nf_conntrack_find_get(&init_net, &tuple);
-		if (h) {
-			struct nf_conn *ct = nf_ct_tuplehash_to_ctrack(h);
-			natflow_t *nf;
-			int d = !NF_CT_DIRECTION(h);
-			struct in6_addr saddr = ct->tuplehash[d].tuple.src.u3.in6;
-			struct in6_addr daddr = ct->tuplehash[d].tuple.dst.u3.in6;
-			__be16 source = ct->tuplehash[d].tuple.src.u.all;
-			__be16 dest = ct->tuplehash[d].tuple.dst.u.all;
-			__be16 protonum = ct->tuplehash[d].tuple.dst.protonum;
-
-			if (expected_ct && ct != expected_ct) {
-				nf_ct_put(ct);
-				return -ESTALE;
-			}
-
-			if (d == 1) {
-				diff_jiffies = ulongmindiff(current_jiffies, nfn->keepalive_jiffies);
-				nfn->keepalive_jiffies = current_jiffies;
-				NATFLOW_INFO("keepalive[%u] nfn[[%pI6c]:%u->[%pI6c]:%u] ct%d diff_jiffies=%u HZ=%u bytes=%lu hw=%d\n",
-				             hash, nfn->saddr6, ntohs(nfn->source), nfn->daddr6, ntohs(nfn->dest), !d, (unsigned int)diff_jiffies, HZ, bytes, hw);
-				natflow_update_ct_timeout(ct, diff_jiffies);
-			}
-
-			hash = natflow_hash_v6(saddr.s6_addr32, daddr.s6_addr32, source, dest);
-			nfn = &natflow_fast_nat_table[hash];
-			if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
-				hash += 1;
-				nfn = &natflow_fast_nat_table[hash];
-			}
-#if NATFLOW_FASTNAT_TABLE_WAYS >= 4
-			if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
-				hash += 1;
-				nfn = &natflow_fast_nat_table[hash];
-			}
-			if (!natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
-				hash += 1;
-				nfn = &natflow_fast_nat_table[hash];
-			}
-#endif
-			diff_jiffies = ulongmindiff(current_jiffies, nfn->jiffies);
-			if (READ_ONCE(nfn->magic) == path_magic && (u32)diff_jiffies < NATFLOW_FF_TIMEOUT_LOW &&
-			        natflow_fastnat_match6(nfn, &saddr, &daddr, source, dest, NFN_PROTO_ENC(protonum))) {
-				nfn->jiffies = current_jiffies;
-				if (d == 0) {
-					diff_jiffies = ulongmindiff(current_jiffies, nfn->keepalive_jiffies);
-					nfn->keepalive_jiffies = current_jiffies;
-					NATFLOW_INFO("keepalive[%u] nfn[[%pI6c]:%u->[%pI6c]:%u] ct%d diff_jiffies=%u HZ=%u bytes=%lu hw=%d\n",
-					             hash, nfn->saddr6, ntohs(nfn->source), nfn->daddr6, ntohs(nfn->dest), !d, (unsigned int)diff_jiffies, HZ, bytes, hw);
-					natflow_update_ct_timeout(ct, diff_jiffies);
-				}
-			}
-
-			acct = nf_conn_acct_find(ct);
-			if (acct) {
-				struct nf_conn_counter *counter = acct->counter;
-				atomic64_add(packets, &counter[!d].packets);
-				atomic64_add(bytes, &counter[!d].bytes);
-			}
-			nf = natflow_session_get(ct);
-			/* PPP was bypassed even when PPE accounts bridge/VLAN itself. */
-			natflow_ppp_account(nf, !d, bytes, packets, path_magic, 0);
-			/* PPE can account netdev statistics separately. */
-			do {
-				if (!account_netdev)
-					break;
-				if (nf) {
-					struct net_device *dev;
-
-					dev = nf->rroute[!d].outdev;
-#if NATFLOW_HAVE_HW_OFFLOAD
-					if (hw && (((nf->status & NF_FF_ORIGINAL_DSA) && d == NF_FF_DIR_REPLY) ||
-					           ((nf->status & NF_FF_REPLY_DSA) && d == NF_FF_DIR_ORIGINAL))) {
-						struct net_device_stats *stats = &dev->stats;
-						stats->tx_bytes += bytes;
-						stats->tx_packets += packets;
-					}
-#endif
-					if (nf->rroute[!d].vlan_present) {
-						rcu_read_lock();
-						dev = vlan_lookup_dev(dev, nf->rroute[!d].vlan_proto,
-						                      nf->rroute[!d].vlan_tci);
-						if (dev) {
-							struct vlan_pcpu_stats *vpstats = this_cpu_ptr(vlan_dev_priv(dev)->vlan_pcpu_stats);
-							u64_stats_update_begin(&vpstats->syncp);
-							compat_u64_stats_add(&vpstats->tx_bytes, bytes);
-							compat_u64_stats_add(&vpstats->tx_packets, packets);
-							u64_stats_update_end(&vpstats->syncp);
-						}
-						rcu_read_unlock();
-					}
-
-					dev = nf->rroute[d].outdev;
-#if NATFLOW_HAVE_HW_OFFLOAD
-					if (hw && (((nf->status & NF_FF_ORIGINAL_DSA) && (!d) == NF_FF_DIR_REPLY) ||
-					           ((nf->status & NF_FF_REPLY_DSA) && (!d) == NF_FF_DIR_ORIGINAL))) {
-						struct net_device_stats *stats = &dev->stats;
-						stats->rx_bytes += bytes;
-						stats->rx_packets += packets;
-					}
-#endif
-					if (nf->rroute[d].vlan_present) {
-						rcu_read_lock();
-						dev = vlan_lookup_dev(dev, nf->rroute[d].vlan_proto,
-						                      nf->rroute[d].vlan_tci);
-						if (dev) {
-							struct vlan_pcpu_stats *vpstats = this_cpu_ptr(vlan_dev_priv(dev)->vlan_pcpu_stats);
-							u64_stats_update_begin(&vpstats->syncp);
-							compat_u64_stats_add(&vpstats->rx_bytes, bytes);
-							compat_u64_stats_add(&vpstats->rx_packets, packets);
-							u64_stats_update_end(&vpstats->syncp);
-						}
-						rcu_read_unlock();
-					}
-				}
-			} while(0);
-			/* stats to user */
-			do {
-				user = natflow_user_get(ct);
-				if (NULL == user) {
-					break;
-				}
-				natflow_user_keepalive(user);
-				if (memcmp(&user->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3, &ct->tuplehash[!d].tuple.src.u3, sizeof(union nf_inet_addr)) != 0)
-					d = 0; /* download */
-				else
-					d = 1; /* upload */
-				acct = nf_conn_acct_find(user);
-				if (acct) {
-					struct nf_conn_counter *counter = acct->counter;
-					atomic64_add(packets, &counter[d].packets);
-					atomic64_add(bytes, &counter[d].bytes);
-				}
-				natflow_speed_merge(&natflow_fakeuser_data(user)->speed[d], current_jiffies,
-				                    bytes, packets, speed_bytes, speed_packets, hw);
-			} while (0);
-			/* Finish consuming the slot counters before making it reusable. */
-			ret = user ? natflow_fastnat_user_policy(ct, nf, user, path_magic) : 0;
-			nf_ct_put(ct);
-			return ret;
-		}
-		NATFLOW_INFO("keepalive[%u] nfn[%pI6.%u->%pI6.%u] diff_jiffies=%u ct not found\n",
-		             hash, nfn->saddr6, ntohs(nfn->source), nfn->daddr6, ntohs(nfn->dest), (unsigned int)diff_jiffies);
-		nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
-		return -1;
-	}
-
-	if (NFN_L3NUM_DEC(nfn->flags) == AF_INET6) {
-		NATFLOW_INFO("keepalive[%u] nfn[[%pI6c]:%u->[%pI6c]:%u] diff_jiffies=%u timeout\n",
-		             hash, nfn->saddr6, ntohs(nfn->source), nfn->daddr6, ntohs(nfn->dest), (unsigned int)diff_jiffies);
 	} else {
-		NATFLOW_INFO("keepalive[%u] nfn[%pI4:%u->%pI4:%u] diff_jiffies=%u timeout\n",
-		             hash, &nfn->saddr, ntohs(nfn->source), &nfn->daddr, ntohs(nfn->dest), (unsigned int)diff_jiffies);
+		tuple.src.u3.ip = nfn->saddr;
+		tuple.dst.u3.ip = nfn->daddr;
 	}
-
-	return -2;
+	return natflow_nf_conntrack_find_get(&init_net, &tuple);
 }
 
+static void natflow_fastnat_refresh(natflow_fastnat_node_t *nfn, struct nf_conn *ct,
+                                    int dir, u16 magic, unsigned long now)
+{
+	const struct nf_conntrack_tuple *peer = &ct->tuplehash[!dir].tuple;
+	bool ipv6 = peer->src.l3num == AF_INET6;
+	u8 proto = NFN_PROTO_ENC(peer->dst.protonum);
+	__be16 src = peer->src.u.all, dst = peer->dst.u.all;
+	unsigned long elapsed;
+	unsigned int way;
+	u32 hash;
+
+	nfn->jiffies = now;
+	if (dir == IP_CT_DIR_ORIGINAL) {
+		elapsed = ulongmindiff(now, nfn->keepalive_jiffies);
+		nfn->keepalive_jiffies = now;
+		natflow_update_ct_timeout(ct, elapsed);
+	}
+
+	hash = ipv6 ? natflow_hash_v6(peer->src.u3.in6.s6_addr32, peer->dst.u3.in6.s6_addr32, src, dst) :
+	       natflow_hash_v4(peer->src.u3.ip, peer->dst.u3.ip, src, dst);
+	for (way = 0; way < NATFLOW_FASTNAT_TABLE_WAYS; way++) {
+		nfn = &natflow_fast_nat_table[hash + way];
+		if (!(ipv6 ? natflow_fastnat_match6(nfn, &peer->src.u3.in6, &peer->dst.u3.in6, src, dst, proto) :
+		        natflow_fastnat_match4(nfn, peer->src.u3.ip, peer->dst.u3.ip, src, dst, proto)))
+			continue;
+		if (READ_ONCE(nfn->magic) == magic &&
+		        ulongmindiff(now, READ_ONCE(nfn->jiffies)) < NATFLOW_FF_TIMEOUT_LOW) {
+			nfn->jiffies = now;
+			if (dir == IP_CT_DIR_REPLY) {
+				elapsed = ulongmindiff(now, nfn->keepalive_jiffies);
+				nfn->keepalive_jiffies = now;
+				natflow_update_ct_timeout(ct, elapsed);
+			}
+		}
+		break;
+	}
+}
+
+static void natflow_fastnat_account_dev(natflow_t *nf, int dir, unsigned long bytes,
+                                        unsigned long packets, int hw)
+{
+	int side;
+
+	for (side = 0; side < NF_FF_DIR_MAX; side++) {
+		const natflow_route_t *route = &nf->rroute[side];
+		struct net_device *dev = route->outdev;
+		struct vlan_pcpu_stats *stats;
+
+		if (!dev)
+			continue;
+#if NATFLOW_HAVE_HW_OFFLOAD
+		if (hw && (nf->status & (side == NF_FF_DIR_ORIGINAL ? NF_FF_ORIGINAL_DSA : NF_FF_REPLY_DSA))) {
+			if (side == dir) {
+				dev->stats.tx_bytes += bytes;
+				dev->stats.tx_packets += packets;
+			} else {
+				dev->stats.rx_bytes += bytes;
+				dev->stats.rx_packets += packets;
+			}
+		}
+#endif
+		if (!route->vlan_present)
+			continue;
+		rcu_read_lock();
+		dev = vlan_lookup_dev(dev, route->vlan_proto, route->vlan_tci);
+		if (dev) {
+			stats = this_cpu_ptr(vlan_dev_priv(dev)->vlan_pcpu_stats);
+			u64_stats_update_begin(&stats->syncp);
+			if (side == dir) {
+				compat_u64_stats_add(&stats->tx_bytes, bytes);
+				compat_u64_stats_add(&stats->tx_packets, packets);
+			} else {
+				compat_u64_stats_add(&stats->rx_bytes, bytes);
+				compat_u64_stats_add(&stats->rx_packets, packets);
+			}
+			u64_stats_update_end(&stats->syncp);
+		}
+		rcu_read_unlock();
+	}
+}
+
+/* A delayed credit is not new traffic. Only a live packet or hardware
+ * notification may refresh either slot, extend a timeout or enforce policy.
+ */
+static int natflow_fastnat_credit(struct nf_conntrack_tuple_hash *h, natflow_t *nf,
+                                  unsigned long bytes, unsigned long packets,
+                                  unsigned int *speed_bytes, unsigned int *speed_packets,
+                                  int hw, unsigned long now, u16 magic, bool account_netdev,
+                                  bool live)
+{
+	struct nf_conn *ct = nf_ct_tuplehash_to_ctrack(h);
+	int dir = NF_CT_DIRECTION(h);
+	struct nf_conn_acct *acct = nf_conn_acct_find(ct);
+	natflow_fakeuser_t *user;
+	int up;
+
+	if (acct) {
+		atomic64_add(packets, &acct->counter[dir].packets);
+		atomic64_add(bytes, &acct->counter[dir].bytes);
+	}
+
+	/* A retired device or route must not be followed by the delayed scan. */
+	if (nf && READ_ONCE(nf->magic) == magic &&
+	        magic == (atomic_read_acquire(&natflow_path_magic) & NATFLOW_PATH_MAGIC_MASK)) {
+		natflow_ppp_account(nf, dir, bytes, packets, magic, 0);
+		if (account_netdev)
+			natflow_fastnat_account_dev(nf, dir, bytes, packets, hw);
+	}
+
+	user = natflow_user_get(ct);
+	if (!user)
+		return 0;
+	if (live)
+		natflow_user_keepalive(user);
+	if (h->tuple.src.l3num == AF_INET6)
+		up = ipv6_addr_equal(&user->tuplehash[0].tuple.src.u3.in6, &h->tuple.src.u3.in6);
+	else
+		up = user->tuplehash[0].tuple.src.u3.ip == h->tuple.src.u3.ip;
+	acct = nf_conn_acct_find(user);
+	if (acct) {
+		atomic64_add(packets, &acct->counter[up].packets);
+		atomic64_add(bytes, &acct->counter[up].bytes);
+	}
+	natflow_speed_merge(&natflow_fakeuser_data(user)->speed[up], now,
+	                    bytes, packets, speed_bytes, speed_packets, hw);
+	return live ? natflow_fastnat_user_policy(ct, nf, user, magic) : 0;
+}
+
+#if NATFLOW_HAVE_HW_OFFLOAD || NATFLOW_HAVE_QCA_PPE
+static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes, unsigned long packets, unsigned int *speed_bytes, unsigned int *speed_packets, int hw, unsigned long current_jiffies, int account_netdev, struct nf_conn *expected_ct)
+{
+	natflow_fastnat_node_t *nfn = &natflow_fast_nat_table[hash % NATFLOW_FASTNAT_TABLE_SIZE];
+	u16 magic = atomic_read_acquire(&natflow_path_magic) & NATFLOW_PATH_MAGIC_MASK;
+	unsigned long age = ulongmindiff(current_jiffies, READ_ONCE(nfn->jiffies));
+	struct nf_conntrack_tuple_hash *h;
+	struct nf_conn *ct;
+	int ret;
+
+	if (READ_ONCE(nfn->magic) != magic ||
+	        (age >= NATFLOW_FF_TIMEOUT_LOW && (hw || age != NATFLOW_FF_TIMEOUT_LOW)))
+		return -2;
+
+	h = natflow_fastnat_lookup(nfn);
+	if (!h) {
+		nfn->jiffies = jiffies - NATFLOW_FF_TIMEOUT_HIGH;
+		return -1;
+	}
+	ct = nf_ct_tuplehash_to_ctrack(h);
+	if (expected_ct && ct != expected_ct) {
+		nf_ct_put(ct);
+		return -ESTALE;
+	}
+	natflow_fastnat_refresh(nfn, ct, NF_CT_DIRECTION(h), magic, current_jiffies);
+	ret = natflow_fastnat_credit(h, natflow_session_get(ct), bytes, packets, speed_bytes, speed_packets,
+	                             hw, current_jiffies, magic, account_netdev, true);
+	nf_ct_put(ct);
+	return ret;
+}
+#endif
+
+#if NATFLOW_HAVE_HW_OFFLOAD
 static int natflow_offload_keepalive(unsigned int hash, unsigned long bytes, unsigned long packets, unsigned int *speed_bytes, unsigned int *speed_packets, int hw, unsigned long current_jiffies)
 {
 	return natflow_offload_keepalive_ex(hash, bytes, packets, speed_bytes, speed_packets, hw, current_jiffies, 1, NULL);
 }
+#endif
 
 #include "natflow_async.h"
 
@@ -1324,6 +1192,46 @@ static inline bool natflow_fastnat_may_publish(natflow_t *nf)
 	return true;
 }
 
+/* Called under the bucket bit. A matching slot takes precedence over an
+ * earlier empty way, even while its previous batch is being settled.
+ */
+static inline int natflow_fastnat_select_slot(const struct nf_conntrack_tuple *tuple,
+        u32 base, unsigned long now, bool *expired)
+{
+	bool ipv6 = tuple->src.l3num == AF_INET6;
+	u8 proto = NFN_PROTO_ENC(tuple->dst.protonum);
+	unsigned int hash;
+	int free_slot = -ENOSPC;
+
+	for (hash = base; hash < base + NATFLOW_FASTNAT_TABLE_WAYS; hash++) {
+		const natflow_fastnat_node_t *nfn = &natflow_fast_nat_table[hash];
+		bool match;
+
+		if (natflow_hash_skip(hash))
+			continue;
+		match = ipv6 ? natflow_fastnat_match6(nfn, &tuple->src.u3.in6, &tuple->dst.u3.in6,
+		                                      tuple->src.u.all, tuple->dst.u.all, proto) :
+		        natflow_fastnat_match4(nfn, tuple->src.u3.ip, tuple->dst.u3.ip,
+		                               tuple->src.u.all, tuple->dst.u.all, proto);
+		*expired = !READ_ONCE(nfn->flags) ||
+		           ulongmindiff(now, READ_ONCE(nfn->jiffies)) > NATFLOW_FF_TIMEOUT_HIGH;
+		if (!match && !*expired)
+			continue;
+		if (smp_load_acquire(&nfn->owner_cpu)) {
+			if (match)
+				return -EAGAIN;
+			if (free_slot < 0)
+				free_slot = -EAGAIN;
+		} else if (match) {
+			return hash;
+		} else if (free_slot < 0) {
+			free_slot = hash;
+		}
+	}
+	*expired = true;
+	return free_slot;
+}
+
 static noinline int natflow_fastnat_publish(struct nf_conn *ct, const natflow_t *nf,
         int dir, u16 path_magic, u32 *hash)
 {
@@ -1341,42 +1249,24 @@ static noinline int natflow_fastnat_publish(struct nf_conn *ct, const natflow_t 
 	natflow_fastnat_node_t *nfn;
 	__wsum diff_addr = 0;
 	__wsum diff_all;
-	bool same_addr, expired, match;
-	unsigned int way;
+	bool same_addr, expired;
 	natflow_fakeuser_t *user;
-	int ret = 0;
+	int slot, ret = 0;
 
 	if (test_and_set_bit_lock(bucket, natflow_fastnat_building))
 		return -EAGAIN;
 	now = jiffies;
-	for (way = 0; way < NATFLOW_FASTNAT_TABLE_WAYS; way++, (*hash)++) {
-		if (natflow_hash_skip(*hash))
-			continue;
-
-		nfn = &natflow_fast_nat_table[*hash];
-		expired = !READ_ONCE(nfn->flags) ||
-		          ulongmindiff(now, READ_ONCE(nfn->jiffies)) > NATFLOW_FF_TIMEOUT_HIGH;
-		match = ipv6 ? natflow_fastnat_match6(nfn, &tuple->src.u3.in6, &tuple->dst.u3.in6,
-		                                      tuple->src.u.all, tuple->dst.u.all, proto) :
-		        natflow_fastnat_match4(nfn, tuple->src.u3.ip, tuple->dst.u3.ip,
-		                               tuple->src.u.all, tuple->dst.u.all, proto);
-		if (expired || match)
-			break;
-	}
-	if (way == NATFLOW_FASTNAT_TABLE_WAYS) {
-		(*hash)--;
-		ret = -ENOSPC;
+	slot = natflow_fastnat_select_slot(tuple, *hash, now, &expired);
+	if (slot < 0) {
+		ret = slot;
 		goto out;
 	}
-
+	*hash = slot;
+	nfn = &natflow_fast_nat_table[slot];
 	natflow_async_write_begin(*hash);
-	if (READ_ONCE(nfn->magic) != path_magic || expired) {
+	/* Unowned slots have no outstanding counters. */
+	if (READ_ONCE(nfn->magic) != path_magic || expired)
 		WRITE_ONCE(nfn->sample_jiffies, now);
-		nfn->flow_bytes = 0;
-		nfn->flow_packets = 0;
-		memset(nfn->speed_bytes, 0, sizeof(nfn->speed_bytes));
-		memset(nfn->speed_packets, 0, sizeof(nfn->speed_packets));
-	}
 
 	WRITE_ONCE(nfn->ports, natflow_port_pair(tuple->src.u.all, tuple->dst.u.all));
 	nfn->nat_source = reverse->dst.u.all;
@@ -1892,42 +1782,273 @@ noinline struct sk_buff *natflow_prepare_gso(struct sk_buff *skb,
 }
 
 #ifdef CONFIG_NETFILTER_INGRESS
+/* Only CPUs with pending counters scan nodes. Packet processing and the
+ * local scan run BH-off, with one writer per direction.
+ */
+#define NATFLOW_SCAN_BATCH 256
+#define NATFLOW_SCAN_DELAY msecs_to_jiffies(20)
+#define NATFLOW_SCAN_AGE ((NATFLOW_FF_SAMPLE_TIME + 1) * HZ)
+#define NATFLOW_SCAN_MAX_AGE (8 * HZ)
+
+bool natflow_fastnat_claim(u32 hash, u16 magic, struct sk_buff *skb,
+                           bool ipv6, __be32 ports, u8 proto)
+{
+	struct natflow_fastnat_scan *scan = this_cpu_ptr(&natflow_scans);
+	unsigned int bucket = hash / NATFLOW_FASTNAT_TABLE_WAYS;
+	natflow_fastnat_node_t *nfn = &natflow_fast_nat_table[hash];
+	bool claimed = false;
+
+	if (READ_ONCE(nfn->owner_cpu) || !READ_ONCE(scan->online) ||
+	        READ_ONCE(natflow_async_flushing) ||
+	        test_and_set_bit_lock(bucket, natflow_fastnat_building))
+		return false;
+
+	/* A publisher may have reused the slot since ingress matched the skb. */
+	if (smp_load_acquire(&nfn->owner_cpu) ||
+	        READ_ONCE(nfn->magic) != magic || nfn->ifindex != (u16)skb->dev->ifindex ||
+	        ulongmindiff(jiffies, READ_ONCE(nfn->jiffies)) > NATFLOW_FF_TIMEOUT_LOW)
+		goto out;
+	if (ipv6) {
+		if (!natflow_fastnat_match6_ports(nfn, &ipv6_hdr(skb)->saddr, &ipv6_hdr(skb)->daddr, ports, proto))
+			goto out;
+	} else if (!natflow_fastnat_match4_ports(nfn, ip_hdr(skb)->saddr, ip_hdr(skb)->daddr, ports, proto)) {
+		goto out;
+	}
+
+	WRITE_ONCE(nfn->owner_cpu, scan->cpu + 1);
+	if (!scan->pending++)
+		schedule_delayed_work_on(scan->cpu, &scan->work, NATFLOW_SCAN_DELAY);
+	claimed = true;
+out:
+	clear_bit_unlock(bucket, natflow_fastnat_building);
+	return claimed;
+}
+
+static bool natflow_fastnat_settle(natflow_fastnat_node_t *nfn, unsigned long now,
+                                   unsigned long start, bool live)
+{
+	struct nf_conntrack_tuple_hash *h = natflow_fastnat_lookup(nfn);
+	u16 magic = READ_ONCE(nfn->magic);
+	struct nf_conn *ct;
+	natflow_t *nf;
+	unsigned int packets;
+	bool recent;
+
+	if (!h)
+		goto stale;
+	ct = nf_ct_tuplehash_to_ctrack(h);
+	nf = natflow_session_get_safe(ct);
+	if (!nf || nf_ct_is_dying(ct)) {
+		nf_ct_put(ct);
+		goto stale;
+	}
+
+	if (magic != (atomic_read_acquire(&natflow_path_magic) & NATFLOW_PATH_MAGIC_MASK))
+		live = false;
+	if (live)
+		natflow_fastnat_refresh(nfn, ct, NF_CT_DIRECTION(h), magic, now);
+	/* Sum before the rate merge consumes the bins, including stale windows. */
+	packets = nfn->speed_packets[0] + nfn->speed_packets[1] +
+	          nfn->speed_packets[2] + nfn->speed_packets[3];
+	recent = time_before(natflow_speed_window_start(now), start + NATFLOW_FF_SAMPLE_TIME * HZ);
+	natflow_fastnat_credit(h, nf, nfn->flow_bytes, packets,
+	                       recent ? nfn->speed_bytes : NULL, recent ? nfn->speed_packets : NULL,
+	                       0, now, magic, true, live);
+	nf_ct_put(ct);
+	return live;
+stale:
+	if (magic == (atomic_read_acquire(&natflow_path_magic) & NATFLOW_PATH_MAGIC_MASK))
+		natflow_fastnat_retire(nfn, magic);
+	return false;
+}
+
 noinline void natflow_fastnat_sample(natflow_fastnat_node_t *nfn,
                                      unsigned long now, enum natflow_fastnat_action *action)
 {
-	unsigned long bytes, packets;
-	unsigned int speed_bytes[4], speed_packets[4];
-	unsigned long end = READ_ONCE(nfn->sample_jiffies) + NATFLOW_FF_SAMPLE_TIME * HZ;
-	bool recent = time_before(natflow_speed_window_start(now), end);
-#if NATFLOW_HAVE_HW_OFFLOAD
-	/* Byte thresholds for one sample window at 4 Mibit/s and 1 Mibit/s. */
-	const unsigned int high_bytes = NATFLOW_FF_SAMPLE_TIME * (4 * 1024 * 1024 / 8);
-	const unsigned int low_bytes = NATFLOW_FF_SAMPLE_TIME * (1024 * 1024 / 8);
-#endif
+	unsigned long start = READ_ONCE(nfn->sample_jiffies);
 
-	WRITE_ONCE(nfn->sample_jiffies, now);
-	bytes = nfn->flow_bytes;
-	packets = nfn->flow_packets;
-	nfn->flow_bytes = 0;
-	nfn->flow_packets = 0;
-	/* Always drain the counters, even if no user is found. After a long
-	 * idle period, keep the totals without replaying the old rate.
-	 */
-	if (recent) {
-		memcpy(speed_bytes, nfn->speed_bytes, sizeof(speed_bytes));
-		memcpy(speed_packets, nfn->speed_packets, sizeof(speed_packets));
+	/* Never replay an overdue batch, even if a packet beats the scanner. */
+	if ((!action && !nfn->flow_bytes) ||
+	        (nfn->flow_bytes && now - start > NATFLOW_SCAN_MAX_AGE))
+		goto release;
+	if (action)
+		WRITE_ONCE(nfn->sample_jiffies, now);
+	if (!natflow_fastnat_settle(nfn, now, start, action != NULL))
+		goto release;
+
+#if NATFLOW_HAVE_HW_OFFLOAD
+	if (action) {
+		const unsigned int high_bytes = NATFLOW_FF_SAMPLE_TIME * (4 * 1024 * 1024 / 8);
+		const unsigned int low_bytes = NATFLOW_FF_SAMPLE_TIME * (1024 * 1024 / 8);
+
+		if (nfn->flow_bytes >= high_bytes) {
+			if (hwnat && !READ_ONCE(nfn->hw_offloaded))
+				*action = NATFLOW_FF_TRY_OFFLOAD;
+		} else if (nfn->flow_bytes < low_bytes) {
+			*action = NATFLOW_FF_CLEAR_OFFLOAD;
+		}
 	}
+#endif
+release:
+	nfn->flow_bytes = 0;
 	memset(nfn->speed_bytes, 0, sizeof(nfn->speed_bytes));
 	memset(nfn->speed_packets, 0, sizeof(nfn->speed_packets));
-	natflow_offload_keepalive(nfn - natflow_fast_nat_table, bytes, packets,
-	                          recent ? speed_bytes : NULL, recent ? speed_packets : NULL, 0, now);
-#if NATFLOW_HAVE_HW_OFFLOAD
-	if (bytes >= high_bytes) {
-		if (hwnat && !READ_ONCE(nfn->hw_offloaded))
-			*action = NATFLOW_FF_TRY_OFFLOAD;
-	} else if (bytes < low_bytes) {
-		*action = NATFLOW_FF_CLEAR_OFFLOAD;
+	per_cpu_ptr(&natflow_scans, nfn->owner_cpu - 1)->pending--;
+	smp_store_release(&nfn->owner_cpu, 0);
+}
+
+static void natflow_fastnat_scan_batch(struct natflow_fastnat_scan *scan, bool drain)
+{
+	unsigned long now = jiffies;
+	u16 magic = atomic_read_acquire(&natflow_path_magic) & NATFLOW_PATH_MAGIC_MASK;
+	unsigned int i, end = min_t(unsigned int, scan->cursor + NATFLOW_SCAN_BATCH,
+	                            NATFLOW_FASTNAT_TABLE_SIZE);
+
+	rcu_read_lock();
+	for (i = scan->cursor; i < end && scan->pending; i++) {
+		natflow_fastnat_node_t *nfn = &natflow_fast_nat_table[i];
+
+		if (READ_ONCE(nfn->owner_cpu) != scan->cpu + 1)
+			continue;
+		if (drain || !nfn->flow_bytes || READ_ONCE(nfn->magic) != magic ||
+		        now - nfn->sample_jiffies >= NATFLOW_SCAN_AGE)
+			natflow_fastnat_sample(nfn, now, NULL);
 	}
+	rcu_read_unlock();
+	scan->cursor = end % NATFLOW_FASTNAT_TABLE_SIZE;
+}
+
+static void natflow_fastnat_scan_work(struct work_struct *work)
+{
+	struct natflow_fastnat_scan *scan = container_of(work, struct natflow_fastnat_scan, work.work);
+
+	local_bh_disable();
+	if (scan->cpu == smp_processor_id() && READ_ONCE(scan->online) && scan->pending) {
+		natflow_fastnat_scan_batch(scan, false);
+		if (scan->pending)
+			schedule_delayed_work_on(scan->cpu, &scan->work, NATFLOW_SCAN_DELAY);
+	}
+	local_bh_enable();
+}
+
+static int natflow_fastnat_cpu_online(unsigned int cpu)
+{
+	struct natflow_fastnat_scan *scan = per_cpu_ptr(&natflow_scans, cpu);
+
+	WRITE_ONCE(scan->online, true);
+	return 0;
+}
+
+/* No new claims can start during a CPU drain. Run the same bounded chunks
+ * as the periodic worker, allowing softirqs between them.
+ */
+static long natflow_fastnat_drain_cpu(void *arg)
+{
+	struct natflow_fastnat_scan *scan = arg;
+	unsigned int i;
+
+	cancel_delayed_work_sync(&scan->work);
+	for (i = 0; i < NATFLOW_FASTNAT_TABLE_SIZE && scan->pending; i += NATFLOW_SCAN_BATCH) {
+		local_bh_disable();
+		natflow_fastnat_scan_batch(scan, true);
+		local_bh_enable();
+	}
+	return 0;
+}
+
+static int natflow_fastnat_cpu_offline(unsigned int cpu)
+{
+	struct natflow_fastnat_scan *scan = per_cpu_ptr(&natflow_scans, cpu);
+
+	WRITE_ONCE(scan->online, false);
+	return natflow_fastnat_drain_cpu(scan);
+}
+
+static void natflow_fastnat_drain_all(void)
+{
+	unsigned int cpu;
+
+#if NATFLOW_HAVE_CPUS_READ_LOCK
+	cpus_read_lock();
+#else
+	get_online_cpus();
+#endif
+	for_each_online_cpu(cpu) {
+		struct natflow_fastnat_scan *scan = per_cpu_ptr(&natflow_scans, cpu);
+
+		if (READ_ONCE(scan->pending))
+			work_on_cpu(cpu, natflow_fastnat_drain_cpu, scan);
+	}
+#if NATFLOW_HAVE_CPUS_READ_LOCK
+	cpus_read_unlock();
+#else
+	put_online_cpus();
+#endif
+}
+
+#if NATFLOW_HAVE_CPUHP_STATE
+static int natflow_scan_hp_state;
+#else
+static int natflow_scan_cpu_event(struct notifier_block *nb, unsigned long event, void *arg)
+{
+	unsigned int cpu = (unsigned long)arg;
+
+	switch (event & ~CPU_TASKS_FROZEN) {
+	case CPU_ONLINE:
+		natflow_fastnat_cpu_online(cpu);
+		break;
+	case CPU_DEAD:
+		natflow_fastnat_cpu_offline(cpu);
+		break;
+	}
+	return NOTIFY_OK;
+}
+
+static struct notifier_block natflow_scan_notifier = {
+	.notifier_call = natflow_scan_cpu_event,
+};
+#endif
+
+static int natflow_fastnat_scan_init(void)
+{
+	unsigned int cpu;
+
+	BUILD_BUG_ON(NR_CPUS > U16_MAX);
+	for_each_possible_cpu(cpu) {
+		struct natflow_fastnat_scan *scan = per_cpu_ptr(&natflow_scans, cpu);
+
+		scan->cpu = cpu;
+		INIT_DELAYED_WORK(&scan->work, natflow_fastnat_scan_work);
+	}
+#if NATFLOW_HAVE_CPUHP_STATE
+	natflow_scan_hp_state = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "net/natflow:online",
+	                        natflow_fastnat_cpu_online, natflow_fastnat_cpu_offline);
+	if (natflow_scan_hp_state < 0)
+		return natflow_scan_hp_state;
+#else
+	get_online_cpus();
+	for_each_online_cpu(cpu) {
+		natflow_fastnat_cpu_online(cpu);
+	}
+	__register_cpu_notifier(&natflow_scan_notifier);
+	put_online_cpus();
+#endif
+	return 0;
+}
+
+static void natflow_fastnat_scan_exit(void)
+{
+#if NATFLOW_HAVE_CPUHP_STATE
+	cpuhp_remove_state(natflow_scan_hp_state);
+#else
+	unsigned int cpu;
+
+	get_online_cpus();
+	__unregister_cpu_notifier(&natflow_scan_notifier);
+	for_each_online_cpu(cpu) {
+		natflow_fastnat_cpu_offline(cpu);
+	}
+	put_online_cpus();
 #endif
 }
 
@@ -1991,8 +2112,11 @@ static inline void natflow_fastnat_prepare_learn(natflow_t *nf, int dir,
 	if (action == NATFLOW_FF_TRY_OFFLOAD) {
 		if (nf->status & (NF_FF_ORIGINAL_OFFLOAD | NF_FF_REPLY_OFFLOAD))
 			return;
-		simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
-		simple_clear_bit(NF_FF_REPLY_CHECK_BIT, &nf->status);
+		/* Re-enter offload setup through the sampled direction. Rebuilding
+		 * the busy peer on every sample can starve bidirectional flows.
+		 */
+		simple_clear_bit(dir == NF_FF_DIR_ORIGINAL ? NF_FF_ORIGINAL_CHECK_BIT :
+		                 NF_FF_REPLY_CHECK_BIT, &nf->status);
 	} else if (action == NATFLOW_FF_CLEAR_OFFLOAD) {
 		/* Only the sampled direction fell below the offload threshold. */
 		if (dir == NF_FF_DIR_ORIGINAL) {
@@ -3249,7 +3373,8 @@ fastnat_check:
 									}
 #endif
 								} else {
-									/* nfn is ready, but nfn_i is not */
+									/* The peer CHECK can outlive its slot. Retry without backoff. */
+									natflow_fastnat_slot_failed(nf, !d, -EAGAIN);
 								}
 							} else {
 								/* nfn is not ready */
@@ -4395,7 +4520,8 @@ fastnat_check6:
 									}
 #endif
 								} else {
-									/* nfn is ready, but nfn_i is not */
+									/* The peer CHECK can outlive its slot. Retry without backoff. */
+									natflow_fastnat_slot_failed(nf, !d, -EAGAIN);
 								}
 							} else {
 								/* nfn is not ready */
@@ -5692,6 +5818,8 @@ int natflow_path_init(void)
 	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, ports) != 32);
 	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, dest) != 34);
 	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, keepalive_jiffies) != 64);
+	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, owner_cpu) != 84);
+	BUILD_BUG_ON(offsetof(natflow_route_t, outdev) != 32);
 	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, saddr6) != 128);
 	BUILD_BUG_ON(offsetof(struct natflow_fastnat_node_t, nat_daddr6) +
 	             sizeof(((struct natflow_fastnat_node_t *)0)->nat_daddr6) != 192);
@@ -5723,6 +5851,11 @@ int natflow_path_init(void)
 		goto natflow_async_init_failed;
 #endif
 
+#ifdef CONFIG_NETFILTER_INGRESS
+	ret = natflow_fastnat_scan_init();
+	if (ret)
+		goto scan_init_failed;
+#endif
 	vline_fwd_map_config_clear();
 	vline_fwd_map_config_apply();
 	need_conntrack();
@@ -5742,6 +5875,11 @@ int natflow_path_init(void)
 nf_register_hooks_failed:
 	unregister_netdevice_notifier(&natflow_netdev_notifier);
 register_netdevice_notifier_failed:
+#ifdef CONFIG_NETFILTER_INGRESS
+	synchronize_net();
+	natflow_fastnat_scan_exit();
+scan_init_failed:
+#endif
 #if NATFLOW_HAVE_ASYNC_HW_OFFLOAD
 	natflow_async_free();
 natflow_async_init_failed:
@@ -5766,6 +5904,10 @@ void natflow_path_exit(void)
 	disabled = 1;
 	nf_unregister_hooks(path_hooks, ARRAY_SIZE(path_hooks));
 	unregister_netdevice_notifier(&natflow_netdev_notifier);
+#ifdef CONFIG_NETFILTER_INGRESS
+	synchronize_net();
+	natflow_fastnat_scan_exit();
+#endif
 
 	if (natflow_netdev_wq) {
 		flush_workqueue(natflow_netdev_wq);

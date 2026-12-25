@@ -28,7 +28,7 @@ pre = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-typedef uint16_t __be16;
+typedef uint16_t u16, __be16;
 #define ETH_ALEN 6
 #define ETH_HLEN 14
 #define PPPOE_SES_HLEN 8
@@ -77,6 +77,7 @@ static struct net_device *dev_get_by_index_rcu(struct net *net, int ifindex)
 """
 
 tests = r"""
+_Static_assert(offsetof(natflow_route_t, outdev) == 32, "route device offset");
 _Static_assert(sizeof(natflow_t) == sizeof(legacy_t) + 8, "extension growth");
 _Static_assert(offsetof(natflow_t, app_id) == offsetof(legacy_t, app_id) + 8,
                "app moved after PPP");

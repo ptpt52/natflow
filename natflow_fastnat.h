@@ -13,6 +13,8 @@ struct sk_buff *natflow_prepare_gso(struct sk_buff *skb,
 
 #ifdef CONFIG_NETFILTER_INGRESS
 extern natflow_fastnat_node_t *natflow_fast_nat_table;
+bool natflow_fastnat_claim(u32 hash, u16 magic, struct sk_buff *skb,
+                           bool ipv6, __be32 ports, u8 proto);
 #if NATFLOW_HAVE_HW_OFFLOAD
 extern struct net_device __rcu *natflow_ppe_dev;
 #endif

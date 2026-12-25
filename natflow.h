@@ -275,7 +275,8 @@ struct natflow_fastnat_node_t {
 		unsigned int _pad3[2];
 	};
 	unsigned int flow_bytes;
-	unsigned int flow_packets;
+	/* Zero when idle, otherwise the CPU number + 1. Sum packet bins at settlement. */
+	u16 owner_cpu;
 	unsigned int speed_bytes[4];
 	unsigned int speed_packets[4];
 	__wsum csum_diff_addr;

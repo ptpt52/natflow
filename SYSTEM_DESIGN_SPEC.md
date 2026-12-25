@@ -517,7 +517,7 @@ simple QoS 是首个 userinfo hotplug consumer：
 - `kickall` 通过 conntrack core cleanup iterator 同步删除 `init_net` 中除
   fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`) 外的所有
   已确认 conntrack，数据效果等价于带上述保留 predicate 的 `conntrack -F`。
-- 启用 PATH 时，清理遍历后递增 path magic 并等待在途网络处理退出。QCA/ZTE 在遍历前暂停新提交并同步排空，失败时恢复提交并直接返回错误。传统硬件项通过保活校验路径版本。
+- 启用 PATH 和 ingress 时，清理前暂停新软件计数批次和异步硬件提交，等待在途网络处理退出。QCA/ZTE 同步排空失败时恢复提交并返回错误。成功后由有待结算流量的在线 CPU 在遍历前分别回写仍能匹配到原连接且未超过 8 秒的软件增量。遍历后递增 path magic，等待在途网络处理退出再恢复。传统硬件项通过保活校验路径版本。
 - 删除 predicate 只检查 conntrack 自身的 status；关联到 fakeuser 的普通业务
   conntrack 仍会删除，fakeuser 对象本身保留。
 - cleanup API 的跨内核差异由 `natflow_compat.h` 版本宏收敛：旧接口使用
@@ -705,7 +705,7 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 - `l2_head_len`：二层头长度；PPP/RAW 等可能为 0。
 - `ifname_group`：出口设备是否在 ifname group。
 - `ttl_in`：IPv4 TTL 或 IPv6 hop-limit 入值，用于区分 bridge/route 转发。
-- `outdev`：出口 `net_device` 指针。
+- `outdev` 为出口 `net_device` 指针，偏移 32。
 
 ### 10.2 `natflow_t`
 
@@ -768,7 +768,8 @@ fastnat 哈希表节点，cacheline 对齐，保存：
 - `flags` 保存地址族、TCP/UDP、bridge 和出口封装标志。`FASTNAT_L2_FWD` 允许复用 L2 头，`FASTNAT_L3_FWD` 允许复用 IP 地址和端口。`hw_offloaded` 单独记录硬件接管状态。完整 L2 头和长度保存在会话的 `rroute[]` 中。
 - 原始 tuple、NAT 后 tuple、IPv6 地址。
 - `h_dest`、`h_source`、PPPoE SID、路径 MTU 位于前 64 字节。源、目的 MAC 分别按 `ETH_ALEN` 读写。
-- `flow_bytes/packets`、`speed_bytes/packets`、硬件 offload keepalive 信息。
+- `flow_bytes` 用于采样阈值判断。每个原始 skb 同时更新一组 `speed_bytes[]`、`speed_packets[]`。结算时先将四个包数桶相加，速率窗口过期也保留累计包数。
+- `u16 owner_cpu` 位于偏移 84，复用原总包数字段的空间。零表示空闲，非零值为归属 CPU 编号加一。节点内没有连接指针，无需为软件结算另建按槽索引的数组。
 - `csum_diff_addr`、`csum_diff_all`：建表预计算的 IP 地址伪首部一补数校验和差值与含端口总差值。节点字段占 192 字节，由 `BUILD_BUG_ON` 约束 64/128/192 字节边界及对齐后的大小。keepalive 通过 conntrack 关联的 fakeuser 回写用户统计。
 
 表大小：
@@ -788,14 +789,14 @@ hash 和冲突模型：
 - 2-way 平台最多检查 `base`、`base + 1`；4-way 平台最多检查 `base` 到 `base + 3`。
 - 冲突处理不是链表、开放寻址全表探测或动态扩容；只能在固定相邻窗口中使用空槽、过期槽或同 tuple 槽。
 - 若固定窗口内都是未过期且不同 tuple 的节点，该方向不能写入 fastnat 表；双向流要求 original/reply 两个方向都获得可用节点。
-- 软件转发按同一方向的包由一个 CPU 处理设计。活跃槽持续刷新，其他 tuple 只能复用空槽或已过期的槽。每个桶用一个独立的位标记正在建表，IPv4/IPv6 共用。16K 项、4 路时位图占 512 字节。转发、采样和按 tuple 失效直接访问节点，复用时在途包仍可能读到正在改写的出口或记到新槽中。
+- IPv4/IPv6 共用每桶一个忙位，16K 项、4 路时位图占 512 字节。建表与认领新批次互斥。只要归属标记非零，建表者就不能覆盖该槽。按 tuple 撤销路径可以立即使其失效，计数仍归原批次。后续普通命中和结算不取桶忙位。
 - `natflow_offload_keepalive()` 和硬件 offload 路径用保存的 hash 回查节点，因此 hash/way 语义是软件 fast path 与硬件 offload 的共享契约。
 
 超时：
 
 - `NATFLOW_FF_TIMEOUT_HIGH = 30s`。
 - `NATFLOW_FF_TIMEOUT_LOW = 25s`。
-- `NATFLOW_FF_SAMPLE_TIME = 2s`。单槽累计到 2 GiB 后下一个命中提前采样，防止 32 位计数回绕。采样先取出并清空窗口，即使没有关联用户也不跨周期累积。
+- `NATFLOW_FF_SAMPLE_TIME = 2s`。单槽累计到 2 GiB 后下一个命中提前采样，防止 32 位计数回绕。采样和后台补账均在回写后清空窗口，即使没有关联用户也不跨周期累积。
 - `NATFLOW_FF_JIFFIES_REFRESH = max(HZ / 4, 1)`：软件 fastnat 成功准备出口时节流刷新 `nfn->jiffies`。`cmpxchg` 仅更新仍等于查表时读值的时间戳。2 秒采样窗口按实际 jiffies 计算。
 
 ### 10.5 fakeuser 与认证数据
@@ -903,12 +904,14 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 
 ### 12.2 命中阶段
 
-下表区分槽位活动时间、统计采样和建表失败时间。它们由报文驱动，空闲流不会由这三项检查启动定时发包或建表。
+下表区分槽位活动时间、报文触发的采样、后台补账和建表失败退避。后台扫描只结算已处理的流量。
 
 | 触发条件 | 处理 | 观察边界 |
 | --- | --- | --- |
 | 已发布槽位命中 | 准备好出口后按约四分之一秒间隔刷新活动时间 | 当前方向软件命中允许恰好 25 秒，刷新对端要求年龄小于 25 秒。其他元组需等空槽或年龄超过 30 秒 |
-| 距上次采样满 2 秒，或单向槽累计已达 2 GiB | 下一次有效命中先提取并清空旧计数，再回写累计量和有效速率，当前包交给依赖 conntrack 的路径 | 不为每包查找用户。有效保活会复核用户封禁和限速 |
+| 距上次采样满 2 秒，或单向槽累计已达 2 GiB | 归属 CPU 的下一次有效命中回写累计量和有效速率，清空旧计数，当前包交给依赖 conntrack 的路径 | 有效保活会复核用户封禁和限速 |
+| 采样年龄在 3 至 8 秒之间，含两端 | 归属 CPU 扫到该槽时尝试最后一次统计回写并释放批次 | 无需下一包。保持活动、保活和采样时间，跳过策略和卸载决策 |
+| 未结算计数的采样年龄超过 8 秒 | 放弃这批增量，清空计数并释放归属 | 即使报文先于扫描到达或触发强制排空也不再补账。与 25 秒转发有效期独立 |
 | 同桶建表竞争 `-EAGAIN` | 清失败方向的 CHECK | 后续符合条件的包可重试，不因竞争启动桶满退避 |
 | 桶满 `-ENOSPC` | 只清失败方向的 CHECK，连接进入退避 | 以整秒计数差达 8 为门槛。持续流量通常等约 7～8 秒，稀疏流等下一个符合条件的包 |
 | 硬件下发失败且两方向已检查 | 退避到期后重新开放一个方向检查 | 保留已有软件转发能力，硬件是否下发仍受平台和策略约束 |
@@ -926,7 +929,7 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
    - 跳过已有 nfct 的包。
    - 处理线性/非线性/GSO 限制。
 5. IPv4 和 IPv6 分别调用独立的 `natflow_fastnat_ingress4/6()`，与 conntrack 和 vline 的大函数隔开。两者内联同一份命中逻辑，地址族为编译期常量。按 tuple 计算 hash，在 2 或 4 个 slot 中匹配地址族、地址、端口和协议。
-6. 校验 `magic` 后先检查超时，再检查入口 ifindex。已老化的同一 tuple 即使从新端口到达也会触发反方向出口重学。TCP FIN/RST 命中有效入口时进入关闭处理。当 `jiffies - sample_jiffies` 的无符号差值达到两秒时，更新采样时间并回写统计。软件命中和软件保活都接受年龄恰好 25 秒的当前槽，保活刷新对端槽要求其年龄小于 25 秒。
+6. 校验 `magic` 后先检查超时，再检查入口 ifindex。已老化的同一 tuple 即使从新端口到达也会触发反方向出口重学。TCP FIN/RST 命中有效入口时进入关闭处理。其余包先确认或认领本方向的计数批次，只有归属 CPU 可以进入软件采样和快表转发。软件命中允许当前槽年龄恰好 25 秒，保活刷新对端槽要求其年龄小于 25 秒。
 7. 直接读取出口、NAT tuple 和校验和差值并准备报文。出口设备为空时交回慢路径。通过 TTL/hop-limit 检查后，仅对需要修改 L3/L4 的 skb 执行 `skb_try_make_writable()`。GSO MSS 钳制在克隆 skb 上先解除 `skb_shinfo` 共享。纯桥转发且地址、端口保持时跳过 L3/L4 可写化。
 8. 软件命中的单个非 GSO skb 若不带 VLAN 标签、出口不添加标签、需要重写普通 Ethernet 头，且头部可写、空间足够，则直接填充 Ethernet 头，按添加头部前的长度记账后发送。其他情况保留通用出口处理。
 9. GSO 包先检查是否为 TCP 且出口头长度为 `ETH_HLEN`，再检查出口及 VLAN 能力。IPv4 使用 `NETIF_F_TSO`，IPv6 使用 `NETIF_F_TSO6`，校验和能力也按地址族检查。需要软件分段时，在重建封装前执行。
@@ -941,7 +944,17 @@ PPPoE 包同步更新 length。转换失败时调用方丢弃当前包。
 
 - 依赖 conntrack 的 IPv4/IPv6 出口共用 GSO 判定。软件分段在逐段封装和 QoS 发送前完成。启用 ingress 时，逐段出口可更新 PPPoE 长度并补账，分段期间保留入口设备指针供 PPP RX 补账判断使用。
 - 软件命中以 `NATFLOW_FF_SAMPLE_TIME = 2s` 或累计 2 GiB 为采样门槛，批量向 conntrack、用户和适用的设备回写累计量，再把当前包交给依赖 conntrack 的转发路径。
+- 达到硬件卸载门槛时，先清除采样方向的 CHECK，保留有效对端槽及其未结算批次。双向校验发现对端五元组或路径版本不匹配、槽龄达到 25 秒时，按 `-EAGAIN` 只清除对端 CHECK，不触发桶满退避。建表顺序为正向、反向。正向发现反向失效时可在同一轮补建，反向发现正向失效时等下次建表机会。硬件下发仍要求双向槽有效。
 - 依赖 conntrack 的转发路径发现双向累计包数对 256 取余等于 63 时，当前包继续由原生协议栈处理。该检查需要 conntrack accounting 扩展。
+
+#### 软件快表批次的归属和结算
+
+1. 每方向独立认领。首包尝试取得桶忙位，复核地址族、五元组、路径版本、入口和年龄后写入归属 CPU。冲突、其他 CPU 已认领或正在清表时，当前包回到依赖 conntrack 的路径。批次期间不持有连接引用。同 CPU 后续命中直接累计。
+2. 有待处理批次时启动本地 delayed work。每轮最多检查 256 个节点的 `owner_cpu`，只处理归属本 CPU 的节点。有剩余批次时约 20 ms 后继续。16K 槽扫描一圈名义间隔约 1.28 秒，实际受时钟粒度和调度影响。转发和本地扫描都在禁止 BH 的上下文中处理计数。
+3. 按 `now - sample_jiffies` 的无符号差值计龄。普通后台补账只在 [3, 8] 秒内执行。路径失效、CPU 下线、模块卸载和 `conntrackinfo_ctl kickall` 可以提前结算。空批次和超窗批次直接释放，避免无效查找。
+4. 软件采样和最后一次补账都按节点五元组临时查找 conntrack。连接缺失、正在销毁或会话缺失时放弃增量并撤销仍有效的旧路径。槽位归属只保护计数与发布，无法区分同一五元组先后对应的连接。外部删除后立即重建同一五元组时，旧转发信息和未结算增量可能影响新连接。
+5. 累计量回写已有的 conntrack accounting 扩展及仍有效的关联用户。速率仅合并未过期的时间桶。路径版本仍匹配时才尝试补记 PPP 和 VLAN。即时释放查找引用，清空批次计数后以 release 语义清除 CPU 归属。发布者和下一批次用 acquire 语义确认槽已释放。
+6. 后台补账仅复用 keepalive 的查找和统计逻辑，不续期、不更改采样时间、不重新建表。外部删除或极短超时可能令尾量无法回写，硬件增量仍由后端上报。CPU 下线和模块卸载停止新增批次后排空，4.10 起使用 CPU 热插拔状态回调，旧内核在 CPU 停机后由通知回调接管。
 
 <a id="ppe-reinject"></a>
 
@@ -972,7 +985,7 @@ MTK 接收端应开启 **RX VLAN stripping**，回注标签由 skb 元数据携�
 4. TCP 必须 established；UDP 可建表。
 5. 双向 route 都已经 `OK` 且 magic 匹配。
 6. 未触发 `delay_pkts`、PMTU、TTL、QoS、ifname group、用户认证等阻断条件。
-7. 建表或重学在扫描前用 `test_and_set_bit_lock()` 尝试取得本桶的建表位。同桶已有建表者时返回 `-EAGAIN`，调用方清除本方向的检查位，后续包可以重试。取得建表位后选择首个空槽、过期槽或同地址族且同 tuple 的槽，写入原始 tuple、NAT tuple 和预计算校验和差值。使用空槽、过期槽或路径版本改变时重置采样时间和计数。同版本的有效匹配槽重学时保留采样窗口。
+7. 建表或重学在扫描前用 `test_and_set_bit_lock()` 尝试取得本桶忙位。优先选取同地址族且同 tuple 的槽，否则取首个无归属的空槽或过期槽。桶忙、匹配槽仍有归属或仅有的过期槽尚未结算时返回 `-EAGAIN`，调用方清除本方向的检查位，后续包可以重试。写入原始 tuple、NAT tuple 和预计算校验和差值。使用空槽、过期槽或路径版本改变时重置采样时间。同版本的有效匹配槽重学时保留采样时间。
 8. 保存出口设备、入口 ifindex、路径 MTU、MAC、VLAN/PPPoE 和 bridge/noarp 标志。地址及端口保持时允许复用 L3 头。双向 MAC 可逆且封装一致时允许复用 L2 头。
 9. 写入后检查连接存活、TCP 已建立状态和用户封禁状态。检查失败时按当前方向的 tuple 查找并使匹配槽过期，供后续重试。建表位在写入和策略复核完成后用 `clear_bit_unlock()` 释放，桶满返回 `-ENOSPC` 时也释放。
 10. 尝试硬件 offload；失败则设置 fail bit，约 8 秒后重试。
@@ -1139,8 +1152,8 @@ PPPoE 支持物理 WAN 和直接挂在该端口的 macvlan。客户端通过 PPP
   就不统计”的明确取舍。一般 netdev unregister、QCA 设备事件及其他既有路径
   失效机制仍按原规则工作。
 - 软件沿用现有 IP bytes，硬件沿用后端 bytes/packets，不猜测硬件封装开销。
-  无计数资源的硬件无法靠此 helper 补全流量；现有采样/撤流未上报的尾量
-  也没有全量保证。不修改 PPP 私有 last_xmit/last_recv。宿主回归入口为
+  软件后台补账要求路径和设备仍有效，硬件撤流时未上报的增量无法补全。
+  不修改 PPP 私有 last_xmit/last_recv。宿主回归入口为
   `python3 tests/test-ppp-accounting.py`；设备流量、并发与重拨仍须实机验证。
 
 AN758x 的配套内核 ABI 通过 `NATFLOW_OFFLOAD_AIROHA_NPU` 开放同名无线开关：

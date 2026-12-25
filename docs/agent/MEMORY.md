@@ -40,7 +40,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 | `natflow_qos.c/.h` | QoS 有界缓存、发送时间预约和定时 softirq 放行；软件快路径出口和慢路径 POST_ROUTING continuation 共用。 |
 | `natflow_urllogger.c/.h` | Legacy URL consumer；通过 `natflow_urllogger_consume_host_view()` 消费 L7 host view，处理 URL record、Host ACL、DPI classify 和 ACL 回复策略，保留 HTTP Host/URI、TLS/QUIC SNI 的 URL 记录、URL store、Host ACL、302/RST 动作和 sysctl 资源。`/dev/natflow_urllogger_queue` 只允许一个 reader；没有 reader 或 reader 未写入正数 `cache=N` 时 URL/SNI record 在 ACL/DPI 处理后直接丢弃，不缓存到 URL store。 |
 | `natflow_zone.c/.h` | LAN/WAN zone 规则、设备 zone 标记、zone notifier。 |
-| `natflow_conntrack.c/.h` | conntrack 快照、可选 DPI 分类和 init_net 清表。kickall 保留 fakeuser 和 NATCAP peer，先排空异步卸载，遍历后作废软件快表。 |
+| `natflow_conntrack.c/.h` | conntrack 快照、可选 DPI 分类和 init_net 清表。kickall 保留 fakeuser 和 NATCAP peer，先排空异步卸载和软件计数，遍历后作废软件快表。 |
 | `natflow_compat.h` | 跨内核版本 API 差异兼容。 |
 | `natflow_control.h` | 普通控制设备和事件队列共用半行解析与同 open 写锁，seq 设备使用独立读缓冲。 |
 | `docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md` | DPI/L7 实现阶段的每步自审基线，覆盖 legacy URL/Host ACL、conntrack layout、fast path gate 和 DPI ABI。 |
@@ -102,7 +102,10 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - 路由非 GSO 包超出路径 MTU 时在改写前回退。桥接跳过这项限制，TCP GSO 按路径 MTU 派生 MSS。`NETDEV_CHANGEMTU` 推进全局 path magic。
 - path 默认关闭，通常通过 `/dev/natflow_ctl` 的 `disabled=0` 开启。
 - `CONFIG_NATFLOW_PATH` 控制 fast path、vline/relay 和硬件 offload 相关能力。
-- `natflow_fastnat_node_t` 保留 64/128/192 字节布局。网络序端口对与源、目的端口字段重叠，查表须保持软件和硬件 hash 一致，回归见 `tests/test-fastnat-hash.py`。软件快表按单方向单 CPU 处理。每桶一个非阻塞建表位，从选槽前持有到写入和策略复核结束，竞争返回 `-EAGAIN`，允许该方向重试。转发和采样直接读取槽，持续转发刷新活动时间。在途读包和记账可能与槽复用重叠。独立的 `sample_jiffies` 用无符号差值触发两秒采样，单槽累计 2 GiB 时提前结算。IPv4/IPv6 校验地址族，先判超时再判入口 ifindex，以便老化流迁移后重学。软件命中和软件保活接受恰好 25 秒的当前槽，保活刷新对端槽要求小于 25 秒。
+- `natflow_fastnat_node_t` 保留 64/128/192 字节布局。网络序端口对与源、目的端口字段重叠，保持软件和硬件 hash 一致。IPv4/IPv6 校验地址族，先判超时再判入口 ifindex。当前方向软件命中接受恰好 25 秒，保活刷新对端要求小于 25 秒。
+- 节点 `owner_cpu` 位于偏移 84，零表示空闲，否则为 CPU 编号加一。总包数在合并速度前对四个 `speed_packets` 求和。建表与认领共用非阻塞桶忙位，同 tuple 优先匹配，归属释放前不可覆盖。只有归属 CPU 可以累计和结算本方向，其他 CPU 回到依赖 conntrack 的路径。
+- 报文采样仍按 2 秒或 2 GiB 触发。每个有待结算批次的 CPU 约每 20 ms 扫描 256 个节点。以 `sample_jiffies` 计龄，普通后台补账窗口为闭区间 [3, 8] 秒。失效、CPU 下线、卸载和 `conntrackinfo_ctl kickall` 可提前结算。超过 8 秒丢弃尾量，25 秒只用于转发有效期。补账不续期。批次不持有连接引用，结算时按五元组临时查找，外部删除后立即复用相同五元组不保证隔离。回归见 `tests/test-speed.py`。
+- `TRY_OFFLOAD` 先清采样方向的 CHECK，双向校验失败时仅重试失效的对端，按 `-EAGAIN` 处理。保留有效且有 CPU 归属的对端槽，避免持续双向流量反复重建失败。回归见 `tests/test-fastnat-expiry.py`。
 - 用户速率统计统一按完整 jiffies 计算 2 秒窗口，字节桶为 64 位，输出保持 u32。读取当前窗口之前的第二个窗口，空闲后的过期采样仅结算累计量。
 - `AUTH_BLOCK` 和 TCP 关闭处理按完整 tuple 和路径版本查找并撤销匹配槽。建表写入后复核用户和 TCP 状态。写入与失效同时发生时，两者均按各自所见的节点处理。FIN/RST 漏清时允许软件槽按最后刷新时间自然老化，后续流量或保活可续期。
 - 用户限速与 QoS 规则共用连接的 token 标记。保活在回写后使受限连接双向快表过期，取消用户限速时须保留规则约束。
