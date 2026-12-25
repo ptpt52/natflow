@@ -19,6 +19,8 @@ src_install:
 		natflow_control.h \
 		natflow_conntrack.c \
 		natflow_conntrack.h \
+		natflow_history.c \
+		natflow_history.h \
 		natflow_dpi.c \
 		natflow_dpi.h \
 		natflow.h \

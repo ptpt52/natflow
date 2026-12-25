@@ -73,6 +73,38 @@ original_enable=$(field enable) || fail "missing control field: enable"
 	fail "invalid enable state: $original_enable"
 expect_field catalog_revision 3
 expect_field catalog_apps 45
+ct_final=$(field ct_final) || fail "missing control field: ct_final"
+case "$ct_final" in
+ready)
+	for key in matched unknown pending no_user bad_direction no_acct \
+		upload_packets upload_bytes download_packets download_bytes; do
+		value=$(field "ct_final_$key") || fail "missing control field: ct_final_$key"
+		case "$value" in
+		''|*[!0-9]*) fail "invalid ct_final_$key: $value" ;;
+		esac
+	done
+	;;
+unsupported|busy) ;;
+*) fail "invalid ct_final status: $ct_final" ;;
+esac
+
+history=$(field history_available) || fail "missing history_available"
+case "$history" in
+1)
+	expect_field ct_final ready
+	for key in enable allocated generation capacity entries insert_failed chain_full \
+		overflow_upload_packets overflow_upload_bytes overflow_download_packets overflow_download_bytes; do
+		value=$(field "history_$key") || fail "missing control field: history_$key"
+		case "$value" in
+		''|*[!0-9]*) fail "invalid history_$key: $value" ;;
+		esac
+	done
+	history_enable=$(field history_enable)
+	history_generation=$(field history_generation)
+	;;
+0) ;;
+*) fail "invalid history_available: $history" ;;
+esac
 
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -86,6 +118,9 @@ for removed_command in \
 	"rules_commit" \
 	"rules_abort" \
 	"rules_clear" \
+	"history_capacity=65" \
+	"history_enable=2" \
+	"history_clear_invalid" \
 	"__natflow_invalid_command__"; do
 	if write_cmd "$removed_command" 2>/dev/null; then
 		fail "removed or unknown command unexpectedly succeeded: $removed_command"
@@ -98,6 +133,11 @@ write_cmd enable=1
 expect_field enable 1
 write_cmd events_clear
 expect_field context_cleared_acct_limit 0
+expect_field ct_final "$ct_final"
+if [ "$history" = 1 ]; then
+	expect_field history_enable "$history_enable"
+	expect_field history_generation "$history_generation"
+fi
 
 write_cmd "enable=$original_enable"
 printf 'PASS: DPI static control smoke test\n'

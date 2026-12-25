@@ -36,10 +36,12 @@
 #include <net/netfilter/nf_conntrack_helper.h>
 #include <net/netfilter/nf_conntrack_extend.h>
 #include <net/netfilter/nf_conntrack_acct.h>
+#include <net/ipv6.h>
 #include "natflow.h"
 #include "natflow_control.h"
 #include "natflow_common.h"
 #include "natflow_conntrack.h"
+#include "natflow_history.h"
 #include "natflow_dpi.h"
 #include "natflow_path.h"
 
@@ -235,31 +237,203 @@ static const char* l4proto_name(u16 proto)
 
 
 #ifdef CONFIG_NATFLOW_DPI
+const char * const natflow_flow_states[] = {
+	[NATFLOW_FLOW_UNTRACKED] = "untracked",
+	[NATFLOW_FLOW_MATCHED] = "matched",
+	[NATFLOW_FLOW_UNKNOWN] = "unknown",
+	[NATFLOW_FLOW_PENDING] = "pending",
+};
+
+static enum natflow_flow_state natflow_flow_state(unsigned int app_id, unsigned int status)
+{
+	if (app_id)
+		return NATFLOW_FLOW_MATCHED;
+	if (status & NF_FF_L7_DPI_PACKET_DONE)
+		return NATFLOW_FLOW_UNKNOWN;
+	if (status & NF_FF_DPI_USE)
+		return NATFLOW_FLOW_PENDING;
+	return NATFLOW_FLOW_UNTRACKED;
+}
+
+/* In-flight packets may still finish classification after hash removal. */
+static enum natflow_flow_state natflow_ct_dpi_state(struct nf_conn *ct, unsigned int *app_id)
+{
+	const natflow_t *nf = natflow_session_get_safe(ct);
+	unsigned int status;
+
+	if (!nf) {
+		*app_id = NATFLOW_DPI_APP_UNKNOWN;
+		return NATFLOW_FLOW_UNTRACKED;
+	}
+	spin_lock_bh(&ct->lock);
+	*app_id = nf->app_id;
+	status = READ_ONCE(nf->status);
+	spin_unlock_bh(&ct->lock);
+	return natflow_flow_state(*app_id, status);
+}
+
 static unsigned int conntrackinfo_print_dpi(char *buf, struct nf_conn *ct)
 {
-	natflow_t *nf = natflow_session_get_safe(ct);
-	unsigned int app_id = NATFLOW_DPI_APP_UNKNOWN;
-	unsigned int status = 0;
-	const char *state;
-
-	if (nf) {
-		/* Pair the result with the completion bits from the same update. */
-		spin_lock_bh(&ct->lock);
-		app_id = nf->app_id;
-		status = READ_ONCE(nf->status);
-		spin_unlock_bh(&ct->lock);
-	}
-	if (app_id)
-		state = "matched";
-	else if (status & NF_FF_L7_DPI_PACKET_DONE)
-		state = "unknown";
-	else if (status & NF_FF_DPI_USE)
-		state = "pending";
-	else
-		state = "untracked";
+	unsigned int app_id;
+	enum natflow_flow_state state = natflow_ct_dpi_state(ct, &app_id);
 
 	return sprintf(buf, "app_id=%u category_id=%u dpi_state=%s ",
-	               app_id, natflow_dpi_category_by_id(app_id), state);
+	               app_id, natflow_dpi_category_by_id(app_id),
+	               natflow_flow_states[state]);
+}
+#endif
+
+#if defined(CONFIG_NATFLOW_DPI) && defined(NF_CT_UNLINK_API_VERSION) && NF_CT_UNLINK_API_VERSION == 1
+static const struct nf_ct_unlink_api *natflow_unlink_api;
+static const char *natflow_final_status = "unsupported";
+static atomic64_t natflow_final_count[ARRAY_SIZE(natflow_flow_states)];
+static atomic64_t natflow_final_no_user, natflow_final_no_acct, natflow_final_bad_direction;
+static atomic64_t natflow_final_upload_packets, natflow_final_upload_bytes;
+static atomic64_t natflow_final_download_packets, natflow_final_download_bytes;
+
+/* A dying fakeuser still has its original address while the master chain
+ * owns it. Never revive it or look up a replacement user by address.
+ */
+static bool natflow_final_user(const struct nf_conn *ct, struct natflow_final_flow *flow)
+{
+	const struct nf_conn *user = READ_ONCE(ct->master);
+	const struct nf_conntrack_tuple *tuple;
+
+	if (user && !(READ_ONCE(user->status) & IPS_NATFLOW_USER))
+		user = READ_ONCE(user->master);
+	if (!user || !(READ_ONCE(user->status) & IPS_NATFLOW_USER))
+		return false;
+
+	tuple = &user->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
+	flow->family = tuple->src.l3num;
+	if (flow->family == AF_INET)
+		flow->user_ip.ip = tuple->src.u3.ip;
+	else if (flow->family == AF_INET6)
+		flow->user_ip.in6 = tuple->src.u3.in6;
+	else
+		return false;
+	return true;
+}
+
+static bool natflow_final_source(const struct natflow_final_flow *flow,
+                                 const struct nf_conntrack_tuple *tuple)
+{
+	if (tuple->src.l3num != flow->family)
+		return false;
+	if (flow->family == AF_INET)
+		return flow->user_ip.ip == tuple->src.u3.ip;
+	return ipv6_addr_equal(&flow->user_ip.in6, &tuple->src.u3.in6);
+}
+
+static void natflow_final_account(const struct natflow_final_flow *flow)
+{
+	atomic64_inc(&natflow_final_count[flow->state]);
+	atomic64_add(flow->upload_packets, &natflow_final_upload_packets);
+	atomic64_add(flow->upload_bytes, &natflow_final_upload_bytes);
+	atomic64_add(flow->download_packets, &natflow_final_download_packets);
+	atomic64_add(flow->download_bytes, &natflow_final_download_bytes);
+	natflow_history_account(flow);
+}
+
+/* Both tuples are unlinked. The table reference still pins ct and its
+ * masters. Sample each counter once, with no catch-up at the last put.
+ */
+static void natflow_ct_unlink(struct nf_conn *ct)
+{
+	const struct nf_conntrack_tuple *orig = &ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
+	const struct nf_conntrack_tuple *reply = &ct->tuplehash[IP_CT_DIR_REPLY].tuple;
+	const struct nf_conn_acct *acct;
+	struct natflow_final_flow flow = {};
+	bool orig_user, reply_user;
+	int upload;
+
+	if (!net_eq(nf_ct_net(ct), &init_net) ||
+	        (READ_ONCE(ct->status) & (IPS_NATFLOW_USER | IPS_NATCAP_PEER)) ||
+	        (orig->dst.protonum != IPPROTO_TCP && orig->dst.protonum != IPPROTO_UDP))
+		return;
+	flow.state = natflow_ct_dpi_state(ct, &flow.app_id);
+	if (flow.state == NATFLOW_FLOW_UNTRACKED)
+		return;
+	if (!natflow_final_user(ct, &flow)) {
+		atomic64_inc(&natflow_final_no_user);
+		return;
+	}
+	orig_user = natflow_final_source(&flow, orig);
+	reply_user = natflow_final_source(&flow, reply);
+	if (orig_user == reply_user) {
+		atomic64_inc(&natflow_final_bad_direction);
+		return;
+	}
+	acct = nf_conn_acct_find(ct);
+	if (!acct) {
+		atomic64_inc(&natflow_final_no_acct);
+		return;
+	}
+	upload = orig_user ? IP_CT_DIR_ORIGINAL : IP_CT_DIR_REPLY;
+	flow.upload_packets = atomic64_read(&acct->counter[upload].packets);
+	flow.upload_bytes = atomic64_read(&acct->counter[upload].bytes);
+	flow.download_packets = atomic64_read(&acct->counter[!upload].packets);
+	flow.download_bytes = atomic64_read(&acct->counter[!upload].bytes);
+	natflow_final_account(&flow);
+}
+
+static void natflow_ct_unlink_init(void)
+{
+	const struct nf_ct_unlink_api *api = symbol_get(nf_ct_unlink_api);
+
+	if (!api)
+		return;
+	if (api->version != NF_CT_UNLINK_API_VERSION || !api->register_cb || !api->unregister_cb)
+		goto put_api;
+	if (api->register_cb(natflow_ct_unlink)) {
+		natflow_final_status = "busy";
+		goto put_api;
+	}
+	natflow_unlink_api = api;
+	natflow_final_status = "ready";
+	natflow_history_init();
+	return;
+put_api:
+	symbol_put(nf_ct_unlink_api);
+}
+
+static void natflow_ct_unlink_exit(void)
+{
+	if (natflow_unlink_api) {
+		natflow_unlink_api->unregister_cb(natflow_ct_unlink);
+		natflow_history_exit();
+		symbol_put(nf_ct_unlink_api);
+	}
+}
+
+void natflow_ct_final_show(struct seq_file *m)
+{
+	unsigned int i;
+
+	seq_printf(m, "ct_final=%s\n", natflow_final_status);
+	if (!natflow_unlink_api)
+		return;
+	for (i = NATFLOW_FLOW_MATCHED; i < ARRAY_SIZE(natflow_flow_states); i++)
+		seq_printf(m, "ct_final_%s=%llu\n", natflow_flow_states[i],
+		           (unsigned long long)atomic64_read(&natflow_final_count[i]));
+	seq_printf(m, "ct_final_no_user=%llu\nct_final_bad_direction=%llu\nct_final_no_acct=%llu\n"
+	           "ct_final_upload_packets=%llu\nct_final_upload_bytes=%llu\n"
+	           "ct_final_download_packets=%llu\nct_final_download_bytes=%llu\n",
+	           (unsigned long long)atomic64_read(&natflow_final_no_user),
+	           (unsigned long long)atomic64_read(&natflow_final_bad_direction),
+	           (unsigned long long)atomic64_read(&natflow_final_no_acct),
+	           (unsigned long long)atomic64_read(&natflow_final_upload_packets),
+	           (unsigned long long)atomic64_read(&natflow_final_upload_bytes),
+	           (unsigned long long)atomic64_read(&natflow_final_download_packets),
+	           (unsigned long long)atomic64_read(&natflow_final_download_bytes));
+}
+#else
+static inline void natflow_ct_unlink_init(void) {}
+static inline void natflow_ct_unlink_exit(void) {}
+
+void natflow_ct_final_show(struct seq_file *m)
+{
+	seq_puts(m, "ct_final=unsupported\n");
 }
 #endif
 
@@ -729,6 +903,7 @@ int conntrackinfo_init(void)
 		goto device_create_failed;
 	}
 
+	natflow_ct_unlink_init();
 	return 0;
 
 	/* device_create() failed before creating a device node. */
@@ -746,6 +921,7 @@ void conntrackinfo_exit(void)
 {
 	dev_t devno;
 
+	natflow_ct_unlink_exit();
 	devno = MKDEV(conntrackinfo_major, conntrackinfo_minor);
 	device_destroy(conntrackinfo_class, devno);
 	class_destroy(conntrackinfo_class);

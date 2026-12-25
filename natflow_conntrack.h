@@ -9,7 +9,10 @@
 #include <linux/compiler.h>
 #include <linux/atomic.h>
 
+struct seq_file;
+
 extern int conntrackinfo_init(void);
 extern void conntrackinfo_exit(void);
+void natflow_ct_final_show(struct seq_file *m);
 
 #endif /* _NATFLOW_CONNTRACK_H_ */

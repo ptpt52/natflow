@@ -40,7 +40,8 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 | `natflow_qos.c/.h` | QoS 有界缓存、发送时间预约和定时 softirq 放行；软件快路径出口和慢路径 POST_ROUTING continuation 共用。 |
 | `natflow_urllogger.c/.h` | Legacy URL consumer；通过 `natflow_urllogger_consume_host_view()` 消费 L7 host view，处理 URL record、Host ACL、DPI classify 和 ACL 回复策略，保留 HTTP Host/URI、TLS/QUIC SNI 的 URL 记录、URL store、Host ACL、302/RST 动作和 sysctl 资源。`/dev/natflow_urllogger_queue` 只允许一个 reader；没有 reader 或 reader 未写入正数 `cache=N` 时 URL/SNI record 在 ACL/DPI 处理后直接丢弃，不缓存到 URL store。 |
 | `natflow_zone.c/.h` | LAN/WAN zone 规则、设备 zone 标记、zone notifier。 |
-| `natflow_conntrack.c/.h` | conntrack 快照、可选 DPI 分类和 init_net 清表。kickall 保留 fakeuser 和 NATCAP peer，先排空异步卸载和软件计数，遍历后作废软件快表。 |
+| `natflow_conntrack.c/.h` | conntrack 快照、可选 DPI 分类与[摘链结算](../../SYSTEM_DESIGN_SPEC.md#ct-final)、init_net 清表。kickall 保留 fakeuser 和 NATCAP peer，先排空异步卸载和软件计数，遍历后作废软件快表。 |
+| `natflow_history.c/.h` | [用户应用历史](../../SYSTEM_DESIGN_SPEC.md#dpi-history)、结算记录与分类状态定义。仅在摘链结算回调内累计。 |
 | `natflow_compat.h` | 跨内核版本 API 差异兼容。 |
 | `natflow_control.h` | 普通控制设备和事件队列共用半行解析与同 open 写锁，seq 设备使用独立读缓冲。 |
 | `docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md` | DPI/L7 实现阶段的每步自审基线，覆盖 legacy URL/Host ACL、conntrack layout、fast path gate 和 DPI ABI。 |
@@ -89,6 +90,8 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - 控制命令以 `\n` 结束。普通 `*_ctl` 和三个事件队列的半行按 open 隔离、关闭即丢弃；同 open（含 dup/fork）写锁覆盖 copy/parse/apply。DPI control 保留 512 字节上限，其余 control 和 queue 为 256（含换行）。各 queue 的单 reader 独占写缓冲，上限更新与裁剪或清队在同一个队列自旋锁内完成。短写按消费长度续写，`EAGAIN` 重试完整命令；跨 write 拼接和跨命令 reload 的业务顺序仍由调用者保证。
 - auth 的规则/数量/bypass/magic 与 QoS 的规则/数量/classid/buffer_ms/generation/速率分别为不可变 RCU 快照，写端按各自 mutex 克隆发布并等待 grace period 后回收。auth 的 `disabled`、redirect、timeout、HTTPS/WeChat 开关及未知命令改走独立 `auth_scalar_lock`，不分配/发布快照，也不等待 auth grace period；auth seq reader 按 `auth_conf_lock` → `auth_scalar_lock` 同时持锁，写端经 input mutex 后只持其中一把。QoS seq 仍只持配置 mutex。Netfilter hook 使用外层 RCU，rx/tx token 入口显式取 RCU；数据面不取 mutex。auth 的 `update_magic` 仍手动触发；QoS bucket 不随快照复制，速率作为参数传入原 bucket 锁保护的更新，保留 qos_id 槽位复用和 clear 不复位旧 token 余额的语义。
 - `/dev/natflow_conntrackinfo_ctl` 默认保留原格式。同一读写 fd 写 `dpi=1` 后按连接输出十进制 `app_id`、`category_id` 和 `dpi_state`。在 `ct->lock` 下取已有 session 的 ID 和状态，锁外查目录。判定顺序为非零 ID → `matched`，packet done → `unknown`，DPI_USE → `pending`，其余 → `untracked`。扫描中禁止切换格式，EOF 后保留选择。回归入口 `tests/dpi/run-corpus.sh [--ipv6] --conntrack`。
+- [DPI 连接结算](../../SYSTEM_DESIGN_SPEC.md#ct-final)使用 X-WRT 6.18/7.3 可选 `nf_ct_unlink_api` v1。双向摘链并释放桶锁后立即结算一次，持 `ct->lock` 读取分类，锁外按关联用户 IP 唯一匹配的源方向确定上传。允许 DYING，不保留指针、不按 IP 重查。采样后的在途增量不补差，快照可能早于 GC 摘链过滤超时连接。`/dev/natflow_dpi_ctl` 保留 `ct_final=unsupported|busy|ready` 和全局计数，`events_clear` 不清除。无摘链接口时其余功能不变。
+- `history_available=1` 时可从 `/dev/natflow_dpi_ctl` 设置 `history_capacity=N`、`history_enable=0|1` 和 `history_clear`。表默认停用，按需分配 4096 个 64 字节节点，按地址族、IP、应用、状态聚合。暂停保留，暂停再清空释放，运行中清空采用 RCU 换表。只读 `/dev/natflow_dpi_history` 可多开，跨代次读取报 `ESTALE` 时整轮重读。满表或桶满继续更新旧键，新增失败和双向流量单列。回归见 `tests/test-history.py`。
 - `/dev/natflow_conntrackinfo_ctl` 的精确 `kickall` 命令要求 `init_net` 的 `CAP_NET_ADMIN`，通过内核 cleanup iterator 同步删除除 `IPS_NATFLOW_USER` 和 `IPS_NATCAP_PEER` 外的已确认 conntrack；普通业务流即使关联 fakeuser 仍会删除，fakeuser/NATCAP peer 对象自身保留。PATH 清理后推进全局路径版本并等待在途网络处理。QCA/ZTE 在清理前停止新提交并排空，失败则返回错误，不进入连接删除。传统硬件条目依赖驱动保活撤销。
 - `/dev/natflow_userinfo_ctl` 的读列表与 `kickall` 有独立的 per-open 游标，读 EOF 与写成功各自复位。`kickall` 超过时间片时在同一 fd 重试完整命令，读与批量写共用原有 mutex。
 - `/dev/natflow_userinfo_ctl` 的 `idle_time` 复用 fakeuser 内部活动 `timestamp` 计算，不要用当前 `no_flow_timeout` 和 conntrack 剩余超时反推。来源学习与单纯保活共用原有 `timestamp`，不增加用户字段；来源学习保留 pre hook 普通包 32 秒、新连接包 2 秒及 vline 8 秒门槛，单纯保活改为 64 秒，为来源学习留出检查窗口。窗口不保证一定有学习机会，普通来源流程的 `USER_BYPASS` 提前退出仍保留；仅有保活回调时页面活动时间粒度变粗。
@@ -230,14 +233,14 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 - `CONFIG_NATFLOW_URLLOGGER` 控制 URL logger、Host ACL 和相关 sysctl。
 - L7 shared hook 固定注册 IPv4、IPv6 和 bridge `NF_INET_FORWARD`；URLLogger 和 DPI 共享该完整 FORWARD pipeline，由 active consumer mask 独立启停。`CONFIG_NATFLOW_DPI` 另注册 IPv4/IPv6 `NF_INET_LOCAL_IN` DNS-only 入口，只处理 conntrack original tuple 为 TCP/UDP 目的端口 53 的 original query，不运行 URL/Host ACL、HTTP/TLS/QUIC、其他 packet machine 或 LOCAL_OUT。
-- [DPI 实现规格](../../SYSTEM_DESIGN_SPEC.md#dpi)和[审查清单](DPI_IMPLEMENTATION_CHECKLIST.md)优先于早期草案。固定目录修订号 3，包含 26 个协议和 19 个品牌应用。识别只用于审计，控制口支持开关与 `events_clear`，动态规则命令返回 `-EINVAL`。
+- [DPI 实现规格](../../SYSTEM_DESIGN_SPEC.md#dpi)和[审查清单](DPI_IMPLEMENTATION_CHECKLIST.md)优先于早期草案。固定目录修订号 3，包含 26 个协议和 19 个品牌应用。识别只用于审计，控制口支持开关、`events_clear` 与历史统计命令，动态规则命令返回 `-EINVAL`。
 - 启用 URL/DPI 只改变后续报文的 consumer mask，不遍历已有连接。`IPS_NATFLOW_L7_HANDLED` 是全部活跃 consumer 完成后的提示，开关变化不会重新激活这些连接。`NF_FF_L7_USE`、`NF_FF_DPI_USE` 参与 busy mask，三个 done 位分别记录完成状态。DPI packet 终态在连接锁内同时结束 DPI domain，URL 和 Host ACL 独立完成。
 - `app_id` 是唯一常驻分类结果。其后 12 字节包含双向 byte counter（4 字节）、双向 packet counter（2 字节）、快表重试时间（2 字节）和自然对齐的 `dpi_automaton`（4 字节）。仅低 16 位保存状态，清上下文不得覆盖 `ff_fail_second`。`ppp[2]` 位于 `app_id` 之前。
 - RDP、SOCKS、WhatsApp 使用认领状态。`ct->lock` 串行化同一连接上的 packet 状态机、预算、结果和终态，首个非零 `app_id` 生效，事件在锁外分配。没有 conntrack 销毁事件时，不可由 arm/clear 差值推算活动连接数。
 - 逻辑端口取 original tuple，reply 只进入 DPI packet consumer。DNS response 校验首问。静态域名命中的 DNS 查询增加 `dns_app_intents`，不把目标品牌写到 DNS 流。发往本机的 DNS 查询即使经 REDIRECT 改写到其他端口，仍按原始目的端口 53 判断。
 - TCP packet-only 路径为 HTTP 应用准备最多 512 字节，普通协议解析限于前 96 字节。UDP 爱奇艺候选的完整 payload 限于 121..299 字节。网络协议先于 STUN，NFS 先于 WireGuard/uTP，修改顺序要复测签名冲突。
 - FORWARD 的 DPI packet 每方向最多检查 4 个载荷包，合计等待 8 个载荷包。已耗尽方向的后续载荷仍推进总数。第 8 包先尝试识别再判耗尽。DNS 协议解析与 `packet_inspect_*` 同受方向预算限制，锁内 QNAME 匹配只记录意图。无 payload 的 TCP 包参与 FIN/RST 和包数检查。acct 双向总数超过 256 也会结束正在等待的 DPI。URL/Host ACL 等待仍可阻止快转发。缺少 acct 时未耗尽的上下文可保留到连接结束。
-- `matches` 在排队前统计，`events` 仅计成功入队。无 reader 或未设置缓存计入 `events_suppressed`，队列满或分配失败计入 `events_lost`。`events_clear` 暂停生产并等待在途 hook 后清事件和计数。测试模式和历史范围见[语料说明](../../tests/dpi/README.md)和[状态机设计](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。
+- `matches` 在排队前统计，`events` 仅计成功入队。无 reader 或未设置缓存计入 `events_suppressed`，队列满或分配失败计入 `events_lost`。`events_clear` 暂停生产并等待在途 hook 后清事件和分类计数。测试模式和历史范围见[语料说明](../../tests/dpi/README.md)和[状态机设计](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。
 
 ### 事件采集与配套软件包
 

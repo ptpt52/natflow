@@ -12,6 +12,7 @@
 | 处理限速、认证、用户状态 | [用户命令](../README.md#userinfo) · [认证](../SYSTEM_DESIGN_SPEC.md#auth) · [QoS](../SYSTEM_DESIGN_SPEC.md#qos) | [队列与设备生命周期测试](../tests/qos/README.md) |
 | 编写设备读写程序 | [接口表](../README.md#interfaces) · [控制协议](../README.md#control) · [连接清理](../README.md#conntrack) | [控制输入测试](../tests/control/README.md) |
 | 解码事件 | [用户 v3](examples/userinfo-reader.c) · [URL v2](examples/urllogger-reader.c) · [DPI v3](../tools/natflow-dpi-reader.c) | [编译示例](../tests/README.md#readers) |
+| 统计用户应用流量 | [连接结算](../README.md#ct-final) · [历史查询](../README.md#dpi-history) | [历史表实现](../SYSTEM_DESIGN_SPEC.md#dpi-history) · [验证](../tests/README.md#dpi-history) |
 | 排查 URL、ACL、分类 | [共享 L7](../SYSTEM_DESIGN_SPEC.md#l7) · [DPI 接口](../README.md#dpi) | [DPI 实现与转发实验](dpi-analysis.md) · [DPI 测试](../tests/dpi/README.md) · [审查清单](agent/DPI_IMPLEMENTATION_CHECKLIST.md) |
 
 ## 设计文档的适用范围

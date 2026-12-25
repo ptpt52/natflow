@@ -327,7 +327,8 @@ natflow 对各端口组合使用同一套双向请求，由 ZTE 驱动根据实�
 | [`/dev/hostacl_ctl`](#hostacl) | URLLOGGER | 主机访问规则和默认动作 |
 | [`/dev/natflow_urllogger_queue`](#url) | URLLOGGER | URL、SNI 和 ACL 事件 |
 | [`/proc/sys/urllogger_store/*`](#url) | URLLOGGER | URL 与 Host ACL 开关、合并窗口、队列条数 |
-| [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、固定目录信息、计数、事件清理 |
+| [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、固定目录信息、计数、事件清理和历史统计控制 |
+| [`/dev/natflow_dpi_history`](#dpi-history) | DPI，`history_available=1` | 按用户 IP 和应用累计已结算的连接数、包数和字节数 |
 | [`/dev/natflow_dpi_queue`](#dpi) | DPI | 应用和协议匹配事件 |
 
 **同名命令的作用范围**
@@ -1018,7 +1019,10 @@ cat /dev/natflow_dpi_ctl
 | --- | --- |
 | `enable=1` 或 `enable` | 启用内置分类器 |
 | `enable=0` 或 `disable` | 停止后续分类 |
-| `events_clear` | 清空事件和计数，恢复原开关状态。已清数据无法还原 |
+| `events_clear` | 清空排队事件和分类计数，恢复原开关状态。保留连接结算计数 `ct_final_*` |
+| `history_enable=1` 或 `history_enable=0` | 启用或暂停[用户应用历史统计](#dpi-history)，默认暂停 |
+| `history_capacity=N` | 设置最多保存的不同记录数，默认 4096 |
+| `history_clear` | 清空历史记录和溢出统计，保留分类统计和全局结算计数 |
 
 ### 结果和统计
 
@@ -1038,9 +1042,9 @@ cat /dev/natflow_dpi_ctl
 - `cat /dev/natflow_dpi_ctl` 中，`matches`/`matches_*` 统计全部分类终态，不依赖 queue reader；`events`/`events_*` 只统计成功入队，`events_suppressed` 表示没有 reader 或 `cache=0`，`events_lost` 表示分配失败或队列已满。稳定采样区间内应满足 `matches = events + events_suppressed + events_lost`；新的并发 producer 在 match 计数和最终入队结果之间仍允许短暂不一致，`events_clear` 返回后不会混入复位前 producer 的延迟结果。
 - `domain_lookups` 统计共享域名分类入口的查找。`domain_matches` 在尝试提交应用前计数，即使该连接已有其他 `app_id` 也可能增加。DPI packet 内的 HTTP Host 查表不经过这两个计数器。
 - `dns_app_intents` 统计参与域名分类且命中静态应用域名的 QNAME。DNS 连接完成分类后，复用该连接的后续查询不会逐条计数。`packet_inspect_original/reply` 按进入 App/协议解析的包计数，每包最多增加一次。`packet_match_original/reply` 记录直接 App/协议证据方向。
-- `context_armed` 和各 `context_cleared_*` 记录 bounded context 的累计状态转换；`context_cleared_acct_limit` 表示 acct 双向包数首次超过 256 时清除了活跃 context，`events_clear` 会把它复位。`context_aborted` 表示 L7 强制终态清理。conntrack 自然销毁不会回调 DPI，因此这些累计值不能相减推导当前活跃 context 数。`proto_no_session` 和 `proto_app_exists` 解释原生协议机器未产生新分类结果的原因；固定映射不存在 `proto_no_rule`。
+- `context_armed` 和各 `context_cleared_*` 记录 bounded context 的累计状态转换。`context_cleared_acct_limit` 表示 acct 双向包数首次超过 256 时清除了活跃 context，`events_clear` 会把它复位。`context_aborted` 表示 L7 强制终态清理。连接自然销毁时不更新这些计数，因此不能相减推导当前活跃 context 数。`proto_no_session` 和 `proto_app_exists` 解释原生协议机器未产生新分类结果的原因。固定映射不存在 `proto_no_rule`。
 
-可运行 `tools/natflow-dpi-ctl-smoke.sh` 验证 enable、catalog、`events_clear`、未知命令以及全部已删除规则命令。脚本会清空事件统计并临时切换 enable，退出时恢复原 enable 状态。
+可运行 `tools/natflow-dpi-ctl-smoke.sh` 验证 enable、catalog、`events_clear`、[连接结算状态](#ct-final)、未知命令以及全部已删除规则命令。脚本会清空事件和分类统计并临时切换 enable，退出时恢复原 enable 状态。
 
 按[事件读取流程](#queues)先开启 `/dev/natflow_dpi_queue` 的缓存，再启用 DPI 或产生测试流量。未开启缓存时的匹配只增加匹配和抑制计数，不会补发。v3 记录包含固定分类结果、连接原始方向的地址和端口，以及实际证据方向。
 
@@ -1108,6 +1112,107 @@ queue smoke 打开设备时会按 ABI 清空残留事件并独占 reader；不�
 [DPI 测试说明](tests/dpi/README.md)包含双栈语料、直连和 REDIRECT 到本机的 DNS、包数边界、队列压力与并发读取的运行方法。网络测试会修改转发、防火墙和 DPI 状态并清空历史计数，请在隔离环境运行。仅检查样本格式可用 `tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases`。
 
 事件解析请直接参考 [DPI reader](tools/natflow-dpi-reader.c) 和 [共享事件头](tools/natflow-dpi-event.h)。工具与内核头变动时应一起检查布局和字节序。
+
+<a id="ct-final"></a>
+
+### 连接摘链时的流量统计
+
+要查看参与过 DPI 的连接在结束时累计了多少上行和下行流量，读取全局结算计数。
+
+```sh
+grep '^ct_final' /dev/natflow_dpi_ctl
+```
+
+X-WRT 在 `target/linux/generic/` 下的 `hack-6.18/` 和 `hack-7.3/` 提供
+`999-Z-0400-netfilter-conntrack-unlink-callback.patch`。使用补丁后的内核头文件
+编译带 `CONFIG_NATFLOW_DPI` 的模块，并在相应内核上加载。结算需要 `nf_ct_unlink_api` v1。
+未打补丁或只提供旧 `nf_ct_final_api` 的内核仍可构建和使用 natflow，转发、DPI 分类、
+事件和连接快照均可独立工作。用户态继续读取 `ct_final` 和 `ct_final_*`。
+
+| `ct_final` | 含义 |
+| --- | --- |
+| `unsupported` | 构建时缺少接口，或运行时找不到兼容的接口 |
+| `busy` | 唯一的回调已被占用，本次加载跳过结算 |
+| `ready` | 回调已注册，下面的计数才会出现 |
+
+开启[用户识别](#auth)和 DPI，先设 `net.netfilter.nf_conntrack_acct=1` 再建立新连接。
+仅处理默认网络命名空间中有 DPI 状态的 TCP/UDP 业务连接。用户地址匹配哪个方向的
+源地址，哪个方向就算上传。例如外部发起的 DNAT 连接，内网用户的回包算上传。
+
+| 计数 | 含义 |
+| --- | --- |
+| `ct_final_matched`、`ct_final_unknown`、`ct_final_pending` | 成功结算的连接数，依次为已识别、检测结束未命中、摘链时仍在检测 |
+| `ct_final_upload_packets`、`ct_final_upload_bytes` | 以上三类连接的上传包数和字节数 |
+| `ct_final_download_packets`、`ct_final_download_bytes` | 以上三类连接的下载包数和字节数 |
+| `ct_final_no_user`、`ct_final_bad_direction`、`ct_final_no_acct` | 跳过的连接数，按顺序只记首个原因。依次为缺少关联用户、用户地址未唯一匹配一侧、缺少计数扩展 |
+
+内核从 conntrack 哈希表移除连接的两个方向后，natflow 立即读取双向计数并结算一次，
+包括识别前已经记入该连接的流量。其他引用无需先释放。回调采样后才计入的在途包和
+软硬件回写量不再补录，已被外部清零的流量无法恢复。`untracked` 不参与结算。
+
+连接超时与摘链可能相隔一段时间。[连接快照](#conntrack)会跳过已超时的连接，
+内核在后续查找或垃圾回收时才可能将其摘链。期间直接相加快照与历史会暂时少算。
+
+关闭 DPI 后，已有分类状态的连接仍可结算。`events_clear` 保留这些统计，重新加载模块后
+从零累计。各字段独立读取，并发结算时可能短暂不一致。
+
+<a id="dpi-history"></a>
+
+### 按用户 IP 和应用查询历史流量
+
+历史表只统计**启用期间摘链**的连接。查看长连接当前的流量，请用[连接快照](#conntrack)。
+先按[连接结算说明](#ct-final)配置用户识别、DPI 和 accounting，再确认设备可用。
+
+```sh
+grep -E '^(ct_final=|history_)' /dev/natflow_dpi_ctl
+```
+
+当 `ct_final=ready` 且 `history_available=1` 时可以启用。历史命令要求初始网络命名空间的
+`CAP_NET_ADMIN`。缺少内核接口、回调被占用或历史设备注册失败时，`history_available=0`，
+历史命令返回 `EOPNOTSUPP`，不影响其他功能。
+
+```sh
+echo history_enable=1 >/dev/natflow_dpi_ctl
+cat /dev/natflow_dpi_history
+```
+
+每行是一种地址族、用户 IP、应用 ID 和分类状态的累计值。例如同一地址的 512 条 STUN 连接合并为一行。
+
+```text
+ip=198.18.0.2 app_id=4 state=matched connections=512 upload_bytes=2482176 download_bytes=1744896 upload_packets=51712 download_packets=36352
+```
+
+- 同一个 IP 被不同设备复用时，流量也会合并。IPv4 和 IPv6 分开。`app_id=0` 的 `unknown` 与 `pending` 分开。`untracked` 和结算时跳过的连接不入表。
+- 按摘链回调采样时的计数累计。启用或清空之前已建立、之后才摘链的连接可能带入此前的流量。暂停期间完成摘链结算的连接在恢复后不会补录。
+- 只读设备支持多读者和短读。读取不清除数据。并发写入时各行可能取自不同时间。扫描期间换表可能返回 `ESTALE`，此时丢弃本轮结果并重新打开设备读取。
+- `events_clear`、关闭 DPI、清除用户或读取历史均不会删除已有记录。历史仅保存在内存中，卸载模块或重启后丢失。
+
+**暂停、清空和调整容量**
+
+`history_enable=0` 暂停累计，原表仍可查询。再次启用可继续累加。启用期间写 `history_clear` 会换成空表并继续统计，短暂需要两份表的内存。分配失败返回 `ENOMEM`，原表保留。暂停期间清空会释放表内存。
+
+容量允许 64 到 32768 之间的 2 的幂。每条记录 64 字节，默认 4096 条记录约占 256 KiB，另需桶索引和锁。首次启用时分配。已分配时修改容量返回 `EBUSY`。下例**会删除已有历史**，仅在需要调整容量时执行。
+
+```sh
+echo history_enable=0 >/dev/natflow_dpi_ctl
+echo history_clear >/dev/natflow_dpi_ctl
+echo history_capacity=8192 >/dev/natflow_dpi_ctl
+echo history_enable=1 >/dev/natflow_dpi_ctl
+```
+
+**核对统计**
+
+| `/dev/natflow_dpi_ctl` 字段 | 含义 |
+| --- | --- |
+| `history_enable`、`history_allocated` | 是否正在累计、是否保留已分配的表 |
+| `history_capacity`、`history_entries` | 记录上限、已占用记录数 |
+| `history_generation` | 首次分配和每次清空时递增，暂停和恢复同一张表时不变 |
+| `history_insert_failed` | 记录池或单条冲突链已满，无法新增明细的连接次数。重复失败也计数 |
+| `history_chain_full` | 上述失败中因同一桶已有 16 条不同记录而失败的次数 |
+| `history_overflow_upload_packets`、`history_overflow_upload_bytes` | 未进入明细的上传包数和字节数 |
+| `history_overflow_download_packets`、`history_overflow_download_bytes` | 未进入明细的下载包数和字节数 |
+
+表满后继续更新已有记录，不主动淘汰。连续启用且未清空时，等流量静止再比较同一区间的增量。各方向的明细合计加溢出量应等于相应的 `ct_final_*` 增量。
 
 <a id="conntrack"></a>
 

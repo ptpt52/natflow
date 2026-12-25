@@ -18,6 +18,8 @@
 #include <net/netfilter/nf_conntrack.h>
 #include <net/netfilter/nf_conntrack_acct.h>
 #include "natflow_common.h"
+#include "natflow_conntrack.h"
+#include "natflow_history.h"
 #include "natflow_control.h"
 #include "natflow_dpi.h"
 #include "natflow_l7.h"
@@ -1757,6 +1759,7 @@ static void *natflow_dpi_ctl_start(struct seq_file *m, loff_t *pos)
 	             "# Usage:\n"
 	             "#    enable=0|1\n"
 	             "#    events_clear\n"
+	             "#    history_enable=0|1 history_capacity=N history_clear\n"
 	             "# Event ABI:\n"
 	             "#    version=%u header_len=%u\n"
 	             "\n"
@@ -1849,6 +1852,8 @@ static void natflow_dpi_ctl_stop(struct seq_file *m, void *v)
 static int natflow_dpi_ctl_show(struct seq_file *m, void *v)
 {
 	seq_printf(m, "%s", (char *)v);
+	natflow_ct_final_show(m);
+	natflow_history_show(m);
 	return 0;
 }
 
@@ -1882,6 +1887,9 @@ static int natflow_dpi_ctl_release(struct inode *inode, struct file *file)
 static int natflow_dpi_ctl_apply_line(struct file *file, char *data)
 {
 	int err = 0;
+
+	if (!strncmp(data, "history_", sizeof("history_") - 1))
+		return natflow_history_control(data);
 
 	mutex_lock(&natflow_dpi_lock);
 	if (strcmp(data, "enable=1") == 0 || strcmp(data, "enable") == 0) {

@@ -12,10 +12,12 @@
 git diff --check
 sh tests/control/run.sh
 sh tests/qos/run.sh
+python3 tests/test-ct-final.py
 python3 tests/test-fastnat-expiry.py
 python3 tests/test-fastnat-hash.py
 python3 tests/test-fastnat-ingress.py
 python3 tests/test-fastnat-xmit.py
+python3 tests/test-history.py
 python3 tests/test-ipset.py
 python3 tests/test-kbuild-compat.py
 python3 tests/test-speed.py
@@ -28,6 +30,8 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | --- | --- |
 | [control](control/README.md) | 256/512 字节边界、半行隔离、短写、并发和重试 |
 | [qos](qos/README.md) | 预约、额度、入队 CPU、热插拔和设备生命周期 |
+| [ct-final](test-ct-final.py) | 缺少摘链接口、版本不匹配、注册冲突和注销顺序。覆盖锁内读取分类、双栈上下行、两级 master、DYING、64 位流量和跳过原因 |
+| [history](test-history.py) | 固定冲突链、共享池耗尽、32,768 条记录、双栈键、64 位溢出统计、分配失败、并发写入、暂停及换表清空。使用 ASan 和 UBSan |
 | [fastnat-expiry](test-fastnat-expiry.py) | 2/4 路桶、双栈退出快表、碰撞、限速与重试。保留有效的繁忙对端，失效对端可重建。待结算槽禁止复用，同桶前面有空槽时也不能重复发布同一方向 |
 | [fastnat-hash](test-fastnat-hash.py) | 双栈端口对和分离端口的哈希一致性，覆盖五种表配置及全部源端口 |
 | [fastnat-ingress](test-fastnat-ingress.py) | 双栈入口、conntrack 和 vline 分流、过期流对删除。模拟独立标签位和 `vlan_all`，检查 PPE 回注、VLAN 哈希、VID 0 以及普通包、GSO、NO_ARP 的 PPPoE 短包处理 |
@@ -125,6 +129,53 @@ make -C "$dkms_src"
 核对用户累计量时，在同一条已建连接上比较前后增量。创建或关联 fakeuser 时，内部 UDP 包也可能进入其 RX 计数。IPv4 该包长 28 字节，IPv6 长 48 字节。业务连接和用户的累计值应分开核对。
 
 [控制更新](control/README.md)、[QoS 续发](qos/README.md)和 [DPI 网络回归](dpi/README.md)另有前置条件。DPI 脚本会清空事件和统计，恢复开关无法找回此前的记录。硬件接管需要检查后端实际表项、命中及回写，驱动回调和端口计数应互相印证。
+
+### DPI 连接结算
+
+仅在隔离网关测试。清表会断开其他业务连接，`events_clear` 会删除 DPI 事件和分类计数。
+按[结算说明](../README.md#ct-final)配置用户、DPI 和 accounting，用独立五元组发包，在流量静止时比较计数增量。
+
+1. 未打补丁的内核上，用其头文件构建并加载。预期 `ct_final=unsupported`，双栈转发、分类和 `dpi=1` 快照仍可用。
+   在其余内核 ABI 匹配的环境，再用带接口声明的模块配合未导出接口或只导出旧 `nf_ct_final_api` 的内核复测。
+2. 使用带补丁的内核和对应模块，预期 `ct_final=ready`。用可识别的 STUN 载荷建流，分别测试 IPv4 SNAT、
+   IPv6 路由和外部发起的 IPv4 DNAT。正向发 101 包，反向发 71 包。前两种应上传 101 包、下载 71 包，
+   DNAT 内网用户应上传 71 包、下载 101 包。字节数对照清表前已完成回写的双向 conntrack 计数。
+3. 保持连接时结算计数不变。关 DPI 后连续两次向 `/dev/natflow_conntrackinfo_ctl` 写 `kickall`，
+   第一次返回时每条连接已结算一次，第二次无新增。`events_clear` 应保留结算值。另用单包 UDP
+   等待自然超时和 GC，验证未调用 `kickall` 也能结算。允许快照先于摘链过滤超时连接。
+4. 重新开启 DPI。分别发 1 个和 8 个非空未命中 UDP 载荷，核对摘链后的 `pending` 和 `unknown`。
+   在新建连接前分别关闭用户识别或 accounting，检查 `no_user` 或 `no_acct` 增加且总流量不变。
+5. 另一个观察者先注册时应显示 `busy`。卸载 natflow 不得移除该观察者。释放观察者再重载 natflow
+   应恢复 `ready` 并从零累计。有 ctnetlink 时并行订阅 DESTROY 事件，核对事件仍可收到。
+6. 启用历史，用测试模块通过 `nf_conntrack_find_get()` 额外持有一条已识别连接。分别用
+   `conntrack -D` 和 `kickall` 删除。保留引用时全局和历史计数都应已更新。用该引用调用
+   `nf_ct_acct_add()` 模拟晚到的 1 包 40 字节，再 `nf_ct_put()`。两个统计均应保持不变。
+   另在摘链后、释放前清空历史，确认释放时不会重新入表。
+7. 在支持事件的隔离内核上，让订阅 DESTROY 的 netlink 读者开启 `NETLINK_BROADCAST_ERROR`，
+   用小接收缓冲暂缓读取，批量删流。当 `conntrack -L dying` 仍有待重试连接时，全部已摘链的
+   有效流都应已入账。关闭读者，等重试结束，再核对全局和历史都没有重复计数。
+
+<a id="dpi-history"></a>
+
+### 用户应用历史统计
+
+沿用上述隔离环境，确认 `history_available=1`，按[使用说明](../README.md#dpi-history)配置。
+暂停后清空会删除所有明细并释放内存。仅在允许丢弃旧历史的设备执行。
+
+1. 初始 `history_enable=0`、`history_allocated=0`。开启后发起 512 条同一用户的 STUN
+   连接，每条上传 101 包、下载 71 包，每个 IPv4 包含头共 48 字节。支持在线调整 conntrack
+   哈希表大小时，先调整一次并确认迁移不会触发结算。待软件尾量回写后连续两次清表。
+   预期只有一行，`app_id=4`、`connections=512`，上传 51,712 包、2,482,176 字节，
+   下载 36,352 包、1,744,896 字节。再用 IPv6、DNAT、不同应用和 ID 0 的两种状态验证分组与方向。
+2. 重复读取、`events_clear` 和暂停均保留数据。暂停时摘链只增加全局统计，恢复后继续累计。
+   运行中清空应保留开关，清零明细和溢出统计。已有表变更容量应返回 `EBUSY`。
+3. 暂停、清空后设容量 64，再启用。从 80 个不同用户地址分别发一个 48 字节 STUN 包并清表。
+   在未达到单桶链长上限时预期 64 行、`history_insert_failed=16`、溢出 768 字节。
+   同一批用户再做一次，各行连接数为 2，溢出字节数翻倍。核对明细加溢出与全局结算增量相等。
+4. 正常读取与每次只读 3 字节的结果应一致。多设备描述符并发读取时反复发包、清表和清空历史。
+   换表时旧缓冲用完后继续扫描应报 `ESTALE`，整轮重读，不混合两代数据。检查卸载后设备消失。
+5. 无内核接口或回调被占用时 `history_available=0`，无历史设备，合法命令返回 `EOPNOTSUPP`，
+   非法命令仍返回 `EINVAL`。可用时无权限写入返回 `EPERM`。
 
 ## 性能对比
 
