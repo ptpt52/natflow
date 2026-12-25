@@ -3924,9 +3924,9 @@ struct userinfo_user {
 static int userinfo_kickall(struct userinfo_user *user)
 {
 	unsigned long end_time;
-	unsigned int i, hashsz;
+	unsigned int i;
 	struct nf_conntrack_tuple_hash *h;
-	struct hlist_nulls_head *ct_hash;
+	struct natflow_ct_scan scan;
 	struct hlist_nulls_node *n;
 	struct nf_conn *ct;
 	struct nf_conn_acct *acct;
@@ -3943,9 +3943,9 @@ static int userinfo_kickall(struct userinfo_user *user)
 	end_time = jiffies + msecs_to_jiffies(100);
 	rcu_read_lock();
 
-	natflow_conntrack_get_ht(&ct_hash, &hashsz);
-	for (i = user->kickall_next_bucket; i < hashsz; i++) {
-		hlist_nulls_for_each_entry_rcu(h, n, &ct_hash[i], hnnode) {
+	natflow_ct_scan_init(&scan);
+	for (i = user->kickall_next_bucket; i < scan.size; i++) {
+		hlist_nulls_for_each_entry_rcu(h, n, natflow_ct_scan_bucket(&scan, i), hnnode) {
 			ct = nf_ct_tuplehash_to_ctrack(h);
 			if (unlikely(!REFCOUNT_inc_not_zero(&ct->ct_general.use)))
 				continue;
@@ -3982,7 +3982,7 @@ static int userinfo_kickall(struct userinfo_user *user)
 			nf_ct_put(ct);
 		}
 
-		if (i + 1 < hashsz && time_after(jiffies, end_time)) {
+		if (i + 1 < scan.size && time_after(jiffies, end_time)) {
 			user->kickall_next_bucket = i + 1;
 			ret = -EAGAIN;
 			goto out_rcu;
@@ -4176,9 +4176,9 @@ static ssize_t userinfo_read(struct file *file, char __user *buf,
 		goto copy_out;
 
 	if (!user->read_complete && list_empty(&user->head)) {
-		unsigned int i, hashsz;
+		unsigned int i;
 		struct nf_conntrack_tuple_hash *h;
-		struct hlist_nulls_head *ct_hash;
+		struct natflow_ct_scan scan;
 		struct hlist_nulls_node *n;
 		struct nf_conn *ct;
 		struct nf_conn_acct *acct;
@@ -4187,9 +4187,9 @@ static ssize_t userinfo_read(struct file *file, char __user *buf,
 		user->read_complete = true;
 		rcu_read_lock();
 
-		natflow_conntrack_get_ht(&ct_hash, &hashsz);
-		for (i = user->read_next_bucket; i < hashsz; i++) {
-			hlist_nulls_for_each_entry_rcu(h, n, &ct_hash[i], hnnode) {
+		natflow_ct_scan_init(&scan);
+		for (i = user->read_next_bucket; i < scan.size; i++) {
+			hlist_nulls_for_each_entry_rcu(h, n, natflow_ct_scan_bucket(&scan, i), hnnode) {
 				ct = nf_ct_tuplehash_to_ctrack(h);
 				if (unlikely(!REFCOUNT_inc_not_zero(&ct->ct_general.use)))
 					continue;
@@ -4248,7 +4248,7 @@ static ssize_t userinfo_read(struct file *file, char __user *buf,
 				nf_ct_put(ct);
 			}
 
-			if (i + 1 < hashsz && (time_after(jiffies, end_time) || user->count >= 4096)) {
+			if (i + 1 < scan.size && (time_after(jiffies, end_time) || user->count >= 4096)) {
 				user->read_next_bucket = i + 1;
 				user->read_complete = false;
 				break;

@@ -480,9 +480,9 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 	if (ret != 0)
 		return -EAGAIN;
 	if (user->status == 0 && list_empty(&user->head)) {
-		unsigned int i, hashsz;
+		unsigned int i;
 		struct nf_conntrack_tuple_hash *h;
-		struct hlist_nulls_head *ct_hash;
+		struct natflow_ct_scan scan;
 		struct hlist_nulls_node *n;
 		struct nf_conn *ct;
 		const struct nf_conntrack_l4proto *l4proto;
@@ -496,9 +496,9 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 		user->status = 1;
 		rcu_read_lock();
 
-		natflow_conntrack_get_ht(&ct_hash, &hashsz);
-		for (i = user->next_bucket; i < hashsz; i++) {
-			hlist_nulls_for_each_entry_rcu(h, n, &ct_hash[i], hnnode) {
+		natflow_ct_scan_init(&scan);
+		for (i = user->next_bucket; i < scan.size; i++) {
+			hlist_nulls_for_each_entry_rcu(h, n, natflow_ct_scan_bucket(&scan, i), hnnode) {
 				ct = nf_ct_tuplehash_to_ctrack(h);
 				if (unlikely(!REFCOUNT_inc_not_zero(&ct->ct_general.use)))
 					continue;
@@ -785,7 +785,7 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 			}
 
 			/* limit memory usage: 256 x 4096 = 1Mbytes */
-			if ((time_after(jiffies, end_time) || user->count >= 256) && i + 1 < hashsz) {
+			if ((time_after(jiffies, end_time) || user->count >= 256) && i + 1 < scan.size) {
 				user->next_bucket = i + 1;
 				user->status = 0;
 				break;

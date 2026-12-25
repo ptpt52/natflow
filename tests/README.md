@@ -13,6 +13,7 @@ git diff --check
 sh tests/control/run.sh
 sh tests/qos/run.sh
 python3 tests/test-ct-final.py
+python3 tests/test-ct-scan.py
 python3 tests/test-fastnat-expiry.py
 python3 tests/test-fastnat-hash.py
 python3 tests/test-fastnat-ingress.py
@@ -31,6 +32,7 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | [control](control/README.md) | 256/512 字节边界、半行隔离、短写、并发和重试 |
 | [qos](qos/README.md) | 预约、额度、入队 CPU、热插拔和设备生命周期 |
 | [ct-final](test-ct-final.py) | 缺少摘链接口、版本不匹配、注册冲突和注销顺序。覆盖快照与结算共享的双栈归属、方向歧义、两级 master、DYING、锁内读取分类、64 位流量和跳过原因 |
+| [ct-scan](test-ct-scan.py) | 模拟单锁、分桶锁和内核锁函数，验证全局表与桶数同步取样、旧表桶头复制及缩容边界 |
 | [history](test-history.py) | 固定冲突链、共享池耗尽、32,768 条记录、双栈键、64 位溢出统计、分配失败、并发写入、暂停及换表清空。使用 ASan 和 UBSan |
 | [fastnat-expiry](test-fastnat-expiry.py) | 2/4 路桶、双栈退出快表、碰撞、限速与重试。保留有效的繁忙对端，失效对端可重建。待结算槽禁止复用，同桶前面有空槽时也不能重复发布同一方向 |
 | [fastnat-hash](test-fastnat-hash.py) | 双栈端口对和分离端口的哈希一致性，覆盖五种表配置及全部源端口 |
@@ -125,6 +127,7 @@ make -C "$dkms_src"
 | 对端老化后重试卸载 | 双向软件建表后，间隔约 1.5 秒只刷新一侧，再等 24 秒，从该侧持续发送超过卸载门槛的流量。分别测试正向、反向及 IPv4、IPv6 | 首次尝试下发时对端已老化。检查同一轮或下一轮可建表时对端恢复，双向校验通过。无需反向流量，未触发桶满退避 |
 | 强制结算与复用 | 每轮制造未结算流量，分别下线归属 CPU、卸载模块或用 `conntrackinfo_ctl` 执行 `kickall`。清表前监听 `conntrack -E -e DESTROY`，清表后复用同一五元组 | 下线和卸载后检查原连接总量。清表时检查旧连接的销毁事件，复用后检查新连接独立计数 |
 | 大表快照 | 保持连接集合稳定，跨越一个扫描批次。用小缓冲区读到 EOF，同一 fd 再读，再重新打开 | 三轮记录集合一致。`EAGAIN` 时继续读。同一连接只比较稳定标识，忽略超时和计数变化 |
+| 在线调整桶数 | 在隔离环境并行读连接列表、读用户列表及执行用户 `kickall`，交替调大和调小 `nf_conntrack_buckets` | 各操作能结束，内核无异常。允许换表时记录漏扫或重复，稳定后再次核对连接和用户集合 |
 
 核对用户累计量时，在同一条已建连接上比较前后增量。创建或关联 fakeuser 时，内部 UDP 包也可能进入其 RX 计数。IPv4 该包长 28 字节，IPv6 长 48 字节。业务连接和用户的累计值应分开核对。
 

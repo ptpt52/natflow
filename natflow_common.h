@@ -436,22 +436,70 @@ static inline struct net_device *nf_bridge_get_physindev_compat(const struct sk_
 #define nf_bridge_get_physindev_compat nf_bridge_get_physindev
 #endif
 
-static inline void natflow_conntrack_get_ht(struct hlist_nulls_head **hash,
-        unsigned int *hsize)
+struct natflow_ct_scan {
+	unsigned int size;
+#if NATFLOW_HAVE_NF_CONNTRACK_GLOBAL_HASH
+	struct hlist_nulls_head *hash;
+#else
+	struct hlist_nulls_head head;
+#endif
+};
+
+/* Resize excludes all bucket locks. Use the core's acquisition protocol
+ * where available: a plain spin_lock can miss an in-progress resize.
+ */
+static inline spinlock_t *natflow_ct_scan_lock(unsigned int bucket)
+{
+#ifdef CONNTRACK_LOCKS
+	spinlock_t *lock = &nf_conntrack_locks[bucket % CONNTRACK_LOCKS];
+#else
+	spinlock_t *lock = &nf_conntrack_lock;
+#endif
+
+#if NATFLOW_HAVE_NF_CONNTRACK_LOCK_FN
+	local_bh_disable();
+	nf_conntrack_lock(lock);
+#else
+	spin_lock_bh(lock);
+#endif
+	return lock;
+}
+
+/* Caller holds RCU for the entire batch. Global hash resize waits for
+ * synchronize_net(), so any one bucket lock suffices to sample the pair.
+ */
+static inline void natflow_ct_scan_init(struct natflow_ct_scan *scan)
+{
+	spinlock_t *lock = natflow_ct_scan_lock(0);
+
+#if NATFLOW_HAVE_NF_CONNTRACK_GLOBAL_HASH
+	scan->hash = nf_conntrack_hash;
+	scan->size = nf_conntrack_htable_size;
+#else
+	scan->size = init_net.ct.htable_size;
+#endif
+	spin_unlock_bh(lock);
+}
+
+static inline struct hlist_nulls_head *natflow_ct_scan_bucket(struct natflow_ct_scan *scan,
+        unsigned int bucket)
 {
 #if NATFLOW_HAVE_NF_CONNTRACK_GLOBAL_HASH
-	unsigned int size1, size2;
-
-	do {
-		size1 = READ_ONCE(nf_conntrack_htable_size);
-		*hash = READ_ONCE(nf_conntrack_hash);
-		size2 = READ_ONCE(nf_conntrack_htable_size);
-	} while (size1 != size2);
-
-	*hsize = size1;
+	return &scan->hash[bucket];
 #else
-	*hash = init_net.ct.hash;
-	*hsize = init_net.ct.htable_size;
+	/* Older per-net tables can be freed immediately after resize. Copy
+	 * only the first node under the bucket lock, never the table pointer.
+	 */
+	spinlock_t *lock = natflow_ct_scan_lock(bucket);
+
+	if (bucket < init_net.ct.htable_size) {
+		scan->head = init_net.ct.hash[bucket];
+	} else {
+		scan->size = bucket;
+		INIT_HLIST_NULLS_HEAD(&scan->head, bucket);
+	}
+	spin_unlock_bh(lock);
+	return &scan->head;
 #endif
 }
 
