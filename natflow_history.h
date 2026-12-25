@@ -1,4 +1,4 @@
-/* DPI state and by-value accounting for conntrack snapshots and unlink. */
+/* DPI state and by-value accounting at conntrack unlink. */
 #ifndef _NATFLOW_HISTORY_H_
 #define _NATFLOW_HISTORY_H_
 
@@ -24,10 +24,6 @@ struct natflow_final_flow {
 extern const char * const natflow_flow_states[];
 
 struct seq_file;
-struct natflow_stats;
-void natflow_ct_scan(struct natflow_stats *stats);
-void natflow_stats_account(struct natflow_stats *stats, const struct natflow_final_flow *flow, bool active);
-
 void natflow_history_init(void);
 void natflow_history_account(const struct natflow_final_flow *flow);
 int natflow_history_control(const char *cmd);

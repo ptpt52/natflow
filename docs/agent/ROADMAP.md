@@ -26,7 +26,7 @@
 | P0-1 仓库记忆 | [入口](../../AGENTS.md)、[文档地图](../README.md)、[工作流](WORKFLOW.md)和[任务模板](TASK_TEMPLATE.md)可直接使用 |
 | P0-2 接口边界 | Host ACL 对 HTTP GET/POST 支持 302。连接清表保留 fakeuser 和 NATCAP peer。三个事件队列通过 `cache=N` 启用缓存，按整条记录批量读取 |
 | P1-1 快照短读 | 用户和连接列表按打开实例保留未读数据。读到 EOF 后可在同一 fd 开始下一轮。队列读取遵守独立的记录边界 |
-| P2-4 DPI | 已实现共享 L7 与固定分类器 M0–M9、连接分类快照、可选摘链结算、[用户应用历史](../../README.md#dpi-history)及[挂表连接与历史汇总](../../README.md#dpi-stats)。当前分类只用于观测，不自动修改 ACL、认证或 QoS 决策 |
+| P2-4 DPI | 共享 L7 与固定分类器 M0–M9、连接分类与用户方向、可选摘链结算和[历史表](../../README.md#dpi-history)已实现。用户态可[合并历史和当前连接](../../README.md#dpi-aggregate)。当前分类只用于观测，不自动修改 ACL、认证或 QoS 决策 |
 
 ## DPI 设计沿革
 

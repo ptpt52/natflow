@@ -30,8 +30,8 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | --- | --- |
 | [control](control/README.md) | 256/512 字节边界、半行隔离、短写、并发和重试 |
 | [qos](qos/README.md) | 预约、额度、入队 CPU、热插拔和设备生命周期 |
-| [ct-final](test-ct-final.py) | 缺少摘链接口、版本不匹配、注册冲突和注销顺序。覆盖锁内读取分类、双栈上下行、两级 master、超时及 DYING、64 位流量和跳过原因。检查只读遍历不删除连接、不增加结算计数 |
-| [history](test-history.py) | 固定冲突链、32,768 条记录、双栈键、双池溢出、64 位合计、分配失败、并发写入、暂停及换表清空。检查同键合并、并发结算重试和 `raced` 输出。使用 ASan 和 UBSan |
+| [ct-final](test-ct-final.py) | 缺少摘链接口、版本不匹配、注册冲突和注销顺序。覆盖快照与结算共享的双栈归属、方向歧义、两级 master、DYING、锁内读取分类、64 位流量和跳过原因 |
+| [history](test-history.py) | 固定冲突链、共享池耗尽、32,768 条记录、双栈键、64 位溢出统计、分配失败、并发写入、暂停及换表清空。使用 ASan 和 UBSan |
 | [fastnat-expiry](test-fastnat-expiry.py) | 2/4 路桶、双栈退出快表、碰撞、限速与重试。保留有效的繁忙对端，失效对端可重建。待结算槽禁止复用，同桶前面有空槽时也不能重复发布同一方向 |
 | [fastnat-hash](test-fastnat-hash.py) | 双栈端口对和分离端口的哈希一致性，覆盖五种表配置及全部源端口 |
 | [fastnat-ingress](test-fastnat-ingress.py) | 双栈入口、conntrack 和 vline 分流、过期流对删除。模拟独立标签位和 `vlan_all`，检查 PPE 回注、VLAN 哈希、VID 0 以及普通包、GSO、NO_ARP 的 PPPoE 短包处理 |
@@ -139,12 +139,14 @@ make -C "$dkms_src"
    在其余内核 ABI 匹配的环境，再用带接口声明的模块配合未导出接口或只导出旧 `nf_ct_final_api` 的内核复测。
 2. 使用带补丁的内核和对应模块，预期 `ct_final=ready`。用可识别的 STUN 载荷建流，分别测试 IPv4 SNAT、
    IPv6 路由和外部发起的 IPv4 DNAT。正向发 101 包，反向发 71 包。前两种应上传 101 包、下载 71 包，
-   DNAT 内网用户应上传 71 包、下载 101 包。字节数对照清表前已完成回写的双向 conntrack 计数。
+   DNAT 内网用户应上传 71 包、下载 101 包。清表前读 `dpi=1` 核对 `user_ip` 为内网地址，
+   `upload_dir` 依次为 `0`、`0`、`1`。对照清表前已完成回写的双向计数和清表后同一用户的历史增量。
 3. 保持连接时结算计数不变。关 DPI 后连续两次向 `/dev/natflow_conntrackinfo_ctl` 写 `kickall`，
    第一次返回时每条连接已结算一次，第二次无新增。`events_clear` 应保留结算值。另用单包 UDP
    等待自然超时和 GC，验证未调用 `kickall` 也能结算。允许快照先于摘链过滤超时连接。
 4. 重新开启 DPI。分别发 1 个和 8 个非空未命中 UDP 载荷，核对摘链后的 `pending` 和 `unknown`。
    在新建连接前分别关闭用户识别或 accounting，检查 `no_user` 或 `no_acct` 增加且总流量不变。
+   前者快照应显示 `user_ip=- upload_dir=-`，后者应保留已知用户和方向且不显示包数和字节数。
 5. 另一个观察者先注册时应显示 `busy`。卸载 natflow 不得移除该观察者。释放观察者再重载 natflow
    应恢复 `ready` 并从零累计。有 ctnetlink 时并行订阅 DESTROY 事件，核对事件仍可收到。
 6. 启用历史，用测试模块通过 `nf_conntrack_find_get()` 额外持有一条已识别连接。分别用
@@ -177,26 +179,34 @@ make -C "$dkms_src"
 5. 无内核接口或回调被占用时 `history_available=0`，无历史设备，合法命令返回 `EOPNOTSUPP`，
    非法命令仍返回 `EINVAL`。可用时无权限写入返回 `EPERM`。
 
-<a id="dpi-stats"></a>
+<a id="conntrack-export"></a>
 
-### 当前与历史流量汇总
+### 连接表全量导出
 
-沿用[历史统计](#dpi-history)的隔离环境。确认 `stats_available=1`，读取
-[`/dev/natflow_dpi_stats`](../README.md#dpi-stats)。无兼容接口时应显示 `stats_available=0` 且无设备。
+[读取工具](../tools/natflow-conntrack-dump.c)直接读取已有连接。省略 `--bench N` 时输出明细。
+基准模式每轮重新打开设备，使用 64 KiB 缓冲区读到 EOF，计入选择格式、内核扫描及格式化、复制、
+用户态计行和关闭。计时使用单调时钟，排除打印、网络发送和业务字段解析。`reads` 只计有数据的读取，
+`retries` 统计 `EINTR` 和 `EAGAIN` 的读取重试。
 
-1. 历史未分配时建一条单包 STUN 连接，检查首行 `history_enable=0`，明细只包含挂表连接。
-   启用历史后，用同一个 IPv4 地址和两个新源端口各建一条同类连接，每条均为 48 字节。
-   删除第一条连接。单行应显示 2 条活跃、
-   1 条历史、上传 144 字节，其中挂表部分 96 字节。重复读取后全局和历史计数不变。另测 IPv6 及 DNAT 方向。
-2. 在空表上启用历史，将 UDP 未应答超时设为 3 秒后发一条单包连接。等待超时，期间避免用
-   会触发摘链的查找操作。若 GC 尚未摘链，应观察到普通连接快照已跳过它，而汇总显示
-   `closing_connections=1`。GC 后应为 `history_connections=1`。三个阶段上传均为 48 字节。
-3. 容量为 64 时，先后用两组不同的 80 个用户各发一条单包连接，第一组发完后清连接表。
-   排除单桶提前满的情况，预期 128 行，历史和挂表各溢出 16 条、768 字节。改用部分重叠的地址，
-   检查同一键只出现一次。首次读 3 字节，清历史后继续按 3 字节读取到 EOF，仍应得到原快照。
-   原文件未关闭时再次打开应报 `EBUSY`，关闭后重新打开才看到新数据。
-4. 一侧连续删除，另一侧重复查询。检查每行 `connections` 等于三类连接数之和，合计无重复。
-   删除停止后核对历史、汇总和已发送流量。`raced=1` 的触发依赖时序，确定性重试覆盖见宿主机回归。
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror tools/natflow-conntrack-dump.c -o /tmp/natflow-conntrack-dump
+/tmp/natflow-conntrack-dump --dpi --bench 1
+/tmp/natflow-conntrack-dump --dpi --bench 13
+/tmp/natflow-conntrack-dump --bench 1
+/tmp/natflow-conntrack-dump --bench 13
+```
+
+10 万连接对照实验可在隔离网关按以下步骤进行。
+
+1. 开启用户识别、DPI 和 accounting，设足够的 conntrack 容量和超时时间。记录 CPU、内核、桶数、
+   协议与负载。100 个 IPv4 用户各建 1,000 条 UDP 连接，源端口 40000–40999。按源端口最后一位轮换
+   [语料](dpi/cases)中的 STUN、TURN、WireGuard、BitTorrent、NTP、SIP、SNMP、RADIUS、TFTP、CoAP。
+   每条发送一个可识别的请求及一个 1,200 字节载荷的应答。
+2. 要核对用户态合计时，预先开启历史统计，让相同规模的一批连接摘链，确认历史中有 1,000 组，
+   插入失败为零，再建立当前批次。采样时保持连接集合不变。100 条 fakeuser 不应出现在输出中。
+3. 各格式先预热一次，再记录多轮 `rows`、`bytes` 和 `us`，每轮应有 100,000 行。
+   [用户态合并](../README.md#dpi-aggregate)另行计时，从打开历史表到两张表都读完并汇总，核对
+   每个用户每应用 200 条、全网每应用 20,000 条、每方向合计 200,000 包。
 
 ## 性能对比
 

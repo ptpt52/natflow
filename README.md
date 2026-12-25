@@ -323,13 +323,12 @@ natflow 对各端口组合使用同一套双向请求，由 ZTE 驱动根据实�
 | [`/dev/natflow_userinfo_ctl`](#userinfo) | 基础 | 用户快照、认证状态、单用户限速、踢用户 |
 | [`/dev/natflow_userinfo_queue`](#userinfo-events) | 基础 | 用户认证和来源变化事件 |
 | [`/dev/natflow_qos_ctl`](#qos) | 基础 | 全局 QoS 规则、缓存延迟和 classid 模式 |
-| [`/dev/natflow_conntrackinfo_ctl`](#conntrack) | 基础 | 连接快照、可选 DPI 分类和连接清理 |
+| [`/dev/natflow_conntrackinfo_ctl`](#conntrack) | 基础 | 连接快照、可选用户归属与 DPI 分类、连接清理 |
 | [`/dev/hostacl_ctl`](#hostacl) | URLLOGGER | 主机访问规则和默认动作 |
 | [`/dev/natflow_urllogger_queue`](#url) | URLLOGGER | URL、SNI 和 ACL 事件 |
 | [`/proc/sys/urllogger_store/*`](#url) | URLLOGGER | URL 与 Host ACL 开关、合并窗口、队列条数 |
 | [`/dev/natflow_dpi_ctl`](#dpi) | DPI | 分类开关、固定目录信息、计数、事件清理和历史统计控制 |
 | [`/dev/natflow_dpi_history`](#dpi-history) | DPI，`history_available=1` | 按用户 IP 和应用累计已结算的连接数、包数和字节数 |
-| [`/dev/natflow_dpi_stats`](#dpi-stats) | DPI，`stats_available=1` | 按用户 IP 和应用合计仍在连接表中的流量与已结算历史 |
 | [`/dev/natflow_dpi_queue`](#dpi) | DPI | 应用和协议匹配事件 |
 
 **同名命令的作用范围**
@@ -1153,7 +1152,6 @@ X-WRT 在 `target/linux/generic/` 下的 `hack-6.18/` 和 `hack-7.3/` 提供
 
 连接超时与摘链可能相隔一段时间。[连接快照](#conntrack)会跳过已超时的连接，
 内核在后续查找或垃圾回收时才可能将其摘链。期间直接相加快照与历史会暂时少算。
-[用户应用流量汇总](#dpi-stats)保留这些连接的计数，并单列待摘链的连接数。
 
 关闭 DPI 后，已有分类状态的连接仍可结算。`events_clear` 保留这些统计，重新加载模块后
 从零累计。各字段独立读取，并发结算时可能短暂不一致。
@@ -1162,8 +1160,8 @@ X-WRT 在 `target/linux/generic/` 下的 `hack-6.18/` 和 `hack-7.3/` 提供
 
 ### 按用户 IP 和应用查询历史流量
 
-历史表只统计**启用期间摘链**的连接。查看单条长连接用[连接快照](#conntrack)，
-将长连接与历史合并统计用[用户应用流量汇总](#dpi-stats)。
+历史表只统计**启用期间摘链**的连接。查看长连接当前的流量，请用[连接快照](#conntrack)。
+要统计每个用户或全网的应用流量，可在[用户态合并两张表](#dpi-aggregate)。
 先按[连接结算说明](#ct-final)配置用户识别、DPI 和 accounting，再确认设备可用。
 
 ```sh
@@ -1217,47 +1215,6 @@ echo history_enable=1 >/dev/natflow_dpi_ctl
 
 表满后继续更新已有记录，不主动淘汰。连续启用且未清空时，等流量静止再比较同一区间的增量。各方向的明细合计加溢出量应等于相应的 `ct_final_*` 增量。
 
-<a id="dpi-stats"></a>
-
-### 按用户 IP 和应用汇总当前与历史流量
-
-要查看某个 IP 使用某个应用累计传输了多少数据，先按[连接结算说明](#ct-final)配置用户识别、
-DPI 和 accounting。确认 `stats_available=1`，需要保留连接结束后的流量时，提前开启历史统计。
-
-```sh
-grep -E '^(ct_final|stats_available|history_enable)=' /dev/natflow_dpi_ctl
-echo history_enable=1 >/dev/natflow_dpi_ctl
-cat /dev/natflow_dpi_stats
-```
-
-每次打开设备，首次读取时生成一份快照。首行以 `#` 开头，后续每行按地址族、用户 IP、
-应用 ID 和分类状态分组。下面这条记录包含两条仍活跃的连接和一条已结算连接，
-上传共 144 字节，其中 96 字节来自仍在表中的连接，历史贡献 48 字节。
-
-```text
-ip=198.18.0.2 app_id=4 state=matched connections=3 active_connections=2 closing_connections=0 history_connections=1 upload_bytes=144 download_bytes=0 upload_packets=3 download_packets=0 resident_upload_bytes=96 resident_download_bytes=0 resident_upload_packets=2 resident_download_packets=0
-```
-
-| 明细字段 | 统计范围 |
-| --- | --- |
-| `active_connections` | 仍挂在 conntrack 表中，未超时且未标记 DYING 的连接 |
-| `closing_connections` | 仍挂表，但已超时或已标记 DYING 的连接 |
-| `history_connections` | 已摘链并进入历史表的连接 |
-| `connections` | 以上三项之和 |
-| `upload_bytes`、`download_bytes`、`upload_packets`、`download_packets` | 三类连接合计的上传、下载字节数和包数 |
-| 对应的 `resident_*` | 前两类仍挂表连接的合计，已包含在总量内。总量减去它即为本次快照中的历史量 |
-
-**如何判断结果是否完整**
-
-- 首行的 `history_enable`、`history_generation` 说明历史是否在累计及表的代次。未分配历史表时只统计仍挂表的连接。暂停后仍包含暂停前保留的历史，暂停期间摘链的连接会从汇总消失。清空历史不会清零仍挂表的连接。
-- 历史和挂表连接各有 `history_capacity` 个记录位置，单桶各限 16 条。首行的 `history_overflow_*`、`resident_overflow_*` 分别列出两部分未能写入明细的 `connections`、`upload_bytes`、`download_bytes`、`upload_packets` 和 `download_packets`。计算全局合计时应加上两组溢出量。溢出无法再分摊到具体 IP 或应用。
-- 先复制历史，再扫描连接，避免重复计算已结算的连接。扫描期间发现历史更新会重试一次，重试仍有更新时首行标记 `raced=1`，本轮可能少算，可稍后重新打开设备。`raced=0` 仅表示未检测到历史更新。摘链后尚未写入历史的连接、扫描期间新建的连接和仍待回写的快转发流量都可能暂时看不到。分类进展也会使连接从 `pending` 移到其他分组。
-
-设备只读，同一时间只允许一个打开实例，重复打开返回 `EBUSY`。短读和期间清空历史都不改变
-已生成的快照。读完应关闭设备，再次查询需重新打开。查询最多扫描两遍连接表，
-建议按需读取。保留历史且容量为默认 4096 时，快照的记录和索引额外占用约 536 KiB，
-另有锁和缓冲区。分配失败返回 `ENOMEM`，已有历史不受影响。`stats_available=0` 时无此设备。
-
 <a id="conntrack"></a>
 
 ## `/dev/natflow_conntrackinfo_ctl`
@@ -1270,7 +1227,7 @@ cat /dev/natflow_conntrackinfo_ctl
 
 该接口按批输出 L3/L4 协议、地址端口、timeout、计数和状态标记。支持短读，零长度读取不推进游标。大表扫描若返回 `EAGAIN`，采集程序应在同一 fd 上继续读取，普通 `cat` 可能提前退出。读到 EOF 后再次读取会从表头开始。
 
-### 查询连接的 DPI 分类
+### 查询连接的用户、应用和双向流量
 
 编译了 `CONFIG_NATFLOW_DPI` 时，可以用同一个读写 fd 开启扩展输出。下面的命令适合查看小表。
 
@@ -1281,7 +1238,23 @@ cat /dev/natflow_conntrackinfo_ctl
 )
 ```
 
-每条连接的正反向共用一个分类结果。在行尾的 `use=` 前增加三个字段，例如 YouTube 连接会显示 `app_id=4097 category_id=11 dpi_state=matched`。两个 ID 均为十进制。应用目录中的 `0x1001` 等于十进制的 `4097`。
+每条连接只输出一行。正反向共用一个分类结果。开启扩展输出后，在 `use=` 前增加以下五个字段。下面是一条通过 DNAT 访问内网服务器的 STUN 连接。
+
+```text
+user_ip=198.18.0.2 upload_dir=1 app_id=4 category_id=4 dpi_state=matched
+```
+
+`user_ip` 是此连接关联的内网用户 IPv4 或 IPv6 地址，与[历史表](#dpi-history)的 `ip` 对应。无用户归属时显示 `user_ip=- upload_dir=-`，仍可查看分类。连接具备 accounting 时，行内依次出现正向和反向两组 `packets=… bytes=…`。按 `upload_dir` 解释这两组累计值。
+
+| `upload_dir` | 第一组（原始方向） | 第二组（应答方向） | 常见情况 |
+| --- | --- | --- | --- |
+| `0` | 上传 | 下载 | 内网用户主动访问外网 |
+| `1` | 下载 | 上传 | 外网通过 DNAT 访问内网服务器 |
+| `-` | 方向未确定 | 方向未确定 | 没有关联用户，或用户地址无法唯一匹配某一方向的源地址 |
+
+上例中，若第一组为 101 包、4,048 字节，第二组为 71 包、2,840 字节，则用户 `198.18.0.2` 对应用 4 上传 2,840 字节、下载 4,048 字节。缺少计数时，请在建连前[开启 accounting](#ct-final)。缺失的计数与零流量含义不同。
+
+应用和类别 ID 均为十进制，例如应用目录中 YouTube 的 `0x1001` 显示为 `4097`。
 
 | `dpi_state` | 含义 | `app_id` / `category_id` |
 | --- | --- | --- |
@@ -1293,6 +1266,25 @@ cat /dev/natflow_conntrackinfo_ctl
 `dpi=1` 只选择当前打开实例的显示格式，不会开启[全局 DPI 识别](#dpi)或消费事件。清空事件或关闭识别后，存活连接上已提交的结果仍可查到。快照反映逐条读取时的状态，快转发的包数和字节数可能延迟回写。
 
 独立打开的 fd 默认保持原格式。读到 EOF 后可继续使用同一格式，或写入 `dpi=0` 恢复默认格式。扫描途中切换格式返回 `EBUSY`，无效的 `dpi=` 值返回 `EINVAL`。未编译 DPI 时，`dpi=1` 返回 `EOPNOTSUPP`。
+
+<a id="dpi-aggregate"></a>
+
+### 在用户态汇总用户和应用流量
+
+每次刷新只需读取两张表。无摘链补丁的内核仍支持连接明细，此时只能汇总当前可见的连接。
+
+1. 先读完 `/dev/natflow_dpi_history`，按地址族、`ip`、`app_id`、`state` 建表。遇到 `ESTALE` 丢弃本轮结果并重新读取。
+2. 再通过 `dpi=1` 全量读一次连接表。用 `user_ip` 对应 `ip`，`dpi_state` 对应 `state`，按 `upload_dir` 将双向包数和字节数加到相同分组。为与历史口径一致，跳过 `untracked`、方向为 `-` 或缺少计数的连接。保留 `app_id=0` 的 `pending` 和 `unknown` 两组。
+3. 按用户查看各应用，或按应用和状态合计所有用户。每轮从空表重算，避免将上轮累计值再次相加。
+
+两次读取之间摘链的连接、已超时但尚未摘链的连接可能暂时漏计。历史暂停、表满或快转发计数未及时回写也会影响结果。该方式适合流量概览。
+
+大表可使用[读取工具](tools/natflow-conntrack-dump.c)，它会在同一 fd 上处理短读和 `EAGAIN`，读到首次 EOF 即结束。加 `--bench N` 可[测量完整读取耗时](tests/README.md#conntrack-export)。
+
+```sh
+cc -O2 -o /tmp/natflow-conntrack-dump tools/natflow-conntrack-dump.c
+/tmp/natflow-conntrack-dump --dpi
+```
 
 ### 清理连接
 

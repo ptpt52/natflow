@@ -60,6 +60,9 @@ flow from `pending` to `unknown`, and checks the app and category IDs for STUN
 and YouTube. It verifies that a match survives clearing events and disabling
 DPI. It also checks independent opens, invalid input, a one-byte read, mode
 changes during a scan and after EOF, and repeated scans on the same fd.
+Only extended rows include `user_ip` and `upload_dir`. For direction checks
+with SNAT and DNAT and for [bulk export](../README.md#conntrack-export),
+see the gateway tests in the [test guide](../README.md#forwarding).
 
 ## Local DNS and packet limits
 

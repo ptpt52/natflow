@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise conntrack sampling, read-only walks and the optional unlink observer."""
+"""Exercise shared DPI attribution and the optional conntrack unlink observer."""
 import os
 from pathlib import Path
 import shlex
@@ -16,17 +16,6 @@ prod += r"""
 static struct natflow_final_flow history[3];
 static unsigned records;
 static bool started, stopped;
-struct natflow_stats {
-    struct natflow_final_flow sample;
-    unsigned seen, live;
-};
-static void natflow_stats_account(struct natflow_stats *stats, const struct natflow_final_flow *flow, bool live)
-{
-    assert(!locked);
-    stats->sample = *flow;
-    stats->seen++;
-    stats->live += live;
-}
 static void natflow_history_init(void)
 {
     assert(active && refs == 1 && !started);
@@ -49,6 +38,7 @@ prod += source[source.index("#if defined(CONFIG_NATFLOW_DPI) && defined(NF_CT_UN
                source.index("/* read one and clear one */")]
 header = r"""
 #include <arpa/inet.h>
+#include <errno.h>
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -87,7 +77,6 @@ struct nf_conn_acct { struct { u64 packets, bytes; } counter[2]; };
 struct nf_conn {
     int *net, status;
     int lock;
-    bool expired;
     struct nf_conn *master;
     struct { struct nf_conntrack_tuple tuple; } tuplehash[2];
     struct nf_conn_acct *acct;
@@ -113,21 +102,13 @@ static void spin_unlock_bh(int *lock)
 }
 #define natflow_session_get_safe(ct) ((ct)->session)
 
-#if NF_CT_UNLINK_API_VERSION == 1
 static int init_net;
 #define net_eq(a, b) ((a) == (b))
 #define nf_ct_net(ct) ((ct)->net)
 #define nf_conn_acct_find(ct) ((ct)->acct)
-#define nf_ct_is_expired(ct) ((ct)->expired)
-#define nf_ct_is_dying(ct) ((ct)->status & IPS_DYING)
 #define ipv6_addr_equal(a, b) (!memcmp(a, b, sizeof(struct in6_addr)))
 
-static struct nf_conn *resident;
-static void conntrackinfo_iterate_cleanup_net(int *net, int (*visit)(struct nf_conn *, void *), void *data)
-{
-    assert(net == &init_net && visit(resident, data) == 0);
-}
-
+#if NF_CT_UNLINK_API_VERSION == 1
 typedef void (*observer)(struct nf_conn *);
 static observer active;
 static bool available, busy;
@@ -169,8 +150,48 @@ static void expect(const char *expected)
     }
 }
 
+/* The listing uses the same user and direction even without the unlink API. */
+static void check_attribution(void)
+{
+    struct natflow_final_flow flow = {};
+    struct nf_conn user = {.status = IPS_NATFLOW_USER | IPS_DYING};
+    struct nf_conn parent = {.master = &user};
+    struct nf_conn ct = {.net = &init_net, .master = &user};
+    struct nf_conntrack_tuple *orig = &ct.tuplehash[0].tuple, *reply = &ct.tuplehash[1].tuple;
+    struct nf_conntrack_tuple *id = &user.tuplehash[0].tuple;
+    orig->dst.protonum = IPPROTO_TCP;
+    orig->src.l3num = reply->src.l3num = AF_INET;
+    orig->src.u3.ip = 1;
+    reply->src.u3.ip = 2;
+    id->src = orig->src;
+    assert(natflow_ct_business(&ct) && natflow_ct_user(&ct, &flow));
+    assert(flow.family == AF_INET && flow.user_ip.ip == 1);
+    assert(natflow_ct_upload_dir(&ct, &flow) == IP_CT_DIR_ORIGINAL);
+    id->src = reply->src;
+    assert(natflow_ct_user(&ct, &flow) && natflow_ct_upload_dir(&ct, &flow) == IP_CT_DIR_REPLY);
+    orig->src = reply->src;
+    assert(natflow_ct_upload_dir(&ct, &flow) == -EINVAL);
+    ct.master = &parent;
+    orig->dst.protonum = IPPROTO_UDP;
+    orig->src.l3num = reply->src.l3num = AF_INET6;
+    assert(inet_pton(AF_INET6, "2001:db8::1", &orig->src.u3.in6) == 1);
+    assert(inet_pton(AF_INET6, "2001:db8::2", &reply->src.u3.in6) == 1);
+    assert(natflow_ct_upload_dir(&ct, &flow) == -EINVAL);
+    id->src = reply->src;
+    assert(natflow_ct_user(&ct, &flow) && flow.family == AF_INET6);
+    assert(natflow_ct_upload_dir(&ct, &flow) == IP_CT_DIR_REPLY);
+    parent.master = NULL;
+    assert(!natflow_ct_user(&ct, &flow));
+    ct.net = NULL;
+    assert(!natflow_ct_business(&ct));
+    ct.net = &init_net;
+    orig->dst.protonum = IPPROTO_ICMP;
+    assert(!natflow_ct_business(&ct));
+}
+
 int main(void)
 {
+    check_attribution();
     unsigned int app_id = 4;
     struct nf_conn empty = {0};
     assert(natflow_ct_dpi_state(&empty, &app_id) == NATFLOW_FLOW_UNTRACKED);
@@ -224,18 +245,6 @@ int main(void)
     assert(history[0].app_id == 4 && history[0].state == NATFLOW_FLOW_MATCHED);
     assert(history[0].upload_bytes == 5000000000ULL && history[0].download_bytes == 80);
     acct.counter[0].bytes -= 40;
-    struct natflow_stats stats = {};
-    resident = &ct;
-    natflow_ct_scan(&stats); /* DYING but still linked */
-    assert(stats.seen == 1 && !stats.live);
-    ct.status = 0;
-    natflow_ct_scan(&stats);
-    ct.expired = true;
-    natflow_ct_scan(&stats); /* timeout before garbage collection */
-    assert(stats.seen == 3 && stats.live == 1 && records == 1);
-    assert(stats.sample.upload_bytes == history[0].upload_bytes && stats.sample.app_id == 4);
-    ct.expired = false;
-    ct.status = IPS_DYING;
     nf.app_id = 0;
     ct.master = &parent;
     orig->dst.protonum = IPPROTO_UDP;
@@ -244,9 +253,6 @@ int main(void)
     assert(inet_pton(AF_INET6, "2001:db8::2", &reply->src.u3.in6) == 1);
     id->src = reply->src;
     active(&ct);  /* IPv6, unknown, reply direction uploads */
-    natflow_ct_scan(&stats);
-    assert(stats.sample.family == AF_INET6 && stats.sample.state == NATFLOW_FLOW_UNKNOWN);
-    assert(stats.sample.upload_packets == 2 && stats.sample.download_packets == 10);
     nf.status = NF_FF_DPI_USE;
     active(&ct);  /* pending */
     assert(records == 3 && history[1].family == AF_INET6);
@@ -256,15 +262,12 @@ int main(void)
     assert(history[1].upload_packets == 2 && history[1].download_packets == 10);
 
     ct.acct = NULL;
-    natflow_ct_scan(&stats);
     active(&ct);  /* no accounting */
     orig->src = reply->src;
-    natflow_ct_scan(&stats);
     active(&ct);  /* both match */
     id->src.l3num = AF_INET;
     active(&ct);  /* neither matches */
     parent.master = NULL;
-    natflow_ct_scan(&stats);
     active(&ct);  /* no user */
     ct.status |= IPS_NATCAP_PEER;
     active(&ct);
@@ -280,8 +283,6 @@ int main(void)
     nf.status = 0;
     active(&ct);
     ct.session = NULL;
-    natflow_ct_scan(&stats);
-    assert(stats.seen == 4 && stats.live == 1); /* No writes to skip counters either. */
     active(&ct);
     expect("ct_final=ready\nct_final_matched=1\nct_final_unknown=1\nct_final_pending=1\n"
            "ct_final_no_user=1\nct_final_bad_direction=2\nct_final_no_acct=1\n"

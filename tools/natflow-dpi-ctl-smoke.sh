@@ -106,13 +106,6 @@ case "$history" in
 *) fail "invalid history_available: $history" ;;
 esac
 
-stats=$(field stats_available) || fail "missing stats_available"
-case "$stats" in
-1) expect_field history_available 1 ;;
-0) ;;
-*) fail "invalid stats_available: $stats" ;;
-esac
-
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -141,7 +134,6 @@ expect_field enable 1
 write_cmd events_clear
 expect_field context_cleared_acct_limit 0
 expect_field ct_final "$ct_final"
-expect_field stats_available "$stats"
 if [ "$history" = 1 ]; then
 	expect_field history_enable "$history_enable"
 	expect_field history_generation "$history_generation"

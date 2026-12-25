@@ -560,7 +560,7 @@ expect_conntrack_dpi()
 
 expect_plain_conntrack()
 {
-	awk '/ (app_id|category_id|dpi_state)=/ { bad++ }
+	awk '/ (user_ip|upload_dir|app_id|category_id|dpi_state)=/ { bad++ }
 		END { exit (NR == 0 || bad) }' ||
 		fail "missing conntrack rows or unexpected DPI fields"
 }
@@ -587,7 +587,7 @@ check_conntrack()
 		fail "format changed during a short read"
 	fi
 	cat <&3 >>"$TMP_DIR/first"
-	awk '!/^ipv[46] .* dpi_state=[a-z]+ use=[0-9]+$/ { bad++ }
+	awk '!/^ipv[46] .* user_ip=[^ ]+ upload_dir=[01-] app_id=[0-9]+ category_id=[0-9]+ dpi_state=[a-z]+ use=[0-9]+$/ { bad++ }
 		END { exit (NR < 4 || bad) }' "$TMP_DIR/first" ||
 		fail "incomplete extended conntrack rows after a short read"
 	expect_conntrack_dpi "$base" 46100 0 0 untracked
