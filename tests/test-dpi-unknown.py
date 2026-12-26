@@ -80,6 +80,20 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(*opts, "--user", v6client)["connections"] == [v6]
     assert run("--min-bytes", "0")["meta"]["qualifying"] == 6
     assert run()["meta"]["closed"] is None
+    assert "service" not in meta and "tcp_sample" not in meta
+    udp_only = run(*opts, "--service", "UDP/443")
+    assert udp_only["connections"] == [v6]
+    assert udp_only["meta"]["service"] == dict(protocol=17, dport=443, users=1, destinations=1,
+                                              upload_bytes=str(2**64 - 1), download_bytes="1")
+    tcp_only = run(*opts, "--service", "tcp/443", "--top", "1")
+    assert tcp_only["meta"]["service"] == dict(protocol=6, dport=443, users=2, destinations=1,
+                                              upload_bytes=str(4 * 65535 + 1), download_bytes="65539")
+    assert tcp_only["meta"]["qualifying"] == 5 and tcp_only["meta"]["by_quic"] == {}
+    assert tcp_only["connections"] == [reverse]
+    assert run(*opts, "--service", "tcp/55001")["meta"]["qualifying"] == 0
+    for bad in ("443", "tcp/0", "tcp/65536", "tcp/443;id", "icmp/1", "udp/-1"):
+        run("--service", bad, valid=False)
+    run("--tcp-sizes", "5", "--service", "tcp/443", valid=False)
     log.write_text(url(1, "sub.youtu.be"))
     assert run(*opts)["connections"][1]["rule_check"] == "missing"
 
@@ -119,6 +133,44 @@ with tempfile.TemporaryDirectory() as directory:
         assert (tmp / "request").read_text().splitlines().count("natflow-dpi-usage --raw") == 1
     run("--ssh", "mock", offline=False)
     assert (tmp / "request").read_text().splitlines().count("natflow-dpi-usage --raw --app 0") == 1
+
+    # Exercise the actual size-only capture script with a fake tcpdump.
+    sample = ["--ssh", "mock", "--tcp-sizes", "2", "--service", "tcp/55001", "--min-bytes", "1"]
+    for bad in (["--interface", "-x"], ["--interface", "wan;id"], ["--tcp-sizes", "301"],
+                ["--tcp-sizes", "0"], ["--service", "udp/55001"]):
+        run(*sample, *bad, offline=False, valid=False)
+    tcp = tmp / "tcpdump"
+    tcp.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >tcpdump.args\ncat packets\n')
+    tcp.chmod(0o700)
+    (tmp / "packets").write_text(
+        "".join(f"IP {client}.88 > {server}.55001: tcp {n}\n" for n in range(6)) +
+        f"IP {server}.55001 > {client}.88: tcp 40\n"
+        f"IP6 {v6server}.55001 > {v6client}.99: tcp 70\n"
+        f"IP {client}.5 > {server}.55001: tcp 80\n"
+        f"IP {client}.6 > {server}.55001: tcp 90\n"
+        f"IP {client}.55001 > {server}.55001: tcp 100\n"
+        "unexpected private secret\n")
+    rows = [live(88, upload_dir=1), live(99, user_ip=v6client), live(55001),
+            live(5, dpi_state="matched", app_id=1)]
+    for entry in rows:
+        entry["original"]["dport"] = 55001
+    rows[1]["original"].update(src=v6client, dst=v6server)
+    reused = second.replace("dport=443", "dport=55001")
+    target.write_text(header + reused + reused.replace("sport=5", "sport=6").replace("ended=90", "ended=80") +
+                      "---live---\n" + json.dumps({"connections": rows}) + "\n---log---\n")
+    ssh.write_text('#!/bin/sh\ncat >request\n'
+                   'sed -e "s|^cut .*/proc/uptime$|echo 85.00|" -e "/^echo .*snapshot---/q" request | sh -e || exit $?\n'
+                   'cat target\n')
+    result = run(*sample, "--interface", "lan.10", offline=False)
+    assert result["meta"]["tcp_sample"] == dict(interface="lan.10", seconds_limit=2, packets=12, unparsed=1)
+    sizes = {r["sport"]: r.get("tcp_sizes") for r in result["connections"]}
+    assert sizes == {88: {"original": [1, 2, 3, 4], "reply": [40]},
+                     99: {"original": [], "reply": [70]}, 5: None, 6: None, 55001: None}
+    assert (tmp / "request").read_text().splitlines().count("natflow-dpi-usage --raw") == 1
+    assert (tmp / "tcpdump.args").read_text().splitlines() == [
+        "-p", "-nn", "-t", "-q", "-l", "-i", "lan.10", "-s", "128", "-c", "256", "tcp", "port", "55001"]
+    tcp.write_text("#!/bin/sh\nexit 1\n")
+    run(*sample, offline=False, valid=False)
 
     # Replay an older snapshot against the new catalog. Check that the report
     # keeps the same exact, suffix and shared-host boundaries as the library.

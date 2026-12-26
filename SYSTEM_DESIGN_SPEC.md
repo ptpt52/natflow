@@ -694,6 +694,8 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 
 #### 未知连接诊断
 
+- `tools/natflow-dpi-unknown.py --service tcp/PORT` 或 `udp/PORT` 同时筛选在线和摘链记录的原始协议、目的端口。对筛选后的全部记录生成 `meta.service`，上传和下载字节以十进制字符串输出。所有分组均先于 `--top`。端口过滤不修改分类。
+- `--tcp-sizes` 仅供实时 TCP 诊断。目标端在读表前以非混杂模式观察 1 至 300 秒，最多 256 包。仅传回数字端点和长度，管理端按原始五元组配对，原、回方向各保留观察到的前 4 个非零长度。与日志关联共用全量快照查重。样本已在观察前摘链、双端口相同或五元组在快照中重复时不附长度。此工具不持有连接引用，无法排除两次读取之间的端口复用。观察不占用内核 DPI 状态，也不改变协议预算。
 - [协议推断](README.md#dpi-hint)在用户态生成。`natflow-dpi-usage --raw` 只在输出已有诊断的 `unknown` 行时检查，`natflow-dpi-unknown.py` 对在线和摘链行独立复算，兼容无提示的旧快照。仅 TCP、结束原因有效且非 `aborted`、有 TLS 查库未命中或明确无 SNI 证据时，根据原始目的端口 465、990、993、995 给出 `SMTPS`、`FTPS`、`IMAPS`、`POP3S`。其余行省略 `dpi_hint`。不使用回复元组、上传方向或外部日志补证。快照不含 ALPN，无法排除同端口的 HTTPS。
 - 提示不写回连接、不产生应用事件、不改变历史表、分组键或库 ABI。诊断工具先按用户和字节阈值过滤，在截取明细前按提示汇总 `meta.by_hint`。提示是原因统计中的部分连接。LuCI 在连接明细中显示和搜索提示，传输协议筛选仍按 IP 协议号，应用排行仍按原分类计算。
 
@@ -778,6 +780,7 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 | `enable` | 0 | 开关 URL event 和 Host ACL consumer；不控制 DPI consumer。 |
 | `count` | 0 | 当前已缓存待读 URL 记录数，只读语义。 |
 | `timestamp_freq` | 10 | 相同 URL 合并时间窗口，也是读出前的最小老化秒数。 |
+| `merge_by_sport` | 0 | 非零时，合并同一 URL 还要求记录中的源端口相同。按每条新记录读取一次开关，不清队、不回溯。 |
 | `tuple_type` | 0 | URL 记录使用的 conntrack tuple 方向。0=dir0 src/dst；1=dir0 src/dir1 src；2=dir1 dst/dir1 src。 |
 
 URL 日志的 `enable=0` 关闭 URL 事件和 Host ACL。共享 L7 hook 仍可根据独立的 DPI 开关处理域名和报文分类。
@@ -1969,7 +1972,7 @@ path notifier：
 - MUST 解析 HTTP GET/POST/HEAD 的 Host 和 URI。
 - MUST 解析 TLS ClientHello SNI，并支持短时间跨包缓存。
 - MUST 解析常见 UDP/443 QUIC v1 Initial 中 CRYPTO frame 的 TLS ClientHello SNI；如果目标内核缺少所需 crypto 算法，必须明确降级为无 QUIC hostname 识别。
-- MUST 合并时间窗口内重复 URL。
+- MUST 合并时间窗口内重复 URL。默认忽略源端口，启用 `merge_by_sport` 后按记录的源端口区分，事件格式与老化时间不变。
 - MUST 执行 host ACL 的 accept/drop 语义，并在 TCP 路径实现 reset/RST 语义。
 - MUST 输出指定的版本化二进制 URL event 格式。
 - MUST 保证等待更多 TLS/QUIC 数据时不会让 fast path 提前接管该连接，并在 PPPoE bridge 路径恢复 skb 状态后再返回。

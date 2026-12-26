@@ -934,6 +934,7 @@ sysctl：
 | `/proc/sys/urllogger_store/enable` | 0 | 是否启用 URL logger/Host ACL 处理。 |
 | `/proc/sys/urllogger_store/count` | 0 | 当前已缓存待读 URL 记录数，只读。 |
 | `/proc/sys/urllogger_store/timestamp_freq` | 10 | 相同 URL 合并窗口，也是读出前的最小老化秒数。 |
+| `/proc/sys/urllogger_store/merge_by_sport` | 0 | 默认合并时忽略源端口。非零时还要求记录的源端口相同。 |
 | `/proc/sys/urllogger_store/tuple_type` | 0 | 记录 tuple 方向：0=`dir0-src dir0-dst`，1=`dir0-src dir1-src`，2=`dir1-dst dir1-src`。 |
 
 开启流程：
@@ -1505,7 +1506,19 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
     --rules natflow_dpi_lib.c --top 20 --min-bytes 65536 --json
 ```
 
-工具先读可用的摘链样本，再读取一次连接快照。默认调用 `natflow-dpi-usage --raw --app 0`。指定 `--with-log` 或 `--url-log` 时改用完整的 `--raw`，以发现其他状态的连接是否复用了五元组。报告仅选 `dpi_state=unknown` 的 TCP/UDP 连接。按用户上传加下载的总字节数降序排列，默认至少 64 KiB，最多显示 20 条。可用 `--user IP` 限定用户。缺少用户、方向或字节计数的未知连接计入 `live_skipped`。在设备本地运行可省略 `--ssh`。离线分析用 `--snapshot raw.json`，可附加 `--closed closed.txt` 和 `--url-log url.log`，分别对应原始 JSON、下方设备输出和原始方向的 X-WRT 日志。
+工具先读可用的摘链样本，再读取一次连接快照。默认调用 `natflow-dpi-usage --raw --app 0`。指定 `--with-log`、`--url-log` 或 `--tcp-sizes` 时改用完整的 `--raw`，以发现其他状态的连接是否复用了五元组。报告仅选 `dpi_state=unknown` 的 TCP/UDP 连接。按用户上传加下载的总字节数降序排列，默认至少 64 KiB，最多显示 20 条。可用 `--user IP` 限定用户。缺少用户、方向或字节计数的未知连接计入 `live_skipped`。在设备本地运行可省略 `--ssh`。离线分析用 `--snapshot raw.json`，可附加 `--closed closed.txt` 和 `--url-log url.log`，分别对应原始 JSON、下方设备输出和原始方向的 X-WRT 日志。
+
+**按协议和目的端口排查。** `--service tcp/55001` 或 `--service udp/443` 按原始方向匹配。JSON 的 `meta.service` 在应用用户、端口和字节过滤后、截取 `--top` 前统计用户数、目标地址数和上下行字节。第一条命令回放旧快照，第二条在设备上观察最多 60 秒，再读取快照。
+
+```sh
+python3 tools/natflow-dpi-unknown.py --snapshot raw.json --closed closed.txt --service tcp/55001 --json
+python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --service tcp/55001 \
+    --tcp-sizes 60 --interface br-lan --min-bytes 1 --json
+```
+
+`--tcp-sizes` 只支持实时 TCP 排查，接受 1 至 300 秒。设备需要 `tcpdump` 和 `timeout`。选择能看到原始五元组的接口，默认 `br-lan`。最多观察指定端口双向共 256 个包，含空载荷包。仅返回数字端点和长度供关联，不保存报文。用户与字节过滤只作用于报告。
+
+查看 `meta.tcp_sample.packets` 和 `unparsed` 判断观察量和无法解析的行数。能唯一关联的明细给出 `tcp_sizes.original` 和 `reply`，各保留观察期间最先看到的 4 个非零 TCP 载荷长度。方向按原始五元组区分。采样可能从连接中途开始，重传、分段合并、硬件卸载或连接已离开采样表都会影响结果。没有可关联数据时省略 `tcp_sizes`。长度只用于对比样本，不能据此确定应用。
 
 **先看 `dpi_reason` 决定排查方向。** 文本报告和 JSON 的 `meta.by_reason` 都按原因汇总连接数 `connections` 和双向总字节数 `total_bytes`（十进制字符串）。统计覆盖通过阈值和用户过滤的全部在线连接及可用摘链样本。`--top` 仅限制明细行数。
 
@@ -1596,6 +1609,8 @@ cat /dev/natflow_dpi_unknown
 - 工具标明 `scope=live` 或 `closed`。两次读取有时间差。样本已包含在相应的历史汇总中，不能再次相加。降低工具侧阈值无法找回内核未采集或已覆盖的记录。
 
 **最后核对域名。** `--with-log` 只在 `tuple_type=0` 时从设备读取现有 `/tmp/url.log` 中的时间、原始五元组和主机名。工具不会开启日志或传回请求路径。`log_evidence=tuple_only` 表示五元组相同，仍可能发生端口复用。同一五元组在样本和快照中出现多次，或日志存在多个候选时，工具显示 `ambiguous` 并隐藏域名。已识别、等待中、未跟踪、缺少用户或计数以及被筛掉的连接均参与查重。离线关联请提供未过滤的 `--raw` 快照，工具无法发现已被移除的重复项。来源冲突（含 `no_sni` 连接关联到主机名）时显示 `source_conflict` 并隐藏域名。日志缺失、轮转和合并都可能导致无法关联。
+
+如果多条连接在合并窗口内访问同一主机，日志可能只留下第一条的源端口。排查前可在设备上设置 `echo 1 >/proc/sys/urllogger_store/merge_by_sport`。此后源端口不同的记录分开保存，日志量可能增加。排查完恢复原值，默认是 0。已经合并的记录无法拆分。日志轮转和五元组复用仍可影响关联。
 
 `--rules` 按所给源码中的精确和域名后缀规则检查候选主机名。`rule_check=missing` 表示该份域名表没有覆盖，`covered` 会附带候选应用名，`unchecked` 表示未比较。换库或日志关联偏差都可能造成结果与连接分类不一致。工具不修改分类。输出可能含用户 IP 和域名，请限制报告的读取权限。
 

@@ -14,7 +14,6 @@ import sys
 
 # Read completed rows first. A connection that unlinks in between can be
 # missed for one poll, but it cannot be counted in both tables for that poll.
-# No user argument is interpolated into a remote command.
 READ = r"""
 set -e
 if test -c /dev/natflow_dpi_unknown; then cat /dev/natflow_dpi_unknown; fi
@@ -22,6 +21,21 @@ echo '---live---'
 natflow-dpi-usage --raw{app_filter}
 echo
 echo '---log---'
+"""
+
+# Opt in to a bounded observation before taking the snapshot. Only validated
+# interface names and decimal integers are substituted. Never request a pcap,
+# verbose decoding, ASCII or hex dumps. Keep only numeric endpoints and sizes.
+READ_SIZES = r"""
+set -e
+cut -d' ' -f1 /proc/uptime
+packets=$(LC_ALL=C timeout -s INT %d tcpdump -p -nn -t -q -l -i %s -s 128 -c 256 tcp port %d) ||
+    { rc=$?; test "$rc" = 124 || exit "$rc"; }
+printf '%%s\n' "$packets" | awk '
+    /^IP6? / && $2 ~ /^[0-9a-fA-F:.]+$/ && $3 == ">" && $4 ~ /^[0-9a-fA-F:.]+:$/ &&
+        $5 == "tcp" && $6 ~ /^[0-9]+$/ { sub(/:$/, "", $4); print $2, $4, $6; next }
+    NF { print "-" }'
+echo '---snapshot---'
 """
 
 # Never transfer URI, query string, MAC or cookies. X-WRT tuple mode 0
@@ -68,6 +82,13 @@ def tuple_key(proto, src, sport, dst, dport):
     if src.version != dst.version or proto not in (6, 17):
         raise ValueError("invalid connection tuple")
     return proto, str(src), uint(sport, 65535), str(dst), uint(dport, 65535)
+
+
+def service(value):
+    match = re.fullmatch(r"(tcp|udp)/([0-9]{1,5})", value.lower())
+    if not match or not 1 <= int(match[2]) <= 65535:
+        raise argparse.ArgumentTypeError("expected tcp/PORT or udp/PORT with a port in 1..65535")
+    return (6 if match[1] == "tcp" else 17), int(match[2])
 
 
 def diagnostics(r):
@@ -234,10 +255,46 @@ def correlate(selected, counts, log, clock, meta, table):
         row["log_evidence"] = evidence
 
 
+def attach_sizes(text, selected, counts, meta, args):
+    stamp, lines = text.split("\n", 1)
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", stamp):
+        raise ValueError("invalid TCP sample start time")
+    started = int(stamp.split(".")[0])
+    port = args.service[1]
+    # With identical ports either endpoint could be the original source.
+    wanted = {key: row for key, row in selected if counts[key] == 1 and key[2] != port
+              and (row["ended_uptime"] is None or row["ended_uptime"] >= started)}
+    packets = lines.splitlines()
+    invalid = 0
+    for line in packets:
+        try:
+            src, dst, size = line.split()
+            src, sport = src.rsplit(".", 1)
+            dst, dport = dst.rsplit(".", 1)
+            size = uint(size)
+            reply = int(sport) == port
+            if reply:
+                src, sport, dst, dport = dst, dport, src, sport
+            key = tuple_key(6, src, sport, dst, dport)
+        except ValueError:
+            invalid += 1
+            continue
+        if not size:
+            continue
+        row = wanted.get(key)
+        if row is not None:
+            sizes = row.setdefault("tcp_sizes", {"original": [], "reply": []})
+            direction = sizes["reply" if reply else "original"]
+            if len(direction) < 4:
+                direction.append(size)
+    meta["tcp_sample"] = dict(interface=args.interface, seconds_limit=args.tcp_sizes,
+                              packets=len(packets), unparsed=invalid)
+
+
 def collect(args):
     meta = {"log": "disabled", "min_bytes": str(args.min_bytes)}
     log, clock = (), None
-    check_reuse = args.with_log or args.url_log is not None
+    check_reuse = args.with_log or args.url_log is not None or bool(args.tcp_sizes)
     if args.snapshot:
         if args.snapshot == "-":
             data = json.load(sys.stdin)
@@ -254,10 +311,15 @@ def collect(args):
                 ssh.extend(["-F", str(args.ssh_config)])
             cmd = ssh + ["--", args.ssh] + cmd
         request = READ.format(app_filter="" if check_reuse else " --app 0")
+        if args.tcp_sizes:
+            request = READ_SIZES % (args.tcp_sizes, args.interface, args.service[1]) + request
         result = subprocess.run(cmd, input=request + (READ_LOG if args.with_log else ""),
                                 text=True, encoding="utf-8", capture_output=True,
-                                timeout=60, check=True)
-        closed, rest = result.stdout.split("---live---\n", 1)
+                                timeout=60 + (args.tcp_sizes or 0), check=True)
+        output = result.stdout
+        if args.tcp_sizes:
+            size_log, output = output.split("---snapshot---\n", 1)
+        closed, rest = output.split("---live---\n", 1)
         raw, text = rest.split("\n---log---\n", 1)
         data = json.loads(raw)
         if args.with_log:
@@ -286,6 +348,8 @@ def collect(args):
                 continue
             if args.user and str(args.user) != row["user_ip"]:
                 continue
+            if args.service and (key[0], key[4]) != args.service:
+                continue
             reason_counts[row["dpi_reason"]] += 1
             reason_bytes[row["dpi_reason"]] += int(row["total_bytes"])
             if "dpi_hint" in row:
@@ -308,8 +372,17 @@ def collect(args):
                        for k in QUIC_DETAILS + ("no_sni", "domain_miss", "unavailable") if quic_counts[k]}
     selected.sort(key=lambda p: (-int(p[1]["total_bytes"]), p[0]))
     meta["qualifying"] = len(selected)
+    if args.service:
+        proto, port = args.service
+        meta["service"] = dict(protocol=proto, dport=port,
+                               users=len({r["user_ip"] for _, r in selected}),
+                               destinations=len({k[3] for k, _ in selected}),
+                               upload_bytes=str(sum(int(r["upload_bytes"]) for _, r in selected)),
+                               download_bytes=str(sum(int(r["download_bytes"]) for _, r in selected)))
     selected = selected[:args.top]
     meta["returned"] = len(selected)
+    if args.tcp_sizes:
+        attach_sizes(size_log, selected, counts, meta, args)
     table = rules(args.rules) if args.rules else None
     if args.url_log:
         meta["log"] = "available"
@@ -329,6 +402,12 @@ def report(result):
         print("closed_min_bytes={min_bytes} recorded={recorded} overwritten={overwritten}".format(**info))
     else:
         print("closed=unavailable")
+    if "service" in meta:
+        print("protocol={protocol} dport={dport} users={users} destinations={destinations} "
+              "upload_bytes={upload_bytes} download_bytes={download_bytes}".format(**meta["service"]))
+    if "tcp_sample" in meta:
+        print("interface={interface} seconds_limit={seconds_limit} packets={packets} "
+              "unparsed={unparsed}".format(**meta["tcp_sample"]))
     for reason, totals in meta["by_reason"].items():
         if totals["connections"]:
             print("dpi_reason=%s connections=%d total_bytes=%s" %
@@ -339,17 +418,22 @@ def report(result):
     for detail, totals in meta["by_quic"].items():
         print("udp443=%s connections=%d total_bytes=%s" %
               (detail, totals["connections"], totals["total_bytes"]))
-    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS REASON LOG HOST RULE_CHECK DPI_QUIC DPI_HINT")
+    extra = " ORIGINAL_SIZES REPLY_SIZES" if "tcp_sample" in meta else ""
+    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS REASON LOG HOST RULE_CHECK DPI_QUIC DPI_HINT" + extra)
     for r in result["connections"]:
         proto = "TCP" if r["protocol"] == 6 else "UDP"
         def endpoint(addr, port):
             return f"[{addr}]:{port}" if ":" in addr else f"{addr}:{port}"
         orig = endpoint(r["src"], r["sport"]) + "->" + endpoint(r["dst"], r["dport"])
         host = (r["host_source"] + "/" + r["host"]) if r["host"] else "-"
+        sizes = []
+        if "tcp_sample" in meta:
+            sizes = [",".join(map(str, r.get("tcp_sizes", {}).get(d, []))) or "-"
+                     for d in ("original", "reply")]
         print(r["total_bytes"], r["upload_bytes"], r["download_bytes"], r["scope"],
               r["user_ip"], proto, orig, r["dpi_end"], r["dpi_miss"], r["dpi_reason"],
               r["log_evidence"], host, r["rule_app"] or r["rule_check"],
-              r.get("dpi_quic", "-"), r.get("dpi_hint", "-"))
+              r.get("dpi_quic", "-"), r.get("dpi_hint", "-"), *sizes)
 
 
 def main():
@@ -367,8 +451,20 @@ def main():
     p.add_argument("--min-bytes", type=int, default=65536, help="minimum total bytes (default 65536)")
     p.add_argument("--top", type=int, default=20, help="maximum rows (default 20)")
     p.add_argument("--user", type=address, help="user IPv4 or IPv6 address")
+    p.add_argument("--service", type=service, metavar="PROTO/PORT", help="filter by original protocol and destination port")
+    p.add_argument("--tcp-sizes", type=int, metavar="SECONDS", help="observe up to 256 packets before taking a live TCP snapshot")
+    p.add_argument("--interface", help="capture interface for --tcp-sizes (default br-lan)")
     p.add_argument("--json", action="store_true")
     args = p.parse_args()
+    if args.interface is not None and args.tcp_sizes is None:
+        p.error("--interface requires --tcp-sizes")
+    if args.tcp_sizes is not None:
+        if args.snapshot or not args.service or args.service[0] != 6 or not 1 <= args.tcp_sizes <= 300:
+            p.error("--tcp-sizes needs a live --service tcp/PORT and 1..300 seconds")
+        if args.interface is None:
+            args.interface = "br-lan"
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}", args.interface):
+            p.error("invalid interface name")
     if args.min_bytes < 0 or args.top < 1:
         p.error("expected --min-bytes >= 0 and --top >= 1")
     if (args.closed and not args.snapshot) or (args.snapshot and args.with_log):

@@ -144,6 +144,7 @@ tuple_type:
  */
 static unsigned int urllogger_store_tuple_type = 0;
 static unsigned int urllogger_store_timestamp_freq = TIMESTAMP_FREQ;
+static unsigned int urllogger_store_merge_by_sport;
 static unsigned int urllogger_store_enable = 0;
 static unsigned int urllogger_store_count = 0;
 static LIST_HEAD(urllogger_store_list);
@@ -197,6 +198,7 @@ static void urllogger_store_record(struct urlinfo *url)
 	struct urlinfo *url_i;
 	struct list_head *pos;
 	LIST_HEAD(free_list);
+	bool by_sport;
 	int ready;
 
 	if (READ_ONCE(urllogger_store_readers) == 0 ||
@@ -211,11 +213,14 @@ static void urllogger_store_record(struct urlinfo *url)
 		urlinfo_release(url);
 		return;
 	}
+	/* Preserve the logged tuple when correlating records with conntrack. */
+	by_sport = READ_ONCE(urllogger_store_merge_by_sport);
 	list_for_each_prev(pos, &urllogger_store_list) {
 		url_i = list_entry(pos, struct urlinfo, list);
-		/* merge the duplicate url request in 10s */
 		if (uintmindiff(url_i->timestamp, url->timestamp) > urllogger_store_timestamp_freq)
 			break;
+		if (by_sport && url_i->sport != url->sport)
+			continue;
 		if (urllogger_store_addr_equal(url_i, url) && url_i->dport == url->dport &&
 		        url_i->data_len == url->data_len && memcmp(url_i->data, url->data, url_i->data_len) == 0 &&
 		        url_i->flags == url->flags &&
@@ -1627,6 +1632,13 @@ static struct ctl_table urllogger_table[] = {
 	{
 		.procname       = "timestamp_freq",
 		.data           = &urllogger_store_timestamp_freq,
+		.maxlen         = sizeof(unsigned int),
+		.mode           = S_IRUGO|S_IWUSR,
+		.proc_handler   = proc_douintvec,
+	},
+	{
+		.procname       = "merge_by_sport",
+		.data           = &urllogger_store_merge_by_sport,
 		.maxlen         = sizeof(unsigned int),
 		.mode           = S_IRUGO|S_IWUSR,
 		.proc_handler   = proc_douintvec,
