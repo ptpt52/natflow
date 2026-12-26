@@ -568,11 +568,15 @@ static void run_udp_count_server(const struct traffic_endpoint *endpoint,
 {
 	unsigned char byte;
 	unsigned int received = 0;
+	int rcvbuf = 1024 * 1024;
 	int fd = socket(endpoint->family, SOCK_DGRAM, 0);
 
 	if (fd < 0)
 		fail("create UDP count server");
 	configure_socket(fd);
+	/* Even empty datagrams charge skb memory for the entire burst. */
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) != 0)
+		fail("configure UDP count receive buffer");
 	if (bind(fd, (const struct sockaddr *)&endpoint->address,
 	         endpoint->address_len) != 0)
 		fail("bind UDP count server");

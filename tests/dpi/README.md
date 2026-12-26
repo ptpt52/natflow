@@ -140,8 +140,11 @@ On one UDP/53 tuple it checks that
 a fifth query is skipped while a valid reply can classify the flow on payload
 eight. With accounting off, seven originals and one reply must close the
 window after just four original inspections and one reply inspection.
-It sends 256 and 257 empty UDP
-datagrams on separate single flows to verify the exact boundary, checks that
+The runner derives a source port from its PID to avoid reusing recent
+conntracks across runs. Different destination ports separate the test flows.
+The UDP count server requests a 1 MiB receive buffer for its socket so a
+burst of empty datagrams can queue without changing system defaults.
+The test sends 256 and 257 empty UDP datagrams on separate flows, checks that
 `events_clear` resets `context_cleared_acct_limit`, and injects valid
 zero-payload TCP ACKs while the socket remains open. Empty packets must not
 produce an event or increment either payload-inspection counter. TCP ACK

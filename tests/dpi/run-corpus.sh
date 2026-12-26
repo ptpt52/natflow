@@ -38,9 +38,10 @@ STREAM_PARALLEL_DEFAULT=16
 STREAM_TIMEOUT_MS=15000
 PACKET_LIMIT=256
 PACKET_LIMIT_UDP_PORT=46000
-PACKET_LIMIT_UDP_SOURCE_PORT=46001
 PACKET_LIMIT_TCP_PORT=46002
-PACKET_LIMIT_TCP_SOURCE_PORT=46003
+# Root-namespace conntracks can outlive the veth pair. Keep one source port
+# per run and use distinct destination ports for the individual flows.
+PACKET_LIMIT_SOURCE_PORT=$((10000 + $$ % 20000))
 original_enable=
 original_forward=
 original_acct=
@@ -907,7 +908,7 @@ start_tcp_ack_injection()
 	fi
 	ip netns exec "$CLIENT_NS" "$TRAFFIC_BIN" tcp-ack-client \
 		"$SERVER_IP" "$PACKET_LIMIT_TCP_PORT" "$count" \
-		"$PACKET_LIMIT_TCP_SOURCE_PORT" "$tcp_ack_done_file" \
+		"$PACKET_LIMIT_SOURCE_PORT" "$tcp_ack_done_file" \
 		"$tcp_ack_continue_file" &
 	tcp_ack_client_pid=$!
 	if ! wait_ready "$tcp_ack_done_file"; then
@@ -1196,14 +1197,14 @@ if [ "$packet_limit_mode" = 1 ]; then
 
 	# Reuse one tuple. The fifth query is valid but past the original budget.
 	for i in 1 2 3 4; do
-		inject_case udp original 53 00 46004
+		inject_case udp original 53 00 "$PACKET_LIMIT_SOURCE_PORT"
 	done
-	inject_case udp original 53 123401000001000000000000076578616d706c6503636f6d0000010001 46004
+	inject_case udp original 53 123401000001000000000000076578616d706c6503636f6d0000010001 "$PACKET_LIMIT_SOURCE_PORT"
 	[ "$(field packet_inspect_original)" -eq 4 ] && [ "$(field matches)" -eq 0 ] ||
 		fail "DNS inspected or classified a query after the original budget"
 	# The probe is the seventh payload. The first reply can match on the eighth.
-	inject_case udp original 53 00 46004
-	inject_case udp reply 53 123481800001000000000000076578616d706c6503636f6d0000010001 46004
+	inject_case udp original 53 00 "$PACKET_LIMIT_SOURCE_PORT"
+	inject_case udp reply 53 123481800001000000000000076578616d706c6503636f6d0000010001 "$PACKET_LIMIT_SOURCE_PORT"
 	[ "$(field packet_inspect_original)" -eq 4 ] &&
 		[ "$(field packet_inspect_reply)" -eq 1 ] &&
 		[ "$(field packet_match_reply)" -eq 1 ] && [ "$(field matches_dns)" -eq 1 ] ||
@@ -1212,13 +1213,13 @@ if [ "$packet_limit_mode" = 1 ]; then
 
 	# One reply plus seven originals exhausts the flow even without acct.
 	printf '0\n' >"$ACCT_CTL"
-	inject_case udp reply 46005 00 46006
+	inject_case udp reply 46005 00 "$PACKET_LIMIT_SOURCE_PORT"
 	for i in 1 2 3 4 5; do
-		inject_case udp original 46005 00 46006
+		inject_case udp original 46005 00 "$PACKET_LIMIT_SOURCE_PORT"
 	done
 	[ "$(field context_cleared_budget)" -eq 0 ] ||
 		fail "asymmetric flow terminated before its eighth payload"
-	inject_case udp original 46005 00 46006
+	inject_case udp original 46005 00 "$PACKET_LIMIT_SOURCE_PORT"
 	[ "$(field context_cleared_budget)" -eq 1 ] &&
 		[ "$(field packet_inspect_original)" -eq 4 ] &&
 		[ "$(field packet_inspect_reply)" -eq 1 ] ||
@@ -1227,14 +1228,14 @@ if [ "$packet_limit_mode" = 1 ]; then
 	write_ctl events_clear
 
 	inject_udp_count "$PACKET_LIMIT" "$PACKET_LIMIT_UDP_PORT" \
-		"$PACKET_LIMIT_UDP_SOURCE_PORT"
+		"$PACKET_LIMIT_SOURCE_PORT"
 	actual_limit=$(field context_cleared_acct_limit)
 	[ "$actual_limit" -eq 0 ] ||
 		fail "packet 256 cleared context, context_cleared_acct_limit=$actual_limit"
 
 	inject_udp_count "$((PACKET_LIMIT + 1))" \
 		"$((PACKET_LIMIT_UDP_PORT + 1))" \
-		"$((PACKET_LIMIT_UDP_SOURCE_PORT + 1))"
+		"$PACKET_LIMIT_SOURCE_PORT"
 	actual_limit=$(field context_cleared_acct_limit)
 	actual_matches=$(field matches)
 	actual_events=$(field events)
@@ -1244,7 +1245,7 @@ if [ "$packet_limit_mode" = 1 ]; then
 		fail "packet 257 did not clear context, context_cleared_acct_limit=$actual_limit"
 	exec 3<>"$CONNTRACK_CTL"
 	printf 'dpi=1\n' >&3
-	expect_unknown_reason "$((PACKET_LIMIT_UDP_SOURCE_PORT + 1))" "$((PACKET_LIMIT_UDP_PORT + 1))" acct_limit none no_evidence
+	expect_unknown_reason "$PACKET_LIMIT_SOURCE_PORT" "$((PACKET_LIMIT_UDP_PORT + 1))" acct_limit none no_evidence
 	exec 3>&-
 	[ "$actual_matches" -eq 0 ] && [ "$actual_events" -eq 0 ] ||
 		fail "empty UDP packet-limit traffic produced a DPI match or event"
