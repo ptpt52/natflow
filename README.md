@@ -54,7 +54,7 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | `CONFIG_NATFLOW_PATH` | 启用 fast path、vline/relay、硬件 offload 相关控制。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 启用 URL logger、Host ACL 和 `/proc/sys/urllogger_store`。 |
 | `CONFIG_NATFLOW_DPI` | 在主模块启用 DPI 控制、观测和结算接口，另生成识别库 `natflow_dpi_lib.ko`。默认关闭识别，加载库并写入 `enable=1` 后生效 |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 3。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=4` 单独指定非零整数版本 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 4。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=5` 单独指定非零整数版本 |
 | `NATFLOW_OFFLOAD_HWNAT_FAKE` + (`CONFIG_NET_MEDIATEK_SOC` 或 `CONFIG_NET_AIROHA`) | 使用内核补丁提供的 fake HWNAT ABI；Airoha 支持由 AN7563 PPE 驱动提供。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_16K_4WAY` | 由 MT7987 SDK 的 995 内核补丁导出，选择 16384 项、4-way hash 和 14-bit 回注索引；无需包 Makefile 传入。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
@@ -998,7 +998,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogge
 
 要查一条现有连接识别出了什么应用，可直接读取[带 DPI 字段的连接快照](#conntrack)。要订阅后续命中事件，使用 `/dev/natflow_dpi_queue`。
 
-需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 96 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
+需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 140 个固定应用和服务、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
 
 `/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI domain 未命中时，DPI packet 仍可继续识别。DPI packet 命中或结束等待时，DPI domain 也随之结束。若 URL Logger 已启用，URL 和 Host ACL 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
 
@@ -1045,12 +1045,13 @@ head /dev/natflow_dpi_catalog
 保留目标主模块的 `Module.symvers`。以后单独构建识别库时使用与该主模块匹配的内核构建树、架构和工具链。在原构建目录可省略 `NATFLOW_CORE_SYMVERS`。
 
 ```sh
-make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers \
-    EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=4
+make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers
 modinfo .dpi-lib/natflow_dpi_lib.ko
 ```
 
-输出位于 `.dpi-lib/`，主模块和原符号表保持不变。目标内核需支持卸载模块。准备好上一个可用的库，并按目标系统的模块签名要求处理新文件。X-WRT 使用[配套服务](#dpi-xwrt)。其他系统可按下面的顺序替换运行中的库，示例假设当前目录保留旧库。
+输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v4 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=4`、`catalog_revision=7` 和 `catalog_apps=166`。
+
+目标内核需支持卸载模块。准备好上一个可用的库，并按目标系统的模块签名要求处理新文件。X-WRT 使用[配套服务](#dpi-xwrt)。其他系统可按下面的顺序替换运行中的库，示例假设当前目录保留旧库。
 
 ```sh
 rmmod natflow_dpi_lib && {
@@ -1095,12 +1096,14 @@ cat /dev/natflow_dpi_ctl
 - Host/SNI 会转小写、去掉末尾点，并校验 DNS label；HTTP Host 中的端口由 URL logger normalize 时剥离。静态 matcher 固定使用 exact 优先、suffix 长度降序和 label-boundary 语义。
 - `kind=suffix` 同时匹配完全相同的 host 和带点边界的子域名，例如规则 `example.net` 可匹配 `example.net` 与 `www.example.net`。
 - 固定 protocol app ID 为：DNS=1、SSH=2、WireGuard=3、STUN=4、TURN=5、BitTorrent=6、FTP=7、SMTP=8、POP3=9、IMAP=10、SIP=11、RTSP=12、MQTT=13、RESP=14、MySQL=15、PostgreSQL=16、RDP=17、SMB=18、NTP=19、SNMP=20、RADIUS=21、TFTP=22、LDAP=23、NFS=24、SOCKS=25、CoAP=26。已发布 ID 不改号或复用。
-- 目录修订号为 6，共 122 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。支持动态目录的 `natflow-dpi-usage` 换库后可直接读取新名称。仅有内置表的旧工具遇到新 ID 仍能输出数值，`app_name` 为 `null`。
-- 修订号 4 加入 ChatGPT（`0x6001`，人工智能类别 15），只接受 `chatgpt.com` 及其子域。`api.openai.com` 和共享 CDN 不在范围内。查询 `chatgpt.com` 时，命中的 QNAME 只增加 `dns_app_intents`，连接仍归为 DNS。
+- 目录修订号为 7，共 166 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。支持动态目录的 `natflow-dpi-usage` 换库后可直接读取新名称。仅有内置表的旧工具遇到新 ID 仍能输出数值，`app_name` 为 `null`。
+- 修订号 4 加入 ChatGPT（`0x6001`，人工智能类别 15），只接受 `chatgpt.com` 及其子域。识别库 v4 将 `api.openai.com` 单列为 OpenAI API（`0x6010`）。查询 `chatgpt.com` 时，命中的 QNAME 只增加 `dns_app_intents`，连接仍归为 DNS。
 - 修订号 5 加入 28 个应用和服务，涵盖 Apple 推送、iCloud、Google Play、Windows 更新、Teams、Outlook、DeepSeek、Gemini、支付宝、百度搜索等。新增类别为云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。例如，`natflow-dpi-usage --app 0x7007 --json` 可查看已归入 Windows 更新的流量。
 - 识别库版本 2 增加两个精确主机名。`clients4.google.com` 计入 Google 通用服务，`publicassets.cdn-apple.com` 计入 Apple 通用服务。只归属所访问的服务端点，不能据此推断发起请求的具体客户端。应用 ID 和目录修订号不变。
 - 识别库版本 3 对应目录修订号 6，新增 48 个应用、141 条域名规则和游戏类别（21）。例如，`natflow-dpi-usage --app 0x1007 --json` 查看哔哩哔哩，`--app 0x3001` 查看 Steam。游戏平台按服务端点归类，无法据此确定玩家正在运行哪款游戏。
-- 静态域名表有 114 条精确规则和 198 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
+- 识别库版本 4 对应目录修订号 7，新增 44 个应用和服务、137 条域名规则。新增应用包括芒果 TV、米哈游、美团、千问、OneDrive、腾讯文档、Docker Hub 和 X-WRT 服务等。`natflow-dpi-usage --app 0x6010 --json` 可单独查看 OpenAI API 的流量。迅雷、IDM 等只统计访问已登记服务端点的连接，无法凭域名识别这些工具从第三方下载的文件流量。
+- `docs.qq.com` 归入腾讯文档，`weixin.qq.com`、`wx.qq.com`、`mp.weixin.qq.com` 归入微信，`grok.x.com` 归入 Grok。五个主机均为精确匹配，例如 `child.docs.qq.com` 仍归入 QQ。
+- 静态域名表有 166 条精确规则和 283 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
 - `y.qq.com` 和 `mail.qq.com` 分别优先归入 QQ 音乐和 QQ 邮箱，`pan.baidu.com` 归入百度网盘。GitHub 仓库与 Copilot 分开统计，`github.io` 和 `gitlab.io` 上的用户站点保持未命中。
 - `GOOGLE_AI_CODE`（`0x6009`）汇总 Google AI 编程服务的共用端点。Apple 软件更新和 iCloud 邮件单独计数。Google 公共 DNS、Cloudflare DNS 只表明访问了对应服务，无法从域名区分网页浏览和加密查询。
 - 应用名表示连接访问的服务。浏览器、系统组件和多个客户端都可能访问同一个服务。Apple 推送等共享连接的流量只归入推送服务，无法据此判断是哪款客户端发起了通知。
@@ -1149,7 +1152,7 @@ struct natflow_dpi_event_hdr {
 
 - `version=3`，`header_len=record_len=sizeof(struct natflow_dpi_event_hdr)=78`。
 - `reason=6` 表示 rule matched。
-- `generation` 为目录修订号，当前为 6。事件格式仍为 v3。
+- `generation` 为目录修订号，当前为 7。事件格式仍为 v3。
 - 所有事件的 `app_id` 和 `category_id` 来自静态 metadata，`rule_id=0`。
 - `category_id=0` 预留。
 - `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。37=`payload` 留给没有专用来源编号的新增载荷识别，具体应用看 `app_id`。
@@ -1502,7 +1505,7 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
 
 **升级后用新连接核对诊断。** 旧主模块已经结束检测的连接会保留原有状态。若旧版记录了结束原因和 `dpi_miss=none`，却没有记录无 SNI 标志，新主模块读取时会显示 `no_evidence`，后续摘链样本也沿用该结果。升级不会回放握手。评估新版时应排除升级前已存在的连接。
 
-识别库 v3 与支持独立换库的旧主模块兼容。只换库即可使用新增应用。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
+识别库 v3、v4 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
 
 **排查 TLS 时看 ClientHello 到达的时机。** 对仍在慢路径、有可用 Natflow 会话且域名检测未结束的连接，在 TCP 三次握手后、首个 ClientHello 前启用 DPI，仍有机会识别 SNI。若在 ClientHello 通过后才启用，先前的握手不会回放。新建连接也可能不携带 SNI。TCP/995 等端口不能单独证明应用身份。
 

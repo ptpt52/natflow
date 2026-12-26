@@ -198,7 +198,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 466 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 676 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -215,6 +215,10 @@ Library version 3 (catalog revision 6) adds [199 cases](cases/extended-domains.c
 covering all 141 new rules, 48 new applications, unrelated domains, label
 boundaries and fallback to the QQ parent. A separate [HTTP sequence](cases/domain-apps.cases)
 checks that a PUT miss still allows a later GET to match YouTube on the same connection.
+Library version 4 (catalog revision 7) adds [203 cases](cases/catalog-v4.cases)
+for 137 new rules, five parent fallbacks and 61 non-matches. The existing
+HTTP check for `api.openai.com` now requires OpenAI API (0x6010), distinct
+from ChatGPT (0x6001).
 
 <a id="quic-cpu"></a>
 
@@ -231,11 +235,12 @@ with DPI enabled. Pin both sends to CPU 0, then repeat on fresh tuples with
 the first send on CPU 0 and the second on CPU 1. Check both packets arrived.
 Sender affinity is only a proxy for the receive CPU on this veth setup.
 
-| CPU placement | Domain lookups | QUIC matches in catalog 4 |
+| CPU placement | Domain lookups | Expected QUIC matches in catalog 7 |
 | --- | ---: | ---: |
-| Same CPU | 4 | 2 |
+| Same CPU | 4 | 3 |
 | Split across CPUs with separate fragment caches | 0 | 0 |
 
+Expect two ChatGPT matches and one OpenAI API match on the same CPU.
 The split result documents a current limitation. Single-datagram handshakes
 and handshakes with the complete SNI in the first datagram do not exercise it.
 
@@ -260,6 +265,10 @@ and close the connection. Expect `dpi_end=transport dpi_miss=tls dpi_reason=doma
   synthetic TLS ClientHello records. It checks that the three Private Relay
   hosts take precedence over iCloud, that a child of an exact relay host
   falls back to iCloud, and that lookalikes and shared CDNs do not match.
+
+- `cases/catalog-v4.cases` covers the 44 new services and additions to five
+  existing services. It checks exact overrides for WeChat, Tencent Docs
+  and Grok, fallback to QQ or X on children, and unrelated shared domains.
 
 - `cases/mobile-apps.cases`: DingTalk TCP structure, QQ fixed UDP/OICQ forms,
   iQIYI UDP `PPStream`, both evidence directions, and length/constant/keyword

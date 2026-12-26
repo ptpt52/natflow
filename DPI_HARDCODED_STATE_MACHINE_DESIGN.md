@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 6，包含 26 个协议和 96 个品牌应用。312 条域名特征与 7 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 7，包含 26 个协议、140 个应用和服务。449 条域名特征与 7 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -207,21 +207,29 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x1001`–`0x1006` | YouTube、Netflix、爱奇艺、腾讯视频、Spotify、Apple TV |
 | `0x1007`–`0x100b` | 哔哩哔哩、优酷、网易云音乐、QQ 音乐、Apple Music |
 | `0x100c`–`0x1011` | Twitch、Prime Video、Disney+、Hulu、Vimeo、SoundCloud |
+| `0x1012`–`0x1016` | 芒果 TV、咪咕视频、西瓜视频、虎牙、斗鱼 |
 | `0x2001`–`0x2008` | Telegram、微信、QQ、钉钉、WhatsApp、Messenger、Discord、Zoom |
 | `0x2009`–`0x200d` | Google Meet、Google Chat、Microsoft Teams、Gmail、Outlook |
 | `0x200e`–`0x2015` | Signal、LINE、Slack、Webex、飞书、腾讯会议、QQ 邮箱、iCloud 邮件 |
 | `0x3001`–`0x3007` | Steam、Epic Games、Xbox、PlayStation、战网、Roblox、Nintendo |
+| `0x3008`–`0x300b` | WeGame、米哈游（含 HoYoverse）、网易游戏、Riot Games |
 | `0x4001`–`0x4004` | 淘宝、AliExpress、Temu、SHEIN |
 | `0x4005`–`0x4007` | 京东、拼多多、eBay |
+| `0x4008`–`0x400c` | 美团、饿了么、闲鱼、唯品会、携程 |
 | `0x5001`–`0x5005` | TikTok、Facebook、Instagram、X/Twitter、微博 |
 | `0x5006`–`0x500c` | 抖音、快手、小红书、知乎、LinkedIn、Reddit、Pinterest |
 | `0x6001`–`0x6006` | ChatGPT、DeepSeek、Gemini、Claude、Perplexity、NotebookLM |
 | `0x6007`–`0x6009` | 豆包、GitHub Copilot、Google AI 编程服务 |
+| `0x600a`–`0x6010` | 千问、Kimi、文心、腾讯元宝、Grok、Cursor、OpenAI API |
 | `0x7001`–`0x7004` | Apple 推送、iCloud、iCloud 专用代理、Apple App Store |
 | `0x7005`–`0x7009` | Google Play、Google 服务、Windows 更新、Google Drive、Google Docs |
 | `0x700a`–`0x700c` | 华为云、Apple 服务、Microsoft 服务 |
 | `0x700d`–`0x7011` | GitHub、GitLab、Dropbox、百度网盘、Google Classroom |
 | `0x7012`–`0x7015` | Apple 软件更新、Google 公共 DNS、Cloudflare DNS、搜狗服务 |
+| `0x7016`–`0x701c` | 阿里云盘、夸克网盘、OneDrive、天翼云盘、115 网盘、MEGA、123 云盘 |
+| `0x701d`–`0x7022` | WPS、Microsoft 365、腾讯文档、Notion、Adobe 服务、Canva |
+| `0x7023`–`0x7029` | 迅雷、Internet Download Manager、Docker Hub、npm、PyPI、Gitee、Hugging Face |
+| `0x702a`–`0x702c` | Ookla Speedtest、Cloudflare 测速、X-WRT 服务 |
 | `0x8001` | 支付宝 |
 | `0x9001` | 百度搜索 |
 
@@ -238,11 +246,21 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 以及 [V2Fly 域名分类](https://github.com/v2fly/domain-list-community/tree/2c22408bf551d648cad456c14499ca7a508e8952/data)。
 完整选择见[静态域名表](natflow_dpi_lib.c)和[新增正反例](tests/dpi/cases/extended-domains.cases)。
 
+识别库 v4 对应修订号 7，新增 44 个应用和服务、52 条精确规则和 85 条后缀规则。
+其中 17 条规则补充微信、QQ、抖音、支付宝和 Microsoft 服务。复用原有 21 个类别。
+选取服务端点时参考 [V2Fly 域名分类](https://github.com/v2fly/domain-list-community/tree/2c22408bf551d648cad456c14499ca7a508e8952/data)、
+[nDPI 的 Microsoft 365 清单](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/inc_generated/ndpi_domains_ms_office365_match.c.inc)
+和 [OneDrive 端点清单](https://learn.microsoft.com/en-us/sharepoint/required-urls-and-ports)。
+[回归用例](tests/dpi/cases/catalog-v4.cases)覆盖新增规则、共享域名边界和父域回退。
+
+- [腾讯文档](https://docs.qq.com/)用 `docs.qq.com`，微信用 `weixin.qq.com`、`wx.qq.com` 和 `mp.weixin.qq.com`，Grok 用 `grok.x.com`。这五个精确主机优先于已有的 QQ 或 X 后缀，`child.docs.qq.com` 等子域沿用原父域规则。
+- [夸克网盘](https://pan.quark.cn/)、[网易游戏](https://www.neteasegames.com/)和[Cloudflare 测速](https://developers.cloudflare.com/fundamentals/performance/test-speed/)在共享域上只匹配列出的具体主机，其他 `quark.cn`、`163.com` 或 `cloudflare.com` 主机不会因此命中。
+- [Docker Hub](https://docs.docker.com/desktop/enterprise/allow-list/)按门户、认证、镜像仓库和分发主机归类。迅雷和 IDM 只识别自身服务，无法把用户通过下载工具访问的任意第三方站点归给下载工具。[X-WRT 下载](https://downloads.x-wrt.com/rom/)和 `x-wrt.dev` 相关服务共用 `XWRT_SERVICES`，不能据此断定设备运行的固件。
 - [Google AI 编程服务](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/restrict-account-and-project-access)用 `GOOGLE_AI_CODE` 汇总 Antigravity 和 Gemini Code Assist 等共享的编程端点。只匹配表中四个具体主机，不能据此区分客户端或推断使用了哪个模型。
 - [Apple 更新目录和分发服务](https://support.apple.com/en-us/101555)按具体主机归入 `APPLE_UPDATE`，共享商店资源仍计入 Apple 通用服务。[iCloud 邮件](https://support.apple.com/zh-cn/102525)覆盖收发邮件端点。[Microsoft 共享登录](https://learn.microsoft.com/en-us/entra/identity-platform/reference-msa-server-side-api)计入 Microsoft 通用服务。
 - [Google 公共 DNS](https://developers.google.com/speed/public-dns/docs/doh)和 [Cloudflare DNS](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/)标记的是访问解析服务的主机名。访问这些站点的网页也会命中，不能据此确认连接内发生过加密 DNS 查询。
 - `y.qq.com`、`mail.qq.com` 精确匹配 QQ 音乐和 QQ 邮箱，其他未细分的 QQ 子域沿用 QQ 后缀。GitHub 与 Copilot 分开统计，`github.io` 等用户托管站点不归到平台。
-- AI 类别按服务拆分。`chatgpt.com` 及其子域归入 ChatGPT，`api.openai.com` 保持未命中。
+- AI 类别按服务拆分。`chatgpt.com` 及其子域归入 ChatGPT，[OpenAI API](https://developers.openai.com/api/docs/quickstart) 仅精确匹配 `api.openai.com`，`platform.openai.com` 和 `child.api.openai.com` 保持未命中。
 - Gmail 的 `gmail.` 和 `mail.google.` 收窄到 `gmail.com` 后缀和 `mail.google.com` 精确项。百度搜索仅匹配 `baidu.com` 和 `www.baidu.com`，`pan.baidu.com` 单独归入百度网盘，`map.baidu.com` 保持未命中。
 - 识别库版本 2 精确匹配 `clients4.google.com` 和 `publicassets.cdn-apple.com`，分别计入 Google、Apple 通用服务。[Google 的网络要求](https://support.google.com/work/android/answer/10513641?hl=en)将前者列为共享后台端点。[Apple 的网络要求](https://support.apple.com/en-us/101555)列出同一 CDN 下的多种用途。保留精确主机名边界，不将整个 CDN 归到某一产品。
 - Apple、Google 和 Microsoft 通用服务只覆盖表内的系统端点，例如连通性检测和 `mtalk.google.com`。细分服务独立计数，未登记的共享平台主机不兜底归给厂商。
@@ -270,13 +288,13 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 114 条精确项排在 198 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 166 条精确项排在 283 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
 注册前按这两个标签的哈希值分入 256 个桶，逆序头插以保留原表优先级。
 查找时只遍历对应桶，仍校验长度、标签边界及完整规则字符串。哈希碰撞不产生应用命中。
-桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,136 字节，
+桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,410 字节，
 随库一起加载和释放，运行中只读，不增加连接状态。
 
 DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作另一个连接的证据。
