@@ -249,6 +249,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - RDP、SOCKS、WhatsApp 使用认领状态。`ct->lock` 串行化同一连接上的 packet 状态机、预算、结果和终态，首个非零 `app_id` 生效，事件在锁外分配。没有 conntrack 销毁事件时，不可由 arm/clear 差值推算活动连接数。
 - 逻辑端口取 original tuple，reply 只进入 DPI packet consumer。DNS 查询和响应校验首问结构，根域和含下划线的查询也可识别为 DNS。查询仅在 `NATFLOW_L7_FEATURE_HOST` 有效时查域名，命中增加 `dns_app_intents`，不把目标品牌写到 DNS 流。本机 DNS 经 REDIRECT 后仍按原始目的端口 53 判断。
 - TCP SNI 检测依赖可见的 ClientHello，不要求看到 SYN，也不限定 443 端口。TCP/995 已覆盖带与不带 SNI 的对照测试。TCP 和 QUIC 只在完整 ClientHello 无类型 0 扩展时记 `no_sni`。有域名查库未命中时优先 `domain_miss`。截断、空 SNI、错过握手等缺少证据时为 `no_evidence`。旧版 `budget/none` 无法细分，不得单凭端口认定应用。
+- [TLS 协议推断](../../README.md#dpi-hint)限用户态未知连接诊断。保持 `tools/natflow-dpi-usage.c` 和 `tools/natflow-dpi-unknown.py` 的规则一致，仅结合 TCP 的 `no_sni` 或 `dpi_miss=tls` 和原始目的端口，不覆盖已识别应用。`dpi_hint` 不参与历史、排行和策略。快照未提供 ALPN。
 - 库 v3 对仅在报文路径查过但未命中的 HTTP Host 以 `app_id=0, source=HTTP` 回传。主模块在已有锁内记录首次未命中，不终止识别。TCP packet-only 路径为 HTTP 应用准备最多 512 字节，普通协议解析限于前 96 字节。UDP 爱奇艺候选的完整 payload 限于 121..299 字节。网络协议先于 STUN，NFS 先于 WireGuard/uTP，修改顺序要复测签名冲突。
 - FORWARD 的 DPI packet 每方向最多检查 4 个载荷包，合计等待 8 个载荷包。已耗尽方向的后续载荷仍推进总数。第 8 包先尝试识别再判耗尽。DNS 协议解析与 `packet_inspect_*` 同受方向预算限制，锁内 QNAME 匹配只记录意图。无 payload 的 TCP 包参与 FIN/RST 和包数检查。acct 双向总数超过 256 也会结束正在等待的 DPI。URL/Host ACL 等待仍可阻止快转发。缺少 acct 时未耗尽的上下文可保留到连接结束。
 - `matches` 在排队前统计，`events` 仅计成功入队。无 reader 或未设置缓存计入 `events_suppressed`，队列满或分配失败计入 `events_lost`。`events_clear` 暂停生产并等待在途 hook 后清事件和分类计数。测试模式和历史范围见[语料说明](../../tests/dpi/README.md)和[状态机设计](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。

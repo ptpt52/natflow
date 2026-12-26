@@ -871,8 +871,36 @@ static void print_address(int family, const unsigned char *ip)
 		printf("null");
 }
 
+/* Only unknown rows have diagnostics. Use the original service port even
+ * for DNAT. A hint never participates in an application key or accounting.
+ */
+static const char *tls_hint(const struct connection *conn)
+{
+	if (conn->protocol != IPPROTO_TCP || !conn->end ||
+	        !strcmp(end_labels[conn->end], "unavailable") ||
+	        !strcmp(end_labels[conn->end], "aborted"))
+		return NULL;
+	if (strcmp(miss_labels[conn->miss], "tls") &&
+	        (!conn->reason || strcmp(reason_labels[conn->reason], "no_sni")))
+		return NULL;
+
+	switch (conn->tuple[0].dport) {
+	case 465:
+		return "SMTPS";
+	case 990:
+		return "FTPS";
+	case 993:
+		return "IMAPS";
+	case 995:
+		return "POP3S";
+	default:
+		return NULL;
+	}
+}
+
 static void print_connection(const struct connection *conn)
 {
+	const char *hint = tls_hint(conn);
 	unsigned int i;
 
 	if (conn->end)
@@ -880,6 +908,8 @@ static void print_connection(const struct connection *conn)
 		       end_labels[conn->end], miss_labels[conn->miss]);
 	if (conn->reason)
 		printf(",\"dpi_reason\":\"%s\"", reason_labels[conn->reason]);
+	if (hint)
+		printf(",\"dpi_hint\":\"%s\"", hint);
 	printf(",\"category_id\":%" PRIu32 ",\"upload_dir\":", conn->category);
 	if (conn->upload < 0)
 		printf("null");

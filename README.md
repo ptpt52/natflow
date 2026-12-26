@@ -1358,6 +1358,8 @@ grep -E '^(enable|library_|catalog_)' /dev/natflow_dpi_ctl
 
 配套 X-WRT 软件包中，`natflow-auth` 提供 UCI 配置、用户和区域识别及 `/etc/init.d/natflow-dpi`。`natflow-dpi-usage` 独立提供采集命令。安装配套 `luci-app-natflow-users` 后可在 **网络 → 应用识别** 配置和查看数据。保存并应用后按需刷新。每次刷新只取一份[原始数据](#dpi-raw)，切换用户、应用、协议和页码都在浏览器内完成。
 
+新版页面在连接的协议列和详情中标出[协议推断](#dpi-hint)，例如 `TCP · POP3S（推断）`。在搜索框输入 `pop3s` 可筛选这些连接。应用列和应用排行仍归入未识别组。旧版采集工具未返回提示时，页面照常显示传输层协议。
+
 首次使用时，确认 LAN/WAN 区域和用户识别正常，并在建立新连接前检查 `net.netfilter.nf_conntrack_acct=1`。DPI 和历史累计默认关闭。也可以通过命令行启用。
 
 ```sh
@@ -1463,11 +1465,27 @@ const firstPage = rows.slice(0, 20);
 | `history` | 已结束连接的历史累计。每行含 `ip`、`app_id`、`app_name`、`state`、`connections` 及上传下载的字节数和包数。历史不可用或未分配时为空数组 |
 | `connections` | 每行是一条当前连接，含 `user_ip`、`app_id`、`app_name`、`category_id`、`dpi_state`、`upload_dir`、`family`（4 或 6）、`protocol`（IP 协议号）、`timeout`（剩余秒数）、`transport_state`（如 TCP 状态）、`assured`、`unreplied`、`mark` 以及 `original` 和 `reply` 两个方向 |
 | `connections[].original` 和 `connections[].reply` | 各含 `src`、`dst`、`sport`、`dport`、`packets`、`bytes`。`upload_dir=0` 表示原方向上传，`1` 表示应答方向上传。DNAT 场景下需按 `user_ip` 筛选用户 |
+| `connections[].dpi_hint` | 可选的[协议推断](#dpi-hint)。仅在未知连接满足条件时出现，保留原有 `app_id=0`、`dpi_state=unknown` 和诊断字段 |
 | `meta` | 同上文的历史状态和筛选前行数，省略 `skipped`、`user_app_groups` 和 `app_groups` |
 
 原始数据保留未跟踪、缺少用户、方向或计数的连接。缺失值为 `null`，64 位计数为十进制字符串，零值为 `"0"`。[示例代码](docs/examples/dpi-usage.mjs)用 `BigInt` 累加，沿用 `--json` 的统计口径，按上传加下载的总字节数降序排列。明细仍可查看未纳入排行的连接，例如 `view.selectConnections({ ip: null })` 可列出未关联用户的连接。`state` 可区分 `app_id=0` 的不同状态。
 
 `--raw` 自带 JSON 输出，不接受 `--apps` 或 `--top`。要在本地任意切换用户和应用，请全量采集。可选的 `--user` 和 `--app` 会裁剪两个数组。采集端暂存的行数和响应大小随导出的记录数增长。两表遵循上文的采集和重试规则，存在跨表采样误差。
+
+<a id="dpi-hint"></a>
+
+### 从 TLS 握手推断协议
+
+`natflow-dpi-usage --raw` 仅对已结束检测的未知 TCP 连接给出提示。需要有 TLS 域名未命中记录（`dpi_miss=tls`），或完整 ClientHello 没有 SNI（`dpi_reason=no_sni`）。检测中止、结束原因不可用、只有端口或只有旧版 `dpi_miss=none` 时不推断。
+
+| 原始目的端口 | `dpi_hint` | 可能的用途 |
+| --- | --- | --- |
+| 465 | `SMTPS` | 加密邮件提交 |
+| 990 | `FTPS` | 加密 FTP 控制连接 |
+| 993 | `IMAPS` | 邮箱同步 |
+| 995 | `POP3S` | 邮件收取 |
+
+只看 `original.dport`。源端口、DNAT 后的服务端口和上传方向都不改变判定。例如，访问 TCP/995 时已命中 Gmail 就保留 Gmail，缺少具体应用但有 TLS 证据时才提示 POP3S。快照没有 ALPN，其他 TLS 服务使用相同端口也可能得到该提示。不要据此判断服务商或执行访问控制。
 
 <a id="dpi-unknown"></a>
 
@@ -1484,6 +1502,8 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
 工具先读可用的摘链样本，再读取一次连接快照。默认调用 `natflow-dpi-usage --raw --app 0`。指定 `--with-log` 或 `--url-log` 时改用完整的 `--raw`，以发现其他状态的连接是否复用了五元组。报告仅选 `dpi_state=unknown` 的 TCP/UDP 连接。按用户上传加下载的总字节数降序排列，默认至少 64 KiB，最多显示 20 条。可用 `--user IP` 限定用户。缺少用户、方向或字节计数的未知连接计入 `live_skipped`。在设备本地运行可省略 `--ssh`。离线分析用 `--snapshot raw.json`，可附加 `--closed closed.txt` 和 `--url-log url.log`，分别对应原始 JSON、下方设备输出和原始方向的 X-WRT 日志。
 
 **先看 `dpi_reason` 决定排查方向。** 文本报告和 JSON 的 `meta.by_reason` 都按原因汇总连接数 `connections` 和双向总字节数 `total_bytes`（十进制字符串）。统计覆盖通过阈值和用户过滤的全部在线连接及可用摘链样本。`--top` 仅限制明细行数。
+
+诊断工具用同一规则从在线和摘链记录重算 `dpi_hint`，可以直接分析已有证据的旧快照。文本末列 `DPI_HINT` 用 `-` 表示无提示。JSON 的 `meta.by_hint` 只列出有提示的协议，统计时机和单位同 `by_reason`。两者覆盖的连接有重叠，不要相加。
 
 | `dpi_reason` | 能确认什么 | 下一步 |
 | --- | --- | --- |

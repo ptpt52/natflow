@@ -313,6 +313,37 @@ with tempfile.TemporaryDirectory() as tmp:
         run("--raw", code=1)
     print("PASS legacy and current unknown-flow evidence, reasons and inconsistent fields")
 
+    # Only the original destination port identifies the service. A translated
+    # reply source and a reversed accounting direction must not change it.
+    def hinted(port, diag, row=plain):
+        return row.replace("dport=443", f"dport={port}").replace("user_ip=", diag + "user_ip=")
+
+    hello = "dpi_end=budget dpi_miss=none dpi_reason=no_sni "
+    missed = "dpi_end=transport dpi_miss=tls dpi_reason=domain_miss "
+    ports = {465: "SMTPS", 990: "FTPS", 993: "IMAPS", 995: "POP3S"}
+    for evidence in (hello, missed, "dpi_end=transport dpi_miss=tls "):
+        data("".join(hinted(p, evidence) for p in ports), history(ipv4, 0, 10, "unknown"))
+        snapshot = run("--raw", "--app", "0")
+        assert "dpi_hint" not in snapshot["history"][0]
+        assert [c["dpi_hint"] for c in snapshot["connections"]] == list(ports.values())
+        assert all(c["dpi_state"] == "unknown" and not c["app_id"] and not c["category_id"]
+                   for c in snapshot["connections"])
+        totals = run("--apps")
+        data(plain * 4, history(ipv4, 0, 10, "unknown"))
+        assert run("--apps") == totals
+    reverse = plain.replace("upload_dir=0", "upload_dir=1").replace("sport=443", "sport=995")
+    data(hinted(993, hello, reverse) + hinted(443, hello, reverse) +
+         hinted(443, hello, plain.replace("sport=80", "sport=995")) +
+         hinted(995, hello, plain.replace("tcp      6", "udp     17")) +
+         hinted(995, "", live) + hinted(995, "", current(ipv4, 0, 10, 20, state="pending")) +
+         "".join(hinted(995, d) for d in ("", "dpi_end=budget dpi_miss=none ",
+                 "dpi_end=budget dpi_miss=none dpi_reason=no_evidence ",
+                 missed.replace("tls", "http"), missed.replace("tls", "quic"),
+                 hello.replace("budget", "aborted"), "dpi_end=unavailable dpi_miss=tls ")))
+    first_hint, *others = run("--raw")["connections"]
+    assert first_hint["dpi_hint"] == "IMAPS" and all("dpi_hint" not in c for c in others)
+    print("PASS TLS hints, direction, port-only negatives and unchanged accounting")
+
     data(current(ipv4, 0x6001, 3, 4).replace("category_id=0", "category_id=15"),
          history(ipv4, 0x6001, 10))
     chat = run("--raw")

@@ -694,6 +694,9 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 
 #### 未知连接诊断
 
+- [协议推断](README.md#dpi-hint)在用户态生成。`natflow-dpi-usage --raw` 只在输出已有诊断的 `unknown` 行时检查，`natflow-dpi-unknown.py` 对在线和摘链行独立复算，兼容无提示的旧快照。仅 TCP、结束原因有效且非 `aborted`、有 TLS 查库未命中或明确无 SNI 证据时，根据原始目的端口 465、990、993、995 给出 `SMTPS`、`FTPS`、`IMAPS`、`POP3S`。其余行省略 `dpi_hint`。不使用回复元组、上传方向或外部日志补证。快照不含 ALPN，无法排除同端口的 HTTPS。
+- 提示不写回连接、不产生应用事件、不改变历史表、分组键或库 ABI。诊断工具先按用户和字节阈值过滤，在截取明细前按提示汇总 `meta.by_hint`。提示是原因统计中的部分连接。LuCI 在连接明细中显示和搜索提示，传输协议筛选仍按 IP 协议号，应用排行仍按原分类计算。
+
 - [主模块](natflow_dpi.c)在 `ct->lock` 内复用 `dpi_automaton` 的高半部。位 16..22 记录首次未得到有效应用 ID 的 HTTP Host、TLS SNI 或 QUIC SNI 来源，沿用事件源编号 1..3。仅处理已注册库实际查过的主机名，不含 DNS 查询。位 23 记录完整 ClientHello 没有 `server_name` 扩展。位 24..31 记录首次结束原因，取值和文本见 [natflow_history.h](natflow_history.h)、[字段说明](README.md#dpi-unknown)。没有来源时显示 `none`，没有结束原因时显示 `unavailable`。
 - 共享域名入口与库内 HTTP 报文解析共用首次未命中记录。库 v3 对已规范化并实际查表但没有命中的 Host 可返回 `app_id=0, source=HTTP`。主模块仅接收 TCP 原始方向的该提示，在原有 `ct->lock` 内、更新预算前记录。提示不改变候选、计数口径或事件。随后任一有效命中仍清除诊断。旧主模块忽略此提示，旧库不返回此提示，ABI 和低 16 位状态版本均为 1。
 - L7 的 TCP、QUIC 共用解析结果。只有 ClientHello 结构完整、扩展边界恰好覆盖剩余握手且没有类型 0 才能置位，允许旧版握手省略扩展区。TCP 还要求本条 TLS record 已收齐。缺少 QUIC CRYPTO、截断、扩展长度异常、存在但为空或无可用主机名的类型 0 均不置位。已有可见主机名的提前返回逻辑保留。此判断检查结构边界，不校验所有扩展内部语义。

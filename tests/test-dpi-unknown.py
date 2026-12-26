@@ -151,6 +151,33 @@ with tempfile.TemporaryDirectory() as directory:
         "unavailable": {"connections": 2, "total_bytes": "131072"}}
     text = subprocess.check_output([sys.executable, tool, "--snapshot", raw, "--top", "1"], text=True)
     assert "dpi_reason=no_sni connections=1 total_bytes=65536" in text and "none no_sni" in text
+
+    # Replay snapshots from before --raw exported hints, plus both kinds of
+    # closed TLS evidence. The hint breakdown is a subset of reason totals.
+    def tls(port, **extra):
+        row = live(995, **dict({"dpi_end": "budget", "dpi_miss": "none",
+                                "dpi_reason": "no_sni"}, **extra))
+        row["original"]["dport"] = port
+        return row
+
+    raw.write_text(json.dumps({"connections": [
+        tls(465, upload_dir=1), tls(990, dpi_miss="tls", dpi_reason="domain_miss"),
+        tls(995), tls(995, protocol=17), tls(443), tls(995, dpi_end="aborted"),
+        tls(995, dpi_reason="no_evidence", dpi_hint="POP3S"),
+        tls(995, dpi_miss="http", dpi_reason="domain_miss")]}))
+    v6tls = first.replace("protocol=17", "protocol=6").replace("443", "993").replace("quic", "tls")
+    closed.write_text(header + v6tls + second.replace("443", "995").rstrip() + " dpi_reason=no_sni\n")
+    result = run("--closed", closed, "--min-bytes", "0")
+    assert [r.get("dpi_hint") for r in result["connections"]] == [
+        "IMAPS", None, "SMTPS", "FTPS", "POP3S", None, None, None, None, "POP3S"]
+    hints = result["meta"]["by_hint"]
+    assert hints == {name: {"connections": n, "total_bytes": str(size)} for name, n, size in
+                     [("IMAPS", 1, 2**64), ("POP3S", 2, 65536 + 2010),
+                      ("FTPS", 1, 65536), ("SMTPS", 1, 65536)]}
+    assert run("--closed", closed, "--min-bytes", "0", "--top", "1")["meta"]["by_hint"] == hints
+    assert run("--closed", closed, "--user", v6client)["meta"]["by_hint"] == {"IMAPS": hints["IMAPS"]}
+    text = subprocess.check_output([sys.executable, tool, "--snapshot", raw], text=True)
+    assert "dpi_hint=POP3S connections=1 total_bytes=65536" in text and " POP3S\n" in text
     closed.write_text(header + first)
     run("--closed", closed, valid=False)
     run("--rules", rules, valid=False)

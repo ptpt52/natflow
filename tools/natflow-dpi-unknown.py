@@ -46,6 +46,7 @@ fi
 SOURCES = {"HTTP": ("http", 6), "HTTPS": ("tls", 6), "QUIC": ("quic", 17)}
 ENDS = {"unavailable", "budget", "transport", "acct_limit", "no_candidate", "aborted"}
 REASONS = ("no_sni", "domain_miss", "no_evidence", "unavailable")
+TLS_HINTS = {465: "SMTPS", 990: "FTPS", 993: "IMAPS", 995: "POP3S"}
 DATE = "%Y-%m-%d %H:%M:%S"
 
 
@@ -91,11 +92,17 @@ def flow(r, key, up, down, ended=None):
     if user.version != ip_address(key[1]).version:
         raise ValueError("inconsistent user address family")
     up, down = uint(up), uint(down)
-    return dict(scope="live" if ended is None else "closed", user_ip=str(user),
-                protocol=key[0], src=key[1], sport=key[2], dst=key[3], dport=key[4],
-                upload_dir=direction, upload_bytes=str(up), download_bytes=str(down),
-                total_bytes=str(up + down), dpi_end=end, dpi_miss=miss, dpi_reason=reason,
-                ended_uptime=ended)
+    row = dict(scope="live" if ended is None else "closed", user_ip=str(user),
+               protocol=key[0], src=key[1], sport=key[2], dst=key[3], dport=key[4],
+               upload_dir=direction, upload_bytes=str(up), download_bytes=str(down),
+               total_bytes=str(up + down), dpi_end=end, dpi_miss=miss, dpi_reason=reason,
+               ended_uptime=ended)
+    # Closed samples and older snapshots lack the optional --raw hint.
+    # Recompute from the same evidence, never from correlated URL logs.
+    if (key[0] == 6 and key[4] in TLS_HINTS and end not in ("aborted", "unavailable")
+            and (miss == "tls" or reason == "no_sni")):
+        row["dpi_hint"] = TLS_HINTS[key[4]]
+    return row
 
 
 def read_closed(text, meta):
@@ -262,6 +269,7 @@ def collect(args):
     meta["library_generation"] = data.get("meta", {}).get("library_generation")
     counts = Counter()
     reason_counts, reason_bytes = Counter(), Counter()
+    hint_counts, hint_bytes = Counter(), Counter()
     selected = []
     for group in (read_closed(closed, meta), read_live(data, meta, check_reuse)):
         for key, row in group:
@@ -273,9 +281,14 @@ def collect(args):
                 continue
             reason_counts[row["dpi_reason"]] += 1
             reason_bytes[row["dpi_reason"]] += int(row["total_bytes"])
+            if "dpi_hint" in row:
+                hint_counts[row["dpi_hint"]] += 1
+                hint_bytes[row["dpi_hint"]] += int(row["total_bytes"])
             selected.append((key, row))
     meta["by_reason"] = {k: {"connections": reason_counts[k], "total_bytes": str(reason_bytes[k])}
                          for k in REASONS}
+    meta["by_hint"] = {k: {"connections": hint_counts[k], "total_bytes": str(hint_bytes[k])}
+                       for k in TLS_HINTS.values() if hint_counts[k]}
     selected.sort(key=lambda p: (-int(p[1]["total_bytes"]), p[0]))
     meta["qualifying"] = len(selected)
     selected = selected[:args.top]
@@ -303,7 +316,10 @@ def report(result):
         if totals["connections"]:
             print("dpi_reason=%s connections=%d total_bytes=%s" %
                   (reason, totals["connections"], totals["total_bytes"]))
-    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS REASON LOG HOST RULE_CHECK")
+    for hint, totals in meta["by_hint"].items():
+        print("dpi_hint=%s connections=%d total_bytes=%s" %
+              (hint, totals["connections"], totals["total_bytes"]))
+    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS REASON LOG HOST RULE_CHECK DPI_HINT")
     for r in result["connections"]:
         proto = "TCP" if r["protocol"] == 6 else "UDP"
         def endpoint(addr, port):
@@ -312,7 +328,7 @@ def report(result):
         host = (r["host_source"] + "/" + r["host"]) if r["host"] else "-"
         print(r["total_bytes"], r["upload_bytes"], r["download_bytes"], r["scope"],
               r["user_ip"], proto, orig, r["dpi_end"], r["dpi_miss"], r["dpi_reason"],
-              r["log_evidence"], host, r["rule_app"] or r["rule_check"])
+              r["log_evidence"], host, r["rule_app"] or r["rule_check"], r.get("dpi_hint", "-"))
 
 
 def main():
