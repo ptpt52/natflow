@@ -198,7 +198,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 676 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 710 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -219,6 +219,8 @@ Library version 4 (catalog revision 7) adds [203 cases](cases/catalog-v4.cases)
 for 137 new rules, five parent fallbacks and 61 non-matches. The existing
 HTTP check for `api.openai.com` now requires OpenAI API (0x6010), distinct
 from ChatGPT (0x6001).
+Library version 5 keeps catalog revision 7. Its [34 cases](cases/service-v5.cases)
+cover 14 exact TLS names, two mixed-case HTTP hosts and 18 negative controls.
 
 <a id="quic-cpu"></a>
 
@@ -269,6 +271,10 @@ and close the connection. Expect `dpi_end=transport dpi_miss=tls dpi_reason=doma
 - `cases/catalog-v4.cases` covers the 44 new services and additions to five
   existing services. It checks exact overrides for WeChat, Tencent Docs
   and Grok, fallback to QQ or X on children, and unrelated shared domains.
+
+- `cases/service-v5.cases` checks OneDrive, WeChat HTTPDNS and shared system
+  endpoints for Microsoft, Google and Apple. The parent, sibling and child
+  controls catch accidental expansion of an exact match to a suffix.
 
 - `cases/mobile-apps.cases`: DingTalk TCP structure, QQ fixed UDP/OICQ forms,
   iQIYI UDP `PPStream`, both evidence directions, and length/constant/keyword

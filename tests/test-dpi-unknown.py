@@ -125,6 +125,14 @@ with tempfile.TemporaryDirectory() as directory:
     hosts = {"y.qq.com": "QQ_MUSIC", "other.y.qq.com": "QQ",
              "pan.baidu.com": "BAIDU_NETDISK", "cdn.bilivideo.com": "BILIBILI",
              "copilot-proxy.githubusercontent.com": "GITHUB_COPILOT",
+             "my.microsoftpersonalcontent.com": "ONEDRIVE",
+             "sub.my.microsoftpersonalcontent.com": None,
+             "other.microsoftpersonalcontent.com": None,
+             "dns.weixin.qq.com.cn": "WECHAT", "weixin.qq.com.cn": None,
+             "mobile.events.data.microsoft.com": "MICROSOFT_SERVICES",
+             "other.events.data.microsoft.com": None,
+             "update.googleapis.com": "GOOGLE_SERVICES", "www.googleapis.com": None,
+             "ocsp2.apple.com": "APPLE_SERVICES", "sub.ocsp2.apple.com": None,
              "example.github.io": None, "notdouyin.com": None}
     raw.write_text(json.dumps({"connections": [live(i) for i in range(100, 100 + len(hosts))]}))
     log.write_text("".join(url(i, host) for i, host in enumerate(hosts, 100)))

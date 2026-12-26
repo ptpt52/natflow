@@ -386,11 +386,11 @@ with tempfile.TemporaryDirectory() as tmp:
                      for i, (_, c, label) in zip(names, entries))
     (work / "catalog").write_text(labels)
     control = ctl.replace("catalog_revision=5", "catalog_revision=7") + (
-        "library_generation=1\nlibrary_loaded=1\nlibrary_version=4\n"
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=5\n"
         "library_abi=1\nstate_version=1\ncatalog_apps=166\ncatalog_entries=166\n")
     data(connections, historical, control)
     raw = run("--raw", mode="catalog")
-    assert raw["meta"]["catalog_revision"] == 7 and raw["meta"]["library_version"] == 4
+    assert raw["meta"]["catalog_revision"] == 7 and raw["meta"]["library_version"] == 5
     for rows in (raw["connections"], raw["history"]):
         assert {r["app_id"]: r["app_name"] for r in rows} == names
     assert run("--app", "0x3001", mode="catalog")["apps"][0]["app_name"] == "STEAM"

@@ -342,6 +342,7 @@ proto_values()
 	spotify-host) printf '%s\n' '1 4101 11 0' ;;
 	telegram) printf '%s\n' '1 8193 12 0' ;;
 	wechat) printf '%s\n' '1 8194 12 0' ;;
+	wechat-tls) printf '%s\n' '2 8194 12 0' ;;
 	qq-host) printf '%s\n' '1 8195 12 0' ;;
 	dingtalk-host) printf '%s\n' '1 8196 12 0' ;;
 	whatsapp-host) printf '%s\n' '1 8197 12 0' ;;
@@ -461,6 +462,7 @@ proto_values()
 	aliyun-drive) printf '%s\n' '1 28694 16 0' ;;
 	quark-drive-tls) printf '%s\n' '2 28695 16 0' ;;
 	onedrive) printf '%s\n' '1 28696 16 0' ;;
+	onedrive-tls) printf '%s\n' '2 28696 16 0' ;;
 	tianyi-cloud-tls) printf '%s\n' '2 28697 16 0' ;;
 	netdisk-115) printf '%s\n' '1 28698 16 0' ;;
 	mega-tls) printf '%s\n' '2 28699 16 0' ;;
