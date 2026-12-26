@@ -386,6 +386,56 @@ proto_values()
 	microsoft-services) printf '%s\n' '1 28684 1 0' ;;
 	alipay) printf '%s\n' '1 32769 19 0' ;;
 	baidu-search) printf '%s\n' '1 36865 20 0' ;;
+	bilibili-tls) printf '%s\n' '2 4103 11 0' ;;
+	youku) printf '%s\n' '1 4104 11 0' ;;
+	netease-music-tls) printf '%s\n' '2 4105 11 0' ;;
+	qq-music) printf '%s\n' '1 4106 11 0' ;;
+	apple-music-tls) printf '%s\n' '2 4107 11 0' ;;
+	twitch) printf '%s\n' '1 4108 11 0' ;;
+	prime-video-tls) printf '%s\n' '2 4109 11 0' ;;
+	disney-plus) printf '%s\n' '1 4110 11 0' ;;
+	hulu-tls) printf '%s\n' '2 4111 11 0' ;;
+	vimeo) printf '%s\n' '1 4112 11 0' ;;
+	soundcloud-tls) printf '%s\n' '2 4113 11 0' ;;
+	signal) printf '%s\n' '1 8206 12 0' ;;
+	line-tls) printf '%s\n' '2 8207 12 0' ;;
+	slack) printf '%s\n' '1 8208 18 0' ;;
+	webex-tls) printf '%s\n' '2 8209 4 0' ;;
+	feishu) printf '%s\n' '1 8210 18 0' ;;
+	tencent-meeting-tls) printf '%s\n' '2 8211 4 0' ;;
+	qq-mail) printf '%s\n' '1 8212 7 0' ;;
+	steam-tls) printf '%s\n' '2 12289 21 0' ;;
+	epic-games) printf '%s\n' '1 12290 21 0' ;;
+	xbox-tls) printf '%s\n' '2 12291 21 0' ;;
+	playstation) printf '%s\n' '1 12292 21 0' ;;
+	battle-net-tls) printf '%s\n' '2 12293 21 0' ;;
+	roblox) printf '%s\n' '1 12294 21 0' ;;
+	nintendo-tls) printf '%s\n' '2 12295 21 0' ;;
+	jd) printf '%s\n' '1 16389 14 0' ;;
+	pinduoduo-tls) printf '%s\n' '2 16390 14 0' ;;
+	ebay) printf '%s\n' '1 16391 14 0' ;;
+	douyin-tls) printf '%s\n' '2 20486 13 0' ;;
+	kuaishou) printf '%s\n' '1 20487 13 0' ;;
+	xiaohongshu-tls) printf '%s\n' '2 20488 13 0' ;;
+	zhihu) printf '%s\n' '1 20489 13 0' ;;
+	linkedin-tls) printf '%s\n' '2 20490 13 0' ;;
+	reddit) printf '%s\n' '1 20491 13 0' ;;
+	pinterest-tls) printf '%s\n' '2 20492 13 0' ;;
+	doubao) printf '%s\n' '1 24583 15 0' ;;
+	github-copilot-tls) printf '%s\n' '2 24584 15 0' ;;
+	github) printf '%s\n' '1 28685 18 0' ;;
+	gitlab-tls) printf '%s\n' '2 28686 18 0' ;;
+	dropbox) printf '%s\n' '1 28687 16 0' ;;
+	baidu-netdisk-tls) printf '%s\n' '2 28688 16 0' ;;
+	google-classroom) printf '%s\n' '1 28689 18 0' ;;
+	icloud-mail-tls) printf '%s\n' '2 8213 7 0' ;;
+	google-ai-code-tls) printf '%s\n' '2 24585 15 0' ;;
+	apple-update-tls) printf '%s\n' '2 28690 17 0' ;;
+	google-public-dns-tls) printf '%s\n' '2 28691 1 0' ;;
+	cloudflare-dns-tls) printf '%s\n' '2 28692 1 0' ;;
+	sogou-services-tls) printf '%s\n' '2 28693 1 0' ;;
+	github-tls) printf '%s\n' '2 28685 18 0' ;;
+	microsoft-services-tls) printf '%s\n' '2 28684 1 0' ;;
 	dingtalk) printf '%s\n' '22 8196 12 0' ;;
 	qq) printf '%s\n' '23 8195 12 0' ;;
 	iqiyi) printf '%s\n' '24 4099 11 0' ;;
@@ -710,6 +760,21 @@ check_conntrack()
 	# An HTTP host without a rule. TCP close ends packet inspection.
 	inject_case tcp original 46102 474554202f20485454502f312e310d0a486f73743a20746573742e696e76616c69640d0a0d0a "$((base + 4))"
 	expect_unknown_reason "$((base + 4))" 46102 transport http domain_miss
+	# PUT, OPTIONS and DELETE only reach the packet classifier. A valid
+	# unlisted Host must be distinguishable from an unusable one.
+	request=202f20485454502f312e310d0a486f73743a20
+	unlisted=746573742e696e76616c69640d0a0d0a
+	offset=11
+	for method in 505554 4f5054494f4e53 44454c455445; do
+		inject_case tcp original 46102 "$method$request$unlisted" "$((base + offset))"
+		expect_unknown_reason "$((base + offset))" 46102 transport http domain_miss
+		offset=$((offset + 1))
+	done
+	# PUT with mail.google.com, then an invalid host with an empty label.
+	inject_case tcp original 46102 "505554${request}6d61696c2e676f6f676c652e636f6d0d0a0d0a" "$((base + 14))"
+	expect_conntrack_dpi "$((base + 14))" 46102 8204 7 matched
+	inject_case tcp original 46102 "505554${request}612e2e620d0a0d0a" "$((base + 15))"
+	expect_unknown_reason "$((base + 15))" 46102 transport none no_evidence
 	# A SOCKS5 request claims the machine, then an invalid reply excludes it.
 	# The sequence client chooses its own ephemeral source port.
 	inject_case tcp reply "$((base + 5))" seq:s050100,r00

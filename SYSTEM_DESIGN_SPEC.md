@@ -55,7 +55,7 @@ Natflow 是一个 Linux 内核模块，模块名为 `natflow`。它围绕 Netfil
 | `Makefile.dkms`、`dkms.conf` | DKMS 入口 | 安装到 `/usr/src/natflow-<version>` 并通过 DKMS build/install。 |
 | `README.md` | 文档 | 面向人类的使用手册和对外接口说明。 |
 | `SYSTEM_DESIGN_SPEC.md` | 文档 | 面向开发、审查和自动化重建的系统设计规格。 |
-| `DPI_DESIGN.md` | 文档 | 统一 L7 core 的历史基线；分类器目标已由 `DPI_HARDCODED_STATE_MACHINE_DESIGN.md` 和 ADR-0009 修订。当前源码实现 L7 feature core、48 个固定应用、26 个固定原生协议状态机、match event producer、source counters 和固定 `app_id` 写入。 |
+| `DPI_DESIGN.md` | 文档 | 统一 L7 core 的历史基线；分类器目标已由 `DPI_HARDCODED_STATE_MACHINE_DESIGN.md` 和 ADR-0009 修订。当前源码实现 L7 feature core、96 个固定应用、26 个固定原生协议状态机、match event producer、source counters 和固定 `app_id` 写入。 |
 
 ### 2.1 如何确认构建输入
 
@@ -103,7 +103,7 @@ DKMS Makefile：
 | `CONFIG_NATFLOW_PATH` | 编译并初始化 fast path、vline/relay、`natflow_ctl` 中 path 相关命令。未定义时 path 能力不生效。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 编译并初始化 URL logger、host ACL、sysctl。 |
 | `CONFIG_NATFLOW_DPI` | 编译主模块 DPI 接口和独立识别库。开关默认关闭，激活分类需要 `enable=1` 和 `library_loaded=1` |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库的非零整数发布版本，默认 2。与目录修订、模块接口和状态编码版本分别维护 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库的非零整数发布版本，默认 3。与目录修订、模块接口和状态编码版本分别维护 |
 | `CONFIG_NETFILTER_INGRESS` | 使用 per-netdev ingress hook；当前源码也只在该模式下分配 `natflow_fast_nat_table` 并编译主要软件 fastnat 命中/建表路径；vline/relay 只在该模式下有实际转发路径。 |
 | `NATFLOW_HAVE_HW_OFFLOAD` | 统一硬件 offload 编译开关；由 Ralink offload，或 fake HWNAT ABI 配合 MTK/Airoha Ethernet 驱动启用。 |
 | `CONFIG_NET_RALINK_OFFLOAD` | 启用 Ralink/MTK 硬件 offload 相关代码，并使 `NATFLOW_HAVE_HW_OFFLOAD=1`。 |
@@ -695,13 +695,15 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 #### 未知连接诊断
 
 - [主模块](natflow_dpi.c)在 `ct->lock` 内复用 `dpi_automaton` 的高半部。位 16..22 记录首次未得到有效应用 ID 的 HTTP Host、TLS SNI 或 QUIC SNI 来源，沿用事件源编号 1..3。仅处理已注册库实际查过的主机名，不含 DNS 查询。位 23 记录完整 ClientHello 没有 `server_name` 扩展。位 24..31 记录首次结束原因，取值和文本见 [natflow_history.h](natflow_history.h)、[字段说明](README.md#dpi-unknown)。没有来源时显示 `none`，没有结束原因时显示 `unavailable`。
+- 共享域名入口与库内 HTTP 报文解析共用首次未命中记录。库 v3 对已规范化并实际查表但没有命中的 Host 可返回 `app_id=0, source=HTTP`。主模块仅接收 TCP 原始方向的该提示，在原有 `ct->lock` 内、更新预算前记录。提示不改变候选、计数口径或事件。随后任一有效命中仍清除诊断。旧主模块忽略此提示，旧库不返回此提示，ABI 和低 16 位状态版本均为 1。
 - L7 的 TCP、QUIC 共用解析结果。只有 ClientHello 结构完整、扩展边界恰好覆盖剩余握手且没有类型 0 才能置位，允许旧版握手省略扩展区。TCP 还要求本条 TLS record 已收齐。缺少 QUIC CRYPTO、截断、扩展长度异常、存在但为空或无可用主机名的类型 0 均不置位。已有可见主机名的提前返回逻辑保留。此判断检查结构边界，不校验所有扩展内部语义。
 - L7 通过 packet view 的 `NATFLOW_L7_PACKET_F_NO_SNI` 传递结果。QUIC 先结束 host consumer，故在 packet consumer 原有锁内检查本包入口的原始方向与 DPI domain 掩码，在检测结束前记入位 23。在线与摘链输出共用 `natflow_unknown_reason()`。结束原因缺失时返回 `unavailable`，否则依次检查查库来源、无 SNI 标志，分别输出 `domain_miss`、`no_sni`，余下为 `no_evidence`。位 23 不影响 `dpi_miss` 文本。
+- 保留 conntrack 重载主模块时不追溯旧证据。早期模块已写结束原因但没有无 SNI 标志的终态连接，在来源为零时会显示 `no_evidence`，在线和摘链输出相同。跨版本比较只统计新连接。
 - 识别库仅收发低 16 位。等待时保留已记录的证据。未命中终态清除预算和低 16 位，保留诊断信息。命中清除整个状态字。终态后的清理和迟到的域名结果均不能改写诊断。诊断字段不参与应用判定、加速准入或事件编码。在线诊断随 DPI 编译，独立于摘链接口和采样开关。
 - [摘链采样](natflow_unknown.c)在 v1 回调注册成功后独立注册 0400 的 misc 设备。不可用时 `unknown_available=0`，设置阈值返回 `-EOPNOTSUPP`，不影响全局结算和历史。设置阈值和打开设备都检查 `ns_capable(&init_user_ns, CAP_NET_ADMIN)`。默认 `unknown_min_bytes=0` 不分配常驻缓存。启用时写十进制 u32 正数，输出 `unknown_capacity=128`、`unknown_recorded` 和 `unknown_overwritten` 等状态。
 - 只采集成功结算的 `unknown`。按上传和下载字节之和判断是否达到阈值，使用差值比较避免 u64 回绕。先用 `READ_ONCE` 快速排除，再持 `raw_spin_lock_irqsave` 复核缓存及阈值，直接覆盖最旧槽。按值保存用户、原始五元组、上传方向、上下行字节、诊断字段和摘链时的运行秒数。回调不分配、格式化或持有指针。读取量与历史表大小无关。
 - 配置写由 mutex 串行，先分配新缓存，再持自旋锁交换，释放锁后回收旧缓存。分配失败或重复写原值保留旧样本。换阈值清空计数，设零停采并释放。改 DPI 开关、换库、清队或清历史均不清样本。每次打开先分配一份有界快照，在自旋锁下复制，锁外用 `seq_file` 输出，关闭时释放。已打开的快照不随新写入或停采改变。卸载时先注销摘链回调再销毁设备和缓存。
-- [管理端工具](tools/natflow-dpi-unknown.py)先读已摘链样本，再读一次 `--raw --app 0` 并筛出未知连接。按用户和阈值过滤后，先按原因汇总连接数和字节，再截取前 N 条明细。旧快照仅有明确的查库来源时可推断 `domain_miss`。跨表读取可能短暂漏掉刚摘链的记录。样本不能再叠加到历史流量。可选 X-WRT 日志只按原始五元组关联，在线采集时还排除显著晚于摘链时刻的日志。重复元组、多个主机、`no_sni` 或来源冲突不选域名。本地源码对照仅说明该份静态域名表是否覆盖候选，不能证明连接使用了同一版本的库。
+- [管理端工具](tools/natflow-dpi-unknown.py)先读已摘链样本，再读一次连接快照。默认用 `--raw --app 0`。关联日志时用完整 `--raw`，在筛选前把所有 TCP/UDP 原始五元组和摘链样本一起查重，包括未跟踪、等待、已识别以及不满足归属或记账条件的行。只有可统计的未知连接进入报告。按用户和阈值过滤后，先按原因汇总连接数和字节，再截取前 N 条明细。旧快照仅有明确的查库来源时可推断 `domain_miss`。跨表读取可能短暂漏掉刚摘链的记录。样本不能再叠加到历史流量。可选 X-WRT 日志只按原始五元组关联，在线采集时还排除显著晚于摘链时刻的日志。重复元组、多个主机、`no_sni` 或来源冲突不选域名。本地源码对照仅说明该份静态域名表是否覆盖候选，不能证明连接使用了同一版本的库。
 
 <a id="dpi-history"></a>
 
@@ -1613,22 +1615,23 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - 主模块导出 GPL 符号 `natflow_dpi_register`、`natflow_dpi_unregister` 和 `natflow_l7_copy_host_tolower`。识别库依赖主模块。主模块不引用识别库的外部符号，不在每个包上增减模块引用。
 - [接口](natflow_dpi_lib.h)的 `library_abi=1` 约束回调参数和结果布局，`state_version=1` 约束低 16 位状态的含义。版本不符返回 `-EPROTONOSUPPORT`，第二个库返回 `-EBUSY`。已发布的 machine ID、状态值和 discovery 位在相同状态版本内保持兼容。
 - `provider_lock` 串行化装卸。注册校验所有回调、非零版本和有序目录。第一项为 DNS，应用 ID 和类别均非零，名称为 1 至 47 个大写 ASCII 字母、数字或下划线。主模块复制并合并新旧目录，最多 4096 个 ID，拒绝冲突或重复。先发布目录再发布回调，失败时两者保持原状。
-- 收包侧在 RCU 读段中访问不可变回调及其目录。`pull_len` 和实际检查可以属于不同的库，检查始终服从实际线性区和 512 字节上限。只允许读取 `inspect_len` 字节。状态机使用逻辑端口、方向、传输协议、长度和局部状态，不能睡眠或留存指针。域名和载荷命中仅向主模块返回 ID，主模块从同一库复制类别、修订号，再提交结果或发出事件。
+- 收包侧在 RCU 读段中访问不可变回调及其目录。`pull_len` 和实际检查可以属于不同的库，检查始终服从实际线性区和 512 字节上限。只允许读取 `inspect_len` 字节。状态机使用逻辑端口、方向、传输协议、长度和局部状态，不能睡眠或留存指针。域名回调返回 ID，报文回调返回 ID、来源及状态，主模块从同一库复制类别、修订号，再提交结果或发出事件。
 - 注销先撤回回调，再等待 `synchronize_rcu()` 才允许库退出。成功注册和注销各推进一次 `library_generation`，与 `library_version`、`catalog_revision` 和 v3 事件版本相互独立。`library_loaded` 表示当前可用性，`enable` 保留配置。缺库时新的包不进入 DPI。仍在等待的连接在下一个经过 L7 hook 的包上结束 DPI 等待，独立检查 URL/ACL 是否完成。未经过空窗的等待连接沿用兼容状态。无全表扫描，无重新武装。
 - `/dev/natflow_dpi_catalog` 为 0400 的 misc 设备。每次打开用 kref 固定主模块中的一份不可变快照。旧快照等待 RCU 读者和最后一个 fd 释放。缺库时 `catalog_apps=0`，最近的 `catalog_revision` 和累计的 `catalog_entries` 保留。回滚后，历史记录和活跃连接仍可按原 ID 查名称与类别。卸载主模块才丢弃累计目录。
 - 识别库不管理 Netfilter hook、连接、历史表和事件队列。主模块保留 L7/DNS 解析、DNS 端口及查询意图语义、包数和字节预算、终态提交。随库更新的内容包括静态域名、报文特征、候选分发及 RDP、SOCKS、WhatsApp 状态机。[重载测试](tests/dpi/README.md#library-reload)在隔离环境下验证这些约束。
 
 #### 随附识别库与控制接口
 
-当前发布的识别库含 48 个品牌应用和 26 个协议条目。下述数量及协议覆盖对应目录修订号 5。
+随附识别库版本 3 含 96 个品牌应用和 26 个协议条目，对应目录修订号 6。
 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
 - 固定 protocol app ID 为 1..26，品牌应用使用分组稳定编号。修订号 4 加入 ChatGPT（`0x6001`，类别 15）。修订号 5 增加 28 个应用和 74 条域名规则，新增云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。[应用 ID 对照表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出所有分组。已发布 ID 不改号、不复用。
-- `natflow_dpi_app_catalog` 的 74 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。模块初始化时校验两项约束。域名命中、直接负载应用和快照类别查询按 ID 二分查找元数据。域名记录只能引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
+- `natflow_dpi_app_catalog` 的 122 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。模块初始化时校验两项约束。域名命中、直接负载应用和快照类别查询按 ID 二分查找元数据。域名记录只能引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
 - 识别库版本 2 为 `clients4.google.com` 和 `publicassets.cdn-apple.com` 增加精确匹配，分别复用 Google 和 Apple 通用服务的应用 ID。应用元数据、目录修订号 5、库 ABI 和连接状态版本不变。
-- 静态域名状态机由 HTTP Host、TLS SNI 和 QUIC v1 Initial SNI 驱动。模块初始化时检查 171 条域名规则的顺序、重复项和应用引用。先匹配 60 条精确主机名，再按长度降序匹配 111 条标签边界后缀。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
+- 静态域名状态机由 HTTP Host、TLS SNI 和 QUIC v1 Initial SNI 驱动。版本 3 新增 48 个应用、游戏类别（21）和 141 条域名规则。模块初始化时检查 312 条域名规则的顺序、重复项和应用引用。表内 114 条精确主机名在前，198 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
 - TEXT discovery class 下的 App step 对当前单包最多 512 字节解析 HTTP request/response start line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和可见 body。第一批规则只让 request Host 进入静态域名终态；没有 nDPI/抓包依据的 header/body 单关键字不分类。parser 不执行 TCP 重组、chunked 解码、压缩解压或跨包 body 拼接。
+- 库初始化时取规范化主机名最右两个标签计算 `jhash`，用 256 个桶和从 1 开始的 u16 下标反向头插，桶内顺序与规则表一致。后缀规则必须至少有两个标签，完全相等的主机名不得重复。索引占 `2 × (256 + 312) = 1136` 字节，在注册回调前建好，随库卸载。每次查找只访问同一桶，仍检查完整精确项或后缀及标签边界。桶键不代表可注册域名，哈希相同不能直接判定应用。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。
 - DNS QNAME 路径在 original direction 的 TCP/UDP 53 标准 query 中解析第一问 QNAME，支持有界 compression pointer 展开；最多跳转 16 次并记录已访问 offset，拒绝环、越界、非法 label 和展开后超长名称。QNAME 经过同一静态 matcher，但只记录 `dns_app_intents` 查询意图，不把目标应用写入 DNS flow；该 flow 仍终态为 DNS。FORWARD 和 DNS-only LOCAL_IN 都以 conntrack original tuple 目的端口作为 DNS candidate server port，当前报文端口只保留为 packet evidence。
 - QUIC Initial producer 的 UDP 443 candidate，以及所有把端口作为逻辑服务/应用端点约束的 DPI 状态机，都消费 conntrack original tuple 的 client/server ports；双向证据使用同一对稳定端口，当前 packet `sport/dport` 不再传给 DNS、NTP、SNMP、RADIUS、TFTP、LDAP、CoAP、Spotify 或 Zoom 的端口判断。事件 ABI 原本就是 original tuple，不发生变化。
@@ -1645,8 +1648,8 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - `/dev/natflow_dpi_ctl` status 中，`matches`/`matches_*` 统计全部 static-domain/fixed-protocol 终态，`events`/`events_*` 只统计成功入队，`events_suppressed` 统计 reader/cache 未启用导致的主动抑制，`events_lost` 统计分配失败或队列满。稳定采样时满足 `matches = events + events_suppressed + events_lost`；新 producer 在 match 与最终 queue outcome 之间可造成短暂不一致，但 `events_clear` 的 quiesce 边界保证复位前 producer 不会在命令返回后写入复位后的区间。
 - `domain_lookups` 统计共享域名分类入口的查找次数。`domain_matches` 统计该入口的 HTTP/TLS/QUIC 静态域名命中，计数先于 `app_id` 提交。packet 路径的 HTTP Host 查表不更新这两个计数器。`dns_app_intents` 只统计进入域名分类并命中静态应用的 QNAME。连接设置 L7_SKIP 后的复用查询不再计数。
 - `packet_inspect_original/reply` 每个实际进入有界 App/协议 parser 的 packet 最多增加一次，`packet_match_original/reply` 记录直接 App/协议证据方向；`context_armed`、各 `context_cleared_*` 和 `context_aborted` 记录 bounded context 累计转换，其中 `context_cleared_acct_limit` 专门记录上述包数兜底。`events_clear` 复位该字段。连接自然销毁不更新上述 context 计数，不能用累计 arm/clear 差值推导当前 active context。`proto_no_session` 和 `proto_app_exists` 解释固定 terminal commit 未产生新结果的原因；不存在 `proto_no_rule`。
-- 固定事件头为 packed `struct natflow_dpi_event_hdr`，`version=3`，固定 78 字节，并由编译期约束防止结构长度漂移；包含 `header_len`、`record_len`、`reason`、`generation`、`app_id`、`category_id`、`rule_id`、`flags`、`timestamp`、original tuple 和 `evidence_dir`。事件 `generation` 取命中当时的目录修订号，随附库为 5。应用和类别取该库的静态目录，`rule_id=0`。`flags=1..36` 表示具体 feature/protocol/App payload source；25..36 依次为 NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS、CoAP、WhatsApp、Discord、Spotify、Zoom。新增载荷识别可用通用来源 `flags=37`，应用由 `app_id` 区分。`evidence_dir=0/1` 分别表示命中证据来自 original/reply。
-- `tools/natflow-dpi-event.h` 固化用户态工具共享的 v3/78 字节 event ABI；reader、queue smoke/pressure 和 corpus 工具验证事件与压力路径。traffic/corpus 工具的 TCP sequence 模式可构造双向顺序、反序、同时发送、重复证据、预算耗尽和 transport end；TCP ACK 模式用 repair queue sequence 构造合法的无 payload ACK。`evidence_dir=either` 只用于并发测试断言实际终态方向仍为 original/reply。`tools/natflow-dpi-ctl-smoke.sh` 验证静态控制命令、已删除规则命令、`context_cleared_acct_limit` 复位和 enable 恢复；`tools/build-matrix.sh` 对七种基础/URL/DPI/PATH/NO_DEBUG 组合逐项 clean build。这些工具是回归入口，不是常驻用户态控制面。
+- 固定事件头为 packed `struct natflow_dpi_event_hdr`，`version=3`，固定 78 字节，并由编译期约束防止结构长度漂移；包含 `header_len`、`record_len`、`reason`、`generation`、`app_id`、`category_id`、`rule_id`、`flags`、`timestamp`、original tuple 和 `evidence_dir`。事件 `generation` 取命中当时的目录修订号，随附库为 6。应用和类别取该库的静态目录，`rule_id=0`。`flags=1..36` 表示具体 feature/protocol/App payload source；25..36 依次为 NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS、CoAP、WhatsApp、Discord、Spotify、Zoom。新增载荷识别可用通用来源 `flags=37`，应用由 `app_id` 区分。`evidence_dir=0/1` 分别表示命中证据来自 original/reply。
+- `tools/natflow-dpi-event.h` 固化用户态工具共享的 v3/78 字节 event ABI；reader、queue smoke/pressure 和 corpus 工具验证事件与压力路径。traffic/corpus 工具的 TCP sequence 模式可构造双向顺序、反序、同时发送、重复证据、预算耗尽和 transport end；TCP ACK 模式用 repair queue sequence 构造合法的无 payload ACK。`evidence_dir=either` 只用于并发测试断言实际终态方向仍为 original/reply。`tools/natflow-dpi-ctl-smoke.sh` 验证静态控制命令、已删除规则命令、`context_cleared_acct_limit` 复位和 enable 恢复；`tools/build-matrix.sh` 对八种基础/URL/DPI/PATH/NO_DEBUG 组合逐项 clean build。这些工具是回归入口，不是常驻用户态控制面。
 - `tests/dpi/run-corpus.sh` 是原生协议机器黑盒 corpus 入口：默认使用两个 IPv4 network namespace，`--ipv6` 使用两个 IPv6 `/64`，让 fixture 经过 root namespace 的 FORWARD hook并断言固定 catalog revision、app/category、`rule_id=0` 和 evidence direction。`--packet-limit` 临时启用并恢复 conntrack accounting，断言 UDP 同 flow 第 256/257 包边界、counter reset 和纯 TCP ACK 生命周期路径。测试修改 forwarding、iptables/ip6tables、DPI enable 和事件统计，只适用于隔离测试环境；不再有空 ruleset 前置条件。
 - 当前不会执行 drop/reset/QoS，不覆盖认证、Host ACL 或 conntrack drop 结果；未命中、禁用、无 parser、无法创建 session 或事件队列丢失都 fail-open。
 

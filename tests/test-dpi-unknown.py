@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     # Replay a compact log newer than the connection's unlink time.
     ssh = tmp / "ssh"
-    ssh.write_text('#!/bin/sh\ncat >/dev/null\ncat target\n')
+    ssh.write_text('#!/bin/sh\ncat >request\ncat target\n')
     ssh.chmod(0o700)
     target = tmp / "target"
     prefix = closed.read_text() + "---live---\n" + raw.read_text() + "\n---log---\n"
@@ -94,6 +94,42 @@ with tempfile.TemporaryDirectory() as directory:
     assert run("--ssh", "mock", "--with-log", offline=False)["connections"][0]["log_evidence"] == "not_found"
     target.write_text(prefix + "tuple_mode\n")
     assert run("--ssh", "mock", "--with-log", offline=False)["meta"]["log"] == "tuple_mode"
+
+    # Rows hidden from the report still disqualify a reused original tuple.
+    log.write_text(url(5, "new.invalid"))
+    for other in (live(5, dpi_state="matched", app_id=1), live(5, dpi_state="pending"),
+                  live(5, dpi_state="untracked"), live(5, user_ip=None),
+                  live(5, upload_dir=None), live(5, reply={"bytes": None})):
+        raw.write_text(json.dumps({"connections": [other]}))
+        result = run(*opts, "--min-bytes", "1", "--user", client)
+        assert result["meta"]["live_skipped"] == int(other["dpi_state"] == "unknown")
+        assert result["meta"]["qualifying"] == 1
+        sample, = result["connections"]
+        assert sample["scope"] == "closed" and sample["log_evidence"] == "ambiguous"
+        assert sample["host"] is None and sample["rule_check"] == "unchecked"
+
+    # Check the actual collection command for remote and local log evidence.
+    raw.write_text(json.dumps({"connections": [live(5, dpi_state="matched", app_id=1)]}))
+    prefix = closed.read_text() + "---live---\n" + raw.read_text() + "\n---log---\n"
+    target.write_text(prefix + "2026-01-01 00:02:00\n120.0\n"
+                      f"2026-01-01 00:01:30,{client},5,{server},443,HTTPS,new.invalid\n")
+    for options in (("--with-log",), ("--url-log", log)):
+        result = run("--ssh", "mock", *options, "--user", client, "--min-bytes", "1", offline=False)
+        assert result["connections"][0]["log_evidence"] == "ambiguous"
+        assert (tmp / "request").read_text().splitlines().count("natflow-dpi-usage --raw") == 1
+    run("--ssh", "mock", offline=False)
+    assert (tmp / "request").read_text().splitlines().count("natflow-dpi-usage --raw --app 0") == 1
+
+    # Replay an older snapshot against the new catalog. Check that the report
+    # keeps the same exact, suffix and shared-host boundaries as the library.
+    hosts = {"y.qq.com": "QQ_MUSIC", "other.y.qq.com": "QQ",
+             "pan.baidu.com": "BAIDU_NETDISK", "cdn.bilivideo.com": "BILIBILI",
+             "copilot-proxy.githubusercontent.com": "GITHUB_COPILOT",
+             "example.github.io": None, "notdouyin.com": None}
+    raw.write_text(json.dumps({"connections": [live(i) for i in range(100, 100 + len(hosts))]}))
+    log.write_text("".join(url(i, host) for i, host in enumerate(hosts, 100)))
+    report = run("--url-log", log, "--rules", rules)
+    assert {row["host"]: row["rule_app"] for row in report["connections"]} == hosts
 
     raw.write_text(json.dumps({"connections": [
         live(1, dpi_end="budget", dpi_miss="none", dpi_reason="no_sni"),

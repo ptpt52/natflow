@@ -402,6 +402,12 @@ static bool natflow_dpi_lookup_host(const struct natflow_dpi_ops *ops,
 	return true;
 }
 
+static void natflow_dpi_record_miss_locked(natflow_t *nf, unsigned int source)
+{
+	if (!(nf->dpi_automaton & (NATFLOW_DPI_MISS_SOURCE << NATFLOW_DPI_MISS_SHIFT)))
+		nf->dpi_automaton |= source << NATFLOW_DPI_MISS_SHIFT;
+}
+
 void natflow_dpi_classify_host_normalized(struct nf_conn *ct,
         const unsigned char *host, unsigned short host_len, unsigned int source)
 {
@@ -424,9 +430,8 @@ void natflow_dpi_classify_host_normalized(struct nf_conn *ct,
 		/* No hostname or library pointer survives the lookup. */
 		if (nf) {
 			spin_lock_bh(&ct->lock);
-			if (!(READ_ONCE(nf->status) & NF_FF_L7_DPI_PACKET_DONE) &&
-			        !(nf->dpi_automaton & (NATFLOW_DPI_MISS_SOURCE << NATFLOW_DPI_MISS_SHIFT)))
-				nf->dpi_automaton |= source << NATFLOW_DPI_MISS_SHIFT;
+			if (!(READ_ONCE(nf->status) & NF_FF_L7_DPI_PACKET_DONE))
+				natflow_dpi_record_miss_locked(nf, source);
 			spin_unlock_bh(&ct->lock);
 		}
 	}
@@ -1163,6 +1168,10 @@ unsigned int natflow_dpi_consume_packet_view(
 		done_mask |= NATFLOW_L7_CONSUMER_DPI_PACKET;
 		goto out_unlock;
 	}
+
+	if (!result.app_id && result.source == NATFLOW_DPI_EVENT_SOURCE_HTTP &&
+	        packet.direction == NATFLOW_L7_DIR_ORIGINAL && packet.l4proto == IPPROTO_TCP)
+		natflow_dpi_record_miss_locked(nf, result.source);
 
 	context_result = natflow_dpi_context_observe(nf, dir, result.state,
 	                 packet.payload_len, packet.inspect_len);

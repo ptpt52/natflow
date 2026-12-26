@@ -330,14 +330,39 @@ with tempfile.TemporaryDirectory() as tmp:
 
     names = catalog("natflow_dpi.h", "APP")
     categories = catalog("natflow_dpi.h", "CATEGORY")
-    assert len(names) == 74 and names == catalog("tools/natflow-dpi-event.h", "APP")
-    assert len(categories) == 20 and categories == catalog("tools/natflow-dpi-event.h", "CATEGORY")
-    data("".join(current(ipv4, i, 3, 4) for i in names),
-         "".join(history(ipv4, i, 10) for i in names))
+    assert len(names) == 122 and names == catalog("tools/natflow-dpi-event.h", "APP")
+    assert len(categories) == 21 and categories == catalog("tools/natflow-dpi-event.h", "CATEGORY")
+    # Without a kernel catalog the CLI only knows the original 74 labels.
+    legacy_ids = {i for last in (26, 0x1006, 0x200d, 0x4004, 0x5005, 0x6006, 0x700c, 0x8001, 0x9001)
+                  for i in range((last & 0xf000) + 1, last + 1)}
+    assert len(legacy_ids) == 74 and legacy_ids <= names.keys()
+    legacy = {i: name if i in legacy_ids else None for i, name in names.items()}
+    connections = "".join(current(ipv4, i, 3, 4) for i in names)
+    historical = "".join(history(ipv4, i, 10) for i in names)
+    data(connections, historical)
     raw = run("--raw")
     for rows in (raw["connections"], raw["history"]):
-        assert {r["app_id"]: r["app_name"] for r in rows} == names
+        assert {r["app_id"]: r["app_name"] for r in rows} == legacy
     assert run("--app", "0x7007")["apps"][0]["app_name"] == "WINDOWS_UPDATE"
+
+    # Replay the current library's catalog, without adding new fallback labels.
+    entries = re.findall(r'{\s*NATFLOW_DPI_APP_(\w+),\s*NATFLOW_DPI_CATEGORY_(\w+),\s*'
+                         r'\w+,\s*"(\w+)"\s*}', (root / "natflow_dpi_lib.c").read_text())
+    assert [n for n, _, _ in entries] == list(names.values())
+    assert all(n == label for n, _, label in entries)
+    category_id = {name: i for i, name in categories.items()}
+    labels = "".join(f"app_id={i} category_id={category_id[c]} name={label}\n"
+                     for i, (_, c, label) in zip(names, entries))
+    (work / "catalog").write_text(labels)
+    control = ctl.replace("catalog_revision=5", "catalog_revision=6") + (
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=3\n"
+        "library_abi=1\nstate_version=1\ncatalog_apps=122\ncatalog_entries=122\n")
+    data(connections, historical, control)
+    raw = run("--raw", mode="catalog")
+    assert raw["meta"]["catalog_revision"] == 6 and raw["meta"]["library_version"] == 3
+    for rows in (raw["connections"], raw["history"]):
+        assert {r["app_id"]: r["app_name"] for r in rows} == names
+    assert run("--app", "0x3001", mode="catalog")["apps"][0]["app_name"] == "STEAM"
     print("PASS application names in kernel, event header, raw data and app filters")
 
     # An upgraded library can add an application absent from the CLI binary.

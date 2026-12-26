@@ -91,7 +91,10 @@ changes during a scan and after EOF, and repeated scans on the same fd.
 Only extended rows include `user_ip` and `upload_dir`. Unknown rows also
 report [the detection outcome](../../README.md#dpi-unknown). The test checks
 `budget/none` for UDP, `transport/http` for an unmatched HTTP Host and
-`no_candidate/none` for an invalid SOCKS5 reply. Library reload checks
+`no_candidate/none` for an invalid SOCKS5 reply. HTTP checks cover GET and
+the packet parser's PUT, OPTIONS and DELETE requests. A valid but unlisted
+Host should yield `domain_miss`. An invalid Host should yield `no_evidence`,
+and a PUT with a known Host should still match Gmail. Library reload checks
 `aborted/none`, and the packet limit test checks `acct_limit/none`.
 On TCP/995, a known SNI should match Gmail. A complete ClientHello without
 server_name should report `dpi_reason=no_sni`, an unlisted SNI should report
@@ -190,7 +193,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 266 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 466 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -202,7 +205,11 @@ The 62 service-domain cases exercise all 28 applications added in catalog
 revision 5, the additional YouTube API hostname, exact host priority and
 unrelated siblings on shared infrastructure. Library version 2 adds two TLS
 positives for the Google and Apple service hosts and four negative checks
-for children and siblings. The catalog revision stays at 5.
+for children and siblings. That release kept catalog revision 5.
+Library version 3 (catalog revision 6) adds [199 cases](cases/extended-domains.cases)
+covering all 141 new rules, 48 new applications, unrelated domains, label
+boundaries and fallback to the QQ parent. A separate [HTTP sequence](cases/domain-apps.cases)
+checks that a PUT miss still allows a later GET to match YouTube on the same connection.
 
 <a id="quic-cpu"></a>
 

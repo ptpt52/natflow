@@ -54,7 +54,7 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | `CONFIG_NATFLOW_PATH` | 启用 fast path、vline/relay、硬件 offload 相关控制。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 启用 URL logger、Host ACL 和 `/proc/sys/urllogger_store`。 |
 | `CONFIG_NATFLOW_DPI` | 在主模块启用 DPI 控制、观测和结算接口，另生成识别库 `natflow_dpi_lib.ko`。默认关闭识别，加载库并写入 `enable=1` 后生效 |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 2。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=3` 单独指定非零整数版本 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 3。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=4` 单独指定非零整数版本 |
 | `NATFLOW_OFFLOAD_HWNAT_FAKE` + (`CONFIG_NET_MEDIATEK_SOC` 或 `CONFIG_NET_AIROHA`) | 使用内核补丁提供的 fake HWNAT ABI；Airoha 支持由 AN7563 PPE 驱动提供。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_16K_4WAY` | 由 MT7987 SDK 的 995 内核补丁导出，选择 16384 项、4-way hash 和 14-bit 回注索引；无需包 Makefile 传入。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
@@ -982,7 +982,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogge
 
 要查一条现有连接识别出了什么应用，可直接读取[带 DPI 字段的连接快照](#conntrack)。要订阅后续命中事件，使用 `/dev/natflow_dpi_queue`。
 
-需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 48 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
+需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 96 个固定应用、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
 
 `/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI domain 未命中时，DPI packet 仍可继续识别。DPI packet 命中或结束等待时，DPI domain 也随之结束。若 URL Logger 已启用，URL 和 Host ACL 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
 
@@ -1030,7 +1030,7 @@ head /dev/natflow_dpi_catalog
 
 ```sh
 make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers \
-    EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=3
+    EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=4
 modinfo .dpi-lib/natflow_dpi_lib.ko
 ```
 
@@ -1079,11 +1079,14 @@ cat /dev/natflow_dpi_ctl
 - Host/SNI 会转小写、去掉末尾点，并校验 DNS label；HTTP Host 中的端口由 URL logger normalize 时剥离。静态 matcher 固定使用 exact 优先、suffix 长度降序和 label-boundary 语义。
 - `kind=suffix` 同时匹配完全相同的 host 和带点边界的子域名，例如规则 `example.net` 可匹配 `example.net` 与 `www.example.net`。
 - 固定 protocol app ID 为：DNS=1、SSH=2、WireGuard=3、STUN=4、TURN=5、BitTorrent=6、FTP=7、SMTP=8、POP3=9、IMAP=10、SIP=11、RTSP=12、MQTT=13、RESP=14、MySQL=15、PostgreSQL=16、RDP=17、SMB=18、NTP=19、SNMP=20、RADIUS=21、TFTP=22、LDAP=23、NFS=24、SOCKS=25、CoAP=26。已发布 ID 不改号或复用。
-- 目录修订号为 5，共 74 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。新版 `natflow-dpi-usage` 从目录读取名称。旧工具遇到新 ID 仍能输出数值，`app_name` 为 `null`。
+- 目录修订号为 6，共 122 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。支持动态目录的 `natflow-dpi-usage` 换库后可直接读取新名称。仅有内置表的旧工具遇到新 ID 仍能输出数值，`app_name` 为 `null`。
 - 修订号 4 加入 ChatGPT（`0x6001`，人工智能类别 15），只接受 `chatgpt.com` 及其子域。`api.openai.com` 和共享 CDN 不在范围内。查询 `chatgpt.com` 时，命中的 QNAME 只增加 `dns_app_intents`，连接仍归为 DNS。
 - 修订号 5 加入 28 个应用和服务，涵盖 Apple 推送、iCloud、Google Play、Windows 更新、Teams、Outlook、DeepSeek、Gemini、支付宝、百度搜索等。新增类别为云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。例如，`natflow-dpi-usage --app 0x7007 --json` 可查看已归入 Windows 更新的流量。
 - 识别库版本 2 增加两个精确主机名。`clients4.google.com` 计入 Google 通用服务，`publicassets.cdn-apple.com` 计入 Apple 通用服务。只归属所访问的服务端点，不能据此推断发起请求的具体客户端。应用 ID 和目录修订号不变。
-- 静态域名表有 60 条精确规则和 111 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，其他 `googleapis.com` 主机不会因此命中。
+- 识别库版本 3 对应目录修订号 6，新增 48 个应用、141 条域名规则和游戏类别（21）。例如，`natflow-dpi-usage --app 0x1007 --json` 查看哔哩哔哩，`--app 0x3001` 查看 Steam。游戏平台按服务端点归类，无法据此确定玩家正在运行哪款游戏。
+- 静态域名表有 114 条精确规则和 198 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
+- `y.qq.com` 和 `mail.qq.com` 分别优先归入 QQ 音乐和 QQ 邮箱，`pan.baidu.com` 归入百度网盘。GitHub 仓库与 Copilot 分开统计，`github.io` 和 `gitlab.io` 上的用户站点保持未命中。
+- `GOOGLE_AI_CODE`（`0x6009`）汇总 Google AI 编程服务的共用端点。Apple 软件更新和 iCloud 邮件单独计数。Google 公共 DNS、Cloudflare DNS 只表明访问了对应服务，无法从域名区分网页浏览和加密查询。
 - 应用名表示连接访问的服务。浏览器、系统组件和多个客户端都可能访问同一个服务。Apple 推送等共享连接的流量只归入推送服务，无法据此判断是哪款客户端发起了通知。
 - App HTTP step 可在 original request 或 reply response 的当前有界 payload 中解析 request/status line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和 header 后可见 body。第一批 nDPI 规则只使用 request Host；没有可追溯来源的 header/body 关键字不会单独终态。当前不做 TCP stream reassembly、chunked 解码、gzip/br 解压或跨包 body 拼接。
 - DNS QNAME 路径：original direction TCP/UDP 53 标准 query 的第一问 QNAME 会经过同一静态 matcher，但只增加 `dns_app_intents`，不会把查询目标应用写入 DNS 连接的 `app_id`；该连接仍终态为 DNS。FORWARD 和 DNS-only LOCAL_IN 都按 conntrack original tuple 的目的端口选择 DNS 候选，支持目的端口已被 DNAT/REDIRECT 改写的流量。parser 支持 compression pointer，最多跳转 16 次并拒绝指针环、越界和展开后超长名称。FORWARD reply 只用于 DNS protocol 证据；本机 DNS 应答不挂 LOCAL_OUT。
@@ -1130,7 +1133,7 @@ struct natflow_dpi_event_hdr {
 
 - `version=3`，`header_len=record_len=sizeof(struct natflow_dpi_event_hdr)=78`。
 - `reason=6` 表示 rule matched。
-- `generation` 为目录修订号，当前为 5。事件格式仍为 v3。
+- `generation` 为目录修订号，当前为 6。事件格式仍为 v3。
 - 所有事件的 `app_id` 和 `category_id` 来自静态 metadata，`rule_id=0`。
 - `category_id=0` 预留。
 - `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。37=`payload` 留给没有专用来源编号的新增载荷识别，具体应用看 `app_id`。
@@ -1459,7 +1462,7 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
     --rules natflow_dpi_lib.c --top 20 --min-bytes 65536 --json
 ```
 
-工具先读可用的摘链样本，再调用一次 `natflow-dpi-usage --raw --app 0`。仅选 `dpi_state=unknown` 的 TCP/UDP 连接。按用户上传加下载的总字节数降序排列，默认至少 64 KiB，最多显示 20 条。可用 `--user IP` 限定用户。缺少用户、方向或字节计数的未知连接计入 `live_skipped`。在设备本地运行可省略 `--ssh`。离线分析用 `--snapshot raw.json`，可附加 `--closed closed.txt` 和 `--url-log url.log`，分别对应原始 JSON、下方设备输出和原始方向的 X-WRT 日志。
+工具先读可用的摘链样本，再读取一次连接快照。默认调用 `natflow-dpi-usage --raw --app 0`。指定 `--with-log` 或 `--url-log` 时改用完整的 `--raw`，以发现其他状态的连接是否复用了五元组。报告仅选 `dpi_state=unknown` 的 TCP/UDP 连接。按用户上传加下载的总字节数降序排列，默认至少 64 KiB，最多显示 20 条。可用 `--user IP` 限定用户。缺少用户、方向或字节计数的未知连接计入 `live_skipped`。在设备本地运行可省略 `--ssh`。离线分析用 `--snapshot raw.json`，可附加 `--closed closed.txt` 和 `--url-log url.log`，分别对应原始 JSON、下方设备输出和原始方向的 X-WRT 日志。
 
 **先看 `dpi_reason` 决定排查方向。** 文本报告和 JSON 的 `meta.by_reason` 都按原因汇总连接数 `connections` 和双向总字节数 `total_bytes`（十进制字符串）。统计覆盖通过阈值和用户过滤的全部在线连接及可用摘链样本。`--top` 仅限制明细行数。
 
@@ -1481,6 +1484,10 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
 
 在线诊断不依赖摘链补丁。新增字段需要更新 `natflow.ko` 和 `natflow-dpi-usage`，识别库接口保持兼容。旧快照没有 `dpi_reason` 时，管理端仅根据明确的 `http/tls/quic` 查库记录推断 `domain_miss`，其余归入 `unavailable`。
 
+**升级后用新连接核对诊断。** 旧主模块已经结束检测的连接会保留原有状态。若旧版记录了结束原因和 `dpi_miss=none`，却没有记录无 SNI 标志，新主模块读取时会显示 `no_evidence`，后续摘链样本也沿用该结果。升级不会回放握手。评估新版时应排除升级前已存在的连接。
+
+识别库 v3 与支持独立换库的旧主模块兼容。只换库即可使用新增应用。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
+
 **排查 TLS 时看 ClientHello 到达的时机。** 对仍在慢路径、有可用 Natflow 会话且域名检测未结束的连接，在 TCP 三次握手后、首个 ClientHello 前启用 DPI，仍有机会识别 SNI。若在 ClientHello 通过后才启用，先前的握手不会回放。新建连接也可能不携带 SNI。TCP/995 等端口不能单独证明应用身份。
 
 **按需保留已摘链的连接。** 在设备上确认 `unknown_available=1` 后设置采样阈值。采样要求 [v1 摘链接口](#ct-final)、用户归属、确定的上传方向和连接记账，独立于历史表开关。控制和读取需要初始用户命名空间的 `CAP_NET_ADMIN`。
@@ -1496,7 +1503,7 @@ cat /dev/natflow_dpi_unknown
 - `unknown_capacity=128`，按摘链顺序保留最近 128 条，最新在前。`unknown_recorded` 为本轮累计采样数，`unknown_overwritten` 为已覆盖数。设备首行给出 `min_bytes`、`recorded` 和 `capacity`。每行包含摘链时的系统运行秒数 `ended`、原始五元组、用户、方向、双向字节和诊断字段。缓存不保存域名、URL 或载荷。
 - 工具标明 `scope=live` 或 `closed`。两次读取有时间差。样本已包含在相应的历史汇总中，不能再次相加。降低工具侧阈值无法找回内核未采集或已覆盖的记录。
 
-**最后核对域名。** `--with-log` 只在 `tuple_type=0` 时从设备读取现有 `/tmp/url.log` 中的时间、原始五元组和主机名。工具不会开启日志或传回请求路径。`log_evidence=tuple_only` 表示五元组相同，仍可能发生端口复用。多个候选或来源冲突（含 `no_sni` 连接关联到主机名）时显示 `ambiguous` 或 `source_conflict` 并隐藏域名。日志缺失、轮转和合并都可能导致无法关联。
+**最后核对域名。** `--with-log` 只在 `tuple_type=0` 时从设备读取现有 `/tmp/url.log` 中的时间、原始五元组和主机名。工具不会开启日志或传回请求路径。`log_evidence=tuple_only` 表示五元组相同，仍可能发生端口复用。同一五元组在样本和快照中出现多次，或日志存在多个候选时，工具显示 `ambiguous` 并隐藏域名。已识别、等待中、未跟踪、缺少用户或计数以及被筛掉的连接均参与查重。离线关联请提供未过滤的 `--raw` 快照，工具无法发现已被移除的重复项。来源冲突（含 `no_sni` 连接关联到主机名）时显示 `source_conflict` 并隐藏域名。日志缺失、轮转和合并都可能导致无法关联。
 
 `--rules` 按所给源码中的精确和域名后缀规则检查候选主机名。`rule_check=missing` 表示该份域名表没有覆盖，`covered` 会附带候选应用名，`unchecked` 表示未比较。换库或日志关联偏差都可能造成结果与连接分类不一致。工具不修改分类。输出可能含用户 IP 和域名，请限制报告的读取权限。
 

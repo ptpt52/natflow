@@ -19,7 +19,7 @@ READ = r"""
 set -e
 if test -c /dev/natflow_dpi_unknown; then cat /dev/natflow_dpi_unknown; fi
 echo '---live---'
-natflow-dpi-usage --raw --app 0
+natflow-dpi-usage --raw{app_filter}
 echo
 echo '---log---'
 """
@@ -117,19 +117,29 @@ def read_closed(text, meta):
         yield key, flow(r, key, r["upload_bytes"], r["download_bytes"], uint(r["ended"]))
 
 
-def read_live(data, meta):
+def read_live(data, meta, include_all=False):
     meta["live_skipped"] = 0
     for r in data["connections"]:
-        if r["dpi_state"] != "unknown":
+        unknown = r["dpi_state"] == "unknown"
+        if not unknown and not include_all:
             continue
-        if r["app_id"] != 0:
+        if unknown and r["app_id"] != 0:
             raise ValueError("unknown connection has a nonzero application ID")
-        orig, reply = r["original"], r["reply"]
-        if (r["user_ip"] is None or r["upload_dir"] is None or
-                orig["bytes"] is None or reply["bytes"] is None or r["protocol"] not in (6, 17)):
-            meta["live_skipped"] += 1
+        if r["protocol"] not in (6, 17):
+            if unknown:
+                meta["live_skipped"] += 1
             continue
+        orig = r["original"]
         key = tuple_key(r["protocol"], orig["src"], orig["sport"], orig["dst"], orig["dport"])
+        if not unknown or (r["user_ip"] is None or r["upload_dir"] is None or
+                           orig["bytes"] is None or r["reply"]["bytes"] is None):
+            if unknown:
+                meta["live_skipped"] += 1
+            # Even a non-reportable connection can reuse a sampled tuple.
+            if include_all:
+                yield key, None
+            continue
+        reply = r["reply"]
         a, b = (reply, orig) if uint(r["upload_dir"], 1) else (orig, reply)
         yield key, flow(r, key, a["bytes"], b["bytes"])
 
@@ -214,6 +224,7 @@ def correlate(selected, counts, log, clock, meta, table):
 def collect(args):
     meta = {"log": "disabled", "min_bytes": str(args.min_bytes)}
     log, clock = (), None
+    check_reuse = args.with_log or args.url_log is not None
     if args.snapshot:
         if args.snapshot == "-":
             data = json.load(sys.stdin)
@@ -229,7 +240,8 @@ def collect(args):
             if args.ssh_config:
                 ssh.extend(["-F", str(args.ssh_config)])
             cmd = ssh + ["--", args.ssh] + cmd
-        result = subprocess.run(cmd, input=READ + (READ_LOG if args.with_log else ""),
+        request = READ.format(app_filter="" if check_reuse else " --app 0")
+        result = subprocess.run(cmd, input=request + (READ_LOG if args.with_log else ""),
                                 text=True, encoding="utf-8", capture_output=True,
                                 timeout=60, check=True)
         closed, rest = result.stdout.split("---live---\n", 1)
@@ -251,10 +263,11 @@ def collect(args):
     counts = Counter()
     reason_counts, reason_bytes = Counter(), Counter()
     selected = []
-    for group in (read_closed(closed, meta), read_live(data, meta)):
+    for group in (read_closed(closed, meta), read_live(data, meta, check_reuse)):
         for key, row in group:
-            counts[key] += 1
-            if int(row["total_bytes"]) < args.min_bytes:
+            if check_reuse:
+                counts[key] += 1
+            if row is None or int(row["total_bytes"]) < args.min_bytes:
                 continue
             if args.user and str(args.user) != row["user_ip"]:
                 continue

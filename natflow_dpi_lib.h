@@ -55,7 +55,7 @@ struct natflow_dpi_packet {
 
 struct natflow_dpi_result {
 	u32 app_id;
-	u16 source;
+	u16 source; /* With app_id == 0, HTTP reports a Host lookup miss only. */
 	u16 state; /* Pending if nonzero and no match. Zero ends detection. */
 };
 
