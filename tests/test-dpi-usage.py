@@ -318,6 +318,27 @@ with tempfile.TemporaryDirectory() as tmp:
     def hinted(port, diag, row=plain):
         return row.replace("dport=443", f"dport={port}").replace("user_ip=", diag + "user_ip=")
 
+    udp = plain.replace("tcp      6", "udp     17").replace("ESTABLISHED ", "")
+    no_evidence = "dpi_end=budget dpi_miss=none dpi_reason=no_evidence "
+    details = ("no_initial", "unsupported_version", "incomplete", "parse_failed")
+    data("".join(hinted(443, no_evidence + f"dpi_quic={q} ", udp) for q in details) +
+         hinted(443, no_evidence, udp))
+    rows = run("--raw")["connections"]
+    assert [r.get("dpi_quic") for r in rows] == [*details, None]
+    assert all(r["app_id"] == 0 and r["dpi_state"] == "unknown" for r in rows)
+    totals = run("--apps")
+    data(udp * 5)
+    assert run("--apps") == totals
+    q = no_evidence + "dpi_quic=incomplete "
+    for bad in (hinted(443, q), hinted(444, q, udp), hinted(443, "dpi_quic=incomplete ", udp),
+                hinted(443, q.replace("incomplete", "bad"), udp),
+                hinted(443, q + "dpi_quic=no_initial ", udp),
+                hinted(443, q.replace("no_evidence", "no_sni"), udp),
+                hinted(443, q.replace("none dpi_reason=no_evidence", "quic dpi_reason=domain_miss"), udp)):
+        data(bad)
+        run("--raw", code=1)
+    print("PASS UDP/443 diagnostics, optional fields and unchanged application totals")
+
     hello = "dpi_end=budget dpi_miss=none dpi_reason=no_sni "
     missed = "dpi_end=transport dpi_miss=tls dpi_reason=domain_miss "
     ports = {465: "SMTPS", 990: "FTPS", 993: "IMAPS", 995: "POP3S"}

@@ -1315,7 +1315,7 @@ cat /dev/natflow_conntrackinfo_ctl
 )
 ```
 
-每条连接只输出一行。正反向共用一个分类结果。开启扩展输出后，在 `use=` 前增加以下五个基础字段。仅 `unknown` 行还会在 `user_ip` 前显示 [`dpi_end`、`dpi_miss` 和 `dpi_reason`](#dpi-unknown)。下面是一条通过 DNAT 访问内网服务器的 STUN 连接。
+每条连接只输出一行。正反向共用一个分类结果。开启扩展输出后，在 `use=` 前增加以下五个基础字段。仅 `unknown` 行还会在 `user_ip` 前显示 [`dpi_end`、`dpi_miss` 和 `dpi_reason`](#dpi-unknown)，部分 UDP/443 连接还会显示 [`dpi_quic`](#dpi-quic)。下面是一条通过 DNAT 访问内网服务器的 STUN 连接。
 
 ```text
 user_ip=198.18.0.2 upload_dir=1 app_id=4 category_id=4 dpi_state=matched
@@ -1466,6 +1466,7 @@ const firstPage = rows.slice(0, 20);
 | `history` | 已结束连接的历史累计。每行含 `ip`、`app_id`、`app_name`、`state`、`connections` 及上传下载的字节数和包数。历史不可用或未分配时为空数组 |
 | `connections` | 每行是一条当前连接，含 `user_ip`、`app_id`、`app_name`、`category_id`、`dpi_state`、`upload_dir`、`family`（4 或 6）、`protocol`（IP 协议号）、`timeout`（剩余秒数）、`transport_state`（如 TCP 状态）、`assured`、`unreplied`、`mark` 以及 `original` 和 `reply` 两个方向 |
 | `connections[].original` 和 `connections[].reply` | 各含 `src`、`dst`、`sport`、`dport`、`packets`、`bytes`。`upload_dir=0` 表示原方向上传，`1` 表示应答方向上传。DNAT 场景下需按 `user_ip` 筛选用户 |
+| `connections[].dpi_quic` | 可选的 [UDP/443 解析诊断](#dpi-quic)，仅细分 `unknown` 且 `dpi_reason=no_evidence` 的连接 |
 | `connections[].dpi_hint` | 可选的[协议推断](#dpi-hint)。仅在未知连接满足条件时出现，保留原有 `app_id=0`、`dpi_state=unknown` 和诊断字段 |
 | `meta` | 同上文的历史状态和筛选前行数，省略 `skipped`、`user_app_groups` 和 `app_groups` |
 
@@ -1510,7 +1511,7 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
 | --- | --- | --- |
 | `domain_miss` | 识别库查过 HTTP Host、TLS SNI 或 QUIC SNI，未得到有效应用 ID | 用日志核对具体主机名和规则覆盖范围 |
 | `no_sni` | 完整解析了可见的 TCP TLS 或 QUIC ClientHello，未发现 `server_name` 扩展 | 检查是否有其他协议特征，仅增加域名规则无法识别这次握手 |
-| `no_evidence` | 检测窗口内没有记录以上两类证据 | 对照新建连接，排查错过握手、分段不全、格式异常或其他协议 |
+| `no_evidence` | 检测窗口内没有记录以上两类证据 | UDP/443 先看[解析进度](#dpi-quic)。对照新建连接，排查错过握手、分段不全、格式异常或其他协议 |
 | `unavailable` | 连接缺少可用的诊断信息 | 核对模块和工具版本，观察新建连接 |
 
 **再看检测结束时机和查库来源。** 扩展连接行、摘链样本和新版 `--raw` 的未知连接还保留以下两个字段。
@@ -1522,7 +1523,28 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --with-log \
 
 例如，同样是 `dpi_end=budget dpi_miss=none`，完整握手没有 SNI 会显示 `dpi_reason=no_sni`。错过握手、仅看到部分握手或遇到空的 `server_name` 扩展且没有其他域名证据时，显示 `dpi_reason=no_evidence`。后者不能单独证明连接建立于启用 DPI 之前。
 
-在线诊断不依赖摘链补丁。新增字段需要更新 `natflow.ko` 和 `natflow-dpi-usage`，识别库接口保持兼容。旧快照没有 `dpi_reason` 时，管理端仅根据明确的 `http/tls/quic` 查库记录推断 `domain_miss`，其余归入 `unavailable`。
+在线诊断不依赖摘链补丁。旧快照没有 `dpi_reason` 时，管理端仅根据明确的 `http/tls/quic` 查库记录推断 `domain_miss`，其余归入 `unavailable`。
+
+<a id="dpi-quic"></a>
+
+**排查 UDP/443 大流量未知连接。** 以下命令从路由器读取当前连接和已启用的摘链样本，按原始目的端口筛选 UDP/443 的诊断汇总。示例只统计双向合计至少 64 KiB 的未知连接。
+
+```sh
+python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --min-bytes 65536 --json | jq '.meta.by_quic'
+```
+
+| `meta.by_quic` 分组 | 排查依据 |
+| --- | --- |
+| `no_initial` | 主机名检测期间未见可识别的 Initial。短报文、其他包类型、版本协商和其他协议均有可能 |
+| `unsupported_version` | 报文符合长包头特征，连接 ID 字段边界有效，版本字段既非零也非 v1。仅凭这些字段无法确认它是 QUIC 或判断具体应用 |
+| `incomplete` | 已进入握手解析，CRYPTO 数据仍不足。可检查分段、乱序和跨 CPU 处理 |
+| `parse_failed` | 疑似 v1 Initial，但包头、载荷或握手解析未取得有效结果。也包括本机缺少解析能力的情况 |
+| `no_sni`、`domain_miss` | 沿用完整握手无 SNI 或 QUIC 主机名未命中的原有诊断 |
+| `unavailable` | 没有更细的观测，例如旧版本的 `no_evidence`，不能据此推断首包缺失 |
+
+仅前四项会在扩展连接行、摘链样本及 `--raw` 中额外出现 `dpi_quic`。文本明细用 `DPI_QUIC` 列显示，有汇总时输出 `udp443=...`。汇总先应用用户和字节过滤，再按 `--top` 截取明细。它和 `by_reason` 有重叠，不能相加。UDP/443 也可能承载其他协议。诊断不产生应用 ID，不改变流量排行。
+
+获取新字段需要更新主模块 `natflow.ko`、设备上的 `natflow-dpi-usage` 和管理端脚本。识别库可继续使用 v5。旧版工具会忽略不认识的附加字段。
 
 **升级后用新连接核对诊断。** 旧主模块已经结束检测的连接会保留原有状态。若旧版记录了结束原因和 `dpi_miss=none`，却没有记录无 SNI 标志，新主模块读取时会显示 `no_evidence`，后续摘链样本也沿用该结果。升级不会回放握手。评估新版时应排除升级前已存在的连接。
 

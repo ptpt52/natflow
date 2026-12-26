@@ -25,11 +25,12 @@ typedef uint64_t u64;
 #define kfree(p) free(p)
 """
 model += header[header.index("enum natflow_l7_tls_search_result {"):header.index("struct natflow_l7_data_view {")]
-model += common[common.index("static inline unsigned short get_byte2("):common.index("static inline unsigned int get_byte4(")]
-model += next(line for line in source.splitlines() if line.startswith("#define NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT ")) + "\n"
+model += common[common.index("static inline unsigned short get_byte2("):common.index("static inline void set_byte1(")]
+model += next(line for line in header.splitlines() if line.startswith("#define NATFLOW_L7_QUIC_MAX_CID_LEN ")) + "\n"
+model += header[header.index("struct natflow_l7_quic_initial_info {"):header.index("extern ssize_t natflow_l7_copy_host_tolower")]
+model += "\n".join(line for line in source.splitlines() if line.startswith("#define NATFLOW_L7_QUIC_")) + "\n"
 model += source[source.index("static inline int natflow_l7_has_bytes("):source.index("static inline int natflow_l7_is_digit(")]
-model += source[source.index("static inline int natflow_l7_tls_has_bytes("):source.index("int natflow_l7_quic_initial_parse_info(")]
-model += source[source.index("static int natflow_l7_quic_crypto_data_merge("):source.index("#define NATFLOW_L7_DNS_POINTER_MAX")]
+model += source[source.index("static inline int natflow_l7_tls_has_bytes("):source.index("#define NATFLOW_L7_DNS_POINTER_MAX")]
 model += r"""
 static void check(const unsigned char *record, unsigned size, int expected)
 {
@@ -58,6 +59,27 @@ static int frames(const unsigned char *data, unsigned size)
 }
 int main(void)
 {
+    struct natflow_l7_quic_initial_info info;
+    /* A v1 header with two CIDs, no token, and a 20-byte packet body. */
+    unsigned char packet[32] = {0xc0, 0, 0, 0, 1, 2, 0xaa, 0xbb, 1, 0xcc, 0, 20};
+    for (unsigned n = 1; n <= sizeof(packet); n++) {
+        unsigned char *p = malloc(n);
+        memcpy(p, packet, n);
+        int ret = natflow_l7_quic_initial_parse_info(p, n, &info);
+        assert(ret == (n < 5 ? -ENOENT : n < sizeof(packet) ? -EINVAL : 0));
+        free(p);
+    }
+    assert(info.version == 1 && info.pn_offset == 12 && info.packet_len == 32);
+    assert(info.dcid_len == 2 && !memcmp(info.dcid, packet + 6, 2));
+    packet[0] = 0xd0;
+    assert(natflow_l7_quic_initial_parse_info(packet, 10, &info) == -ENOENT);
+    packet[4] = 0;
+    assert(natflow_l7_quic_initial_parse_info(packet, 10, &info) == -ENOENT);
+    packet[4] = 2;
+    assert(natflow_l7_quic_initial_parse_info(packet, 9, &info) == -ENOENT);
+    assert(natflow_l7_quic_initial_parse_info(packet, 10, &info) == -EPROTONOSUPPORT);
+    packet[5] = 21;
+    assert(natflow_l7_quic_initial_parse_info(packet, 10, &info) == -ENOENT);
     const unsigned char padding[] = { 0, 0, 1 };
     const unsigned char other[] = { 0x1c };
     assert(frames(padding, sizeof(padding)) != NATFLOW_L7_TLS_SEARCH_NO_SNI);

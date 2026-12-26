@@ -33,7 +33,7 @@ struct natflow_final_flow {
 	union nf_inet_addr user_ip;
 	u32 app_id;
 	u8 family;
-	u8 host_miss, end;
+	u8 host_miss, end, quic_diag;
 	enum natflow_flow_state state;
 	u64 upload_packets, upload_bytes;
 	u64 download_packets, download_bytes;

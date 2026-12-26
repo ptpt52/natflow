@@ -708,9 +708,25 @@ expect_unknown_reason()
 
 expect_plain_conntrack()
 {
-	awk '/ (user_ip|upload_dir|app_id|category_id|dpi_state|dpi_end|dpi_miss|dpi_reason)=/ { bad++ }
+	awk '/ (user_ip|upload_dir|app_id|category_id|dpi_state|dpi_end|dpi_miss|dpi_reason|dpi_quic)=/ { bad++ }
 		END { exit (NR == 0 || bad) }' ||
 		fail "missing conntrack rows or unexpected DPI fields"
+}
+
+check_udp443()
+{
+	# Only the first datagram reaches the host parser in these cases.
+	inject_case udp original 443 "$2" "$1"
+	expect_conntrack_dpi "$1" 443 0 0 pending
+	for i in 2 3 4 5 6 7 8; do
+		inject_case udp original 443 00 "$1"
+	done
+	awk -v tuple="sport=$1 dport=443 " -v detail="dpi_quic=$3 " '
+		index($0, tuple) { seen++; if (index($0, detail) &&
+			/ dpi_end=budget dpi_miss=none dpi_reason=no_evidence / &&
+			/ app_id=0 category_id=0 dpi_state=unknown /) matched++ }
+		END { exit !(seen == 1 && matched == 1) }
+	' <&3 || fail "expected UDP/443 $3 on $1"
 }
 
 check_library()
@@ -843,6 +859,11 @@ check_conntrack()
 	expect_unknown_reason "$((base + 9))" 995 transport none no_evidence
 	inject_case tcp original 995 "16030100330100002f${hello}000400000000" "$((base + 10))"
 	expect_unknown_reason "$((base + 10))" 995 transport none no_evidence
+	# Short header, version negotiation, v2 long header and truncated v1 Initial.
+	check_udp443 "$((base + 1))" 4001020304050607 no_initial
+	check_udp443 "$((base + 2))" c00000000008010203040506070800 no_initial
+	check_udp443 "$((base + 3))" d06b3343cf08010203040506070800 unsupported_version
+	check_udp443 "$((base + 4))" c00000000108010203040506070800 parse_failed
 	# Clearing events preserves the wait. Disabling DPI ends it lazily,
 	# even when the classifier stays loaded, without rearming on enable.
 	inject_case udp original 46103 00 "$base"

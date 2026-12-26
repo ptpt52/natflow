@@ -367,6 +367,8 @@ natflow_dpi_tls_app_step(struct natflow_dpi_flow *flow,
 | 6..7 | `ff_fail_second` | 快表失败时间，独立于 DPI。清理上下文时必须保留 |
 | 8..11 | `dpi_automaton` | 低 16 位为识别库状态，位 16..22 为首次域名未命中来源，位 23 为完整 ClientHello 无 SNI 标志，位 24..31 为结束原因 |
 
+[UDP/443 解析进度](README.md#dpi-quic)单独使用 `natflow_t.status` 位 25..27，不参与等待和转发判断。
+
 概念编码：
 
 ```text

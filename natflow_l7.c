@@ -1167,6 +1167,32 @@ static unsigned int natflow_l7_dispatch_host_view(unsigned int hooknum,
 #endif
 }
 
+static int natflow_l7_quic_header(struct natflow_l7_packet_view *view,
+                                  const unsigned char *data, unsigned int len,
+                                  struct natflow_l7_quic_initial_info *info)
+{
+	int ret = natflow_l7_quic_initial_parse_info(data, len, info);
+
+	if (ret == -ENOENT)
+		view->quic_diag = NATFLOW_L7_QUIC_NO_INITIAL;
+	else if (ret == -EPROTONOSUPPORT)
+		view->quic_diag = NATFLOW_L7_QUIC_UNSUPPORTED_VERSION;
+	else if (ret)
+		view->quic_diag = NATFLOW_L7_QUIC_PARSE_FAILED;
+	return ret;
+}
+
+static void natflow_l7_quic_result(struct natflow_l7_packet_view *view,
+                                   enum natflow_l7_tls_search_result result)
+{
+	if (result == NATFLOW_L7_TLS_SEARCH_NO_SNI)
+		view->flags |= NATFLOW_L7_PACKET_F_NO_SNI;
+	else if (result == NATFLOW_L7_TLS_SEARCH_NEED_MORE)
+		view->quic_diag = NATFLOW_L7_QUIC_INCOMPLETE;
+	else if (result != NATFLOW_L7_TLS_SEARCH_FOUND)
+		view->quic_diag = NATFLOW_L7_QUIC_PARSE_FAILED;
+}
+
 static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
         struct natflow_l7_packet_view *view)
 {
@@ -1181,7 +1207,6 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	unsigned int udp_len;
 	int host_len = 0;
 	int data_len;
-	int quic_ret;
 	unsigned char *data;
 	unsigned int ret = NF_ACCEPT;
 
@@ -1194,8 +1219,10 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	l4 = (void *)iph + iph->ihl * 4;
 
 	udp_len = ntohs(UDPH(l4)->len);
-	if (udp_len <= sizeof(struct udphdr))
+	if (udp_len <= sizeof(struct udphdr)) {
+		view->quic_diag = NATFLOW_L7_QUIC_NO_INITIAL;
 		goto skip;
+	}
 
 	data_len = udp_len - sizeof(struct udphdr);
 	if (!pskb_may_pull(skb, iph->ihl * 4 + sizeof(struct udphdr) + data_len))
@@ -1205,8 +1232,7 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	l4 = (void *)iph + iph->ihl * 4;
 	data = skb->data + iph->ihl * 4 + sizeof(struct udphdr);
 
-	quic_ret = natflow_l7_quic_initial_parse_info(data, data_len, &quic_info);
-	if (quic_ret != 0)
+	if (natflow_l7_quic_header(view, data, data_len, &quic_info))
 		goto skip;
 
 	nf = natflow_session_get(view->ct);
@@ -1219,8 +1245,7 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	             &crypto_data,
 	             &crypto_len,
 	             &host, &host_len);
-	if (sni_result == NATFLOW_L7_TLS_SEARCH_NO_SNI)
-		view->flags |= NATFLOW_L7_PACKET_F_NO_SNI;
+	natflow_l7_quic_result(view, sni_result);
 	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
 		if (crypto_data != NULL && crypto_len > 0 &&
 		        natflow_l7_quic_cache_attach(iph->saddr, UDPH(l4)->source,
@@ -1264,7 +1289,6 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	unsigned int udp_len;
 	int host_len = 0;
 	int data_len;
-	int quic_ret;
 	unsigned char *data;
 	unsigned int ret = NF_ACCEPT;
 
@@ -1277,8 +1301,10 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	l4 = (void *)ip6h + sizeof(struct ipv6hdr);
 
 	udp_len = ntohs(UDPH(l4)->len);
-	if (udp_len <= sizeof(struct udphdr))
+	if (udp_len <= sizeof(struct udphdr)) {
+		view->quic_diag = NATFLOW_L7_QUIC_NO_INITIAL;
 		goto skip;
+	}
 
 	data_len = udp_len - sizeof(struct udphdr);
 	if (!pskb_may_pull(skb, sizeof(struct ipv6hdr) + sizeof(struct udphdr) + data_len))
@@ -1288,8 +1314,7 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	l4 = (void *)ip6h + sizeof(struct ipv6hdr);
 	data = skb->data + sizeof(struct ipv6hdr) + sizeof(struct udphdr);
 
-	quic_ret = natflow_l7_quic_initial_parse_info(data, data_len, &quic_info);
-	if (quic_ret != 0)
+	if (natflow_l7_quic_header(view, data, data_len, &quic_info))
 		goto skip;
 
 	nf = natflow_session_get(view->ct);
@@ -1302,8 +1327,7 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	             &crypto_data,
 	             &crypto_len,
 	             &host, &host_len);
-	if (sni_result == NATFLOW_L7_TLS_SEARCH_NO_SNI)
-		view->flags |= NATFLOW_L7_PACKET_F_NO_SNI;
+	natflow_l7_quic_result(view, sni_result);
 	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
 		if (crypto_data != NULL && crypto_len > 0 &&
 		        natflow_l7_quic_cache_attach6(&ip6h->saddr, UDPH(l4)->source,
@@ -3202,37 +3226,41 @@ int natflow_l7_quic_initial_parse_info(const unsigned char *data,
 {
 	unsigned int offset = 0;
 	unsigned int scid_len;
+	int invalid;
 	u64 token_len;
 	u64 packet_len;
 
-	if (!info || !natflow_l7_quic_has_bytes(offset, 1 + 4 + 1, data_len))
+	if (!info || !data)
 		return -EINVAL;
-
-	if ((data[offset] & 0x80) == 0 || (data[offset] & 0x40) == 0)
-		return -ENOENT;
-	if ((data[offset] & 0x30) != 0)
+	if (!natflow_l7_quic_has_bytes(offset, 1 + 4, data_len) ||
+	        (data[0] & 0xc0) != 0xc0)
 		return -ENOENT;
 	offset++;
 
 	info->version = ntohl(get_byte4(data + offset));
 	offset += 4;
-	if (info->version != NATFLOW_L7_QUIC_V1_VERSION)
+	/* Packet type bits are version-specific. Check the invariant CID
+	 * fields before reporting an unsupported nonzero version. */
+	if (!info->version || (info->version == NATFLOW_L7_QUIC_V1_VERSION &&
+	                       (data[0] & 0x30)))
 		return -ENOENT;
 
+	invalid = info->version == NATFLOW_L7_QUIC_V1_VERSION ? -EINVAL : -ENOENT;
+	if (!natflow_l7_quic_has_bytes(offset, 1, data_len))
+		return invalid;
 	info->dcid_len = data[offset++];
-	if (info->dcid_len == 0 || info->dcid_len > NATFLOW_L7_QUIC_MAX_CID_LEN)
-		return -EINVAL;
-	if (!natflow_l7_quic_has_bytes(offset, info->dcid_len + 1, data_len))
-		return -EINVAL;
-	memcpy(info->dcid, data + offset, info->dcid_len);
-	offset += info->dcid_len;
+	if (info->dcid_len == 0 || info->dcid_len > NATFLOW_L7_QUIC_MAX_CID_LEN ||
+	        !natflow_l7_quic_has_bytes(offset, info->dcid_len + 1, data_len))
+		return invalid;
 
-	scid_len = data[offset++];
-	if (scid_len > NATFLOW_L7_QUIC_MAX_CID_LEN)
-		return -EINVAL;
-	if (!natflow_l7_quic_has_bytes(offset, scid_len, data_len))
-		return -EINVAL;
-	offset += scid_len;
+	scid_len = data[offset + info->dcid_len];
+	if (scid_len > NATFLOW_L7_QUIC_MAX_CID_LEN ||
+	        !natflow_l7_quic_has_bytes(offset + info->dcid_len + 1, scid_len, data_len))
+		return invalid;
+	if (info->version != NATFLOW_L7_QUIC_V1_VERSION)
+		return -EPROTONOSUPPORT;
+	memcpy(info->dcid, data + offset, info->dcid_len);
+	offset += info->dcid_len + 1 + scid_len;
 
 	if (natflow_l7_quic_read_varint(data, data_len, &offset, &token_len) != 0)
 		return -EINVAL;

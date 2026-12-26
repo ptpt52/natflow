@@ -9,6 +9,7 @@ struct seq_file;
 const char *natflow_unknown_end(unsigned int reason);
 const char *natflow_unknown_miss(unsigned int source);
 const char *natflow_unknown_reason(unsigned int end, unsigned int miss);
+const char *natflow_unknown_quic(unsigned int end, unsigned int miss, unsigned int diag);
 int natflow_unknown_control(const char *value);
 void natflow_unknown_show(struct seq_file *m);
 void natflow_unknown_init(void);

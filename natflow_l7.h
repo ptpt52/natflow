@@ -60,6 +60,15 @@ struct natflow_l7_data_view {
 	int len;
 };
 
+/* UDP/443 parser progress in increasing priority order, not a verdict. */
+enum natflow_l7_quic_diag {
+	NATFLOW_L7_QUIC_UNSET,
+	NATFLOW_L7_QUIC_NO_INITIAL,
+	NATFLOW_L7_QUIC_UNSUPPORTED_VERSION,
+	NATFLOW_L7_QUIC_PARSE_FAILED,
+	NATFLOW_L7_QUIC_INCOMPLETE,
+};
+
 struct natflow_l7_packet_view {
 	struct sk_buff *skb;
 	struct nf_conn *ct;
@@ -70,6 +79,7 @@ struct natflow_l7_packet_view {
 	int l3num;
 	unsigned char l4proto;
 	unsigned char direction;
+	unsigned char quic_diag;
 	__be16 sport;
 	__be16 dport;
 	__be16 original_client_port;

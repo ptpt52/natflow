@@ -7,6 +7,7 @@
 #include <linux/vmalloc.h>
 #include <net/netfilter/nf_conntrack.h>
 #include "natflow_history.h"
+#include "natflow_l7.h"
 #include "natflow_dpi.h"
 #include "natflow_unknown.h"
 
@@ -54,6 +55,25 @@ const char *natflow_unknown_reason(unsigned int end, unsigned int miss)
 	return "no_evidence";
 }
 
+/* Only refine no_evidence. A real lookup or a complete hello takes priority. */
+const char *natflow_unknown_quic(unsigned int end, unsigned int miss, unsigned int diag)
+{
+	if (!end || (miss & (NATFLOW_DPI_MISS_SOURCE | NATFLOW_DPI_MISS_NO_SNI)))
+		return "";
+	switch (diag) {
+	case NATFLOW_L7_QUIC_NO_INITIAL:
+		return " dpi_quic=no_initial";
+	case NATFLOW_L7_QUIC_UNSUPPORTED_VERSION:
+		return " dpi_quic=unsupported_version";
+	case NATFLOW_L7_QUIC_INCOMPLETE:
+		return " dpi_quic=incomplete";
+	case NATFLOW_L7_QUIC_PARSE_FAILED:
+		return " dpi_quic=parse_failed";
+	default:
+		return "";
+	}
+}
+
 #if defined(NF_CT_UNLINK_API_VERSION) && NF_CT_UNLINK_API_VERSION == 1
 #define UNKNOWN_SLOTS 128
 
@@ -61,7 +81,7 @@ struct unknown_entry {
 	union nf_inet_addr user, src, dst;
 	u64 up, down, ended;
 	u16 sport, dport;
-	u8 family, proto, upload, end, miss;
+	u8 family, proto, upload, end, miss, quic_diag;
 };
 
 struct unknown_ring {
@@ -108,6 +128,7 @@ void natflow_unknown_account(const struct nf_conntrack_tuple *tuple,
 		e->down = flow->download_bytes;
 		e->end = flow->end;
 		e->miss = flow->host_miss;
+		e->quic_diag = flow->quic_diag;
 	}
 	raw_spin_unlock_irqrestore(&sample_lock, flags);
 }
@@ -204,10 +225,10 @@ static int unknown_show(struct seq_file *m, void *v)
 	else
 		seq_printf(m, "user_ip=%pI6c src=%pI6c dst=%pI6c ", e->user.all, e->src.all, e->dst.all);
 	seq_printf(m, "sport=%u dport=%u upload_dir=%u upload_bytes=%llu download_bytes=%llu "
-	           "dpi_end=%s dpi_miss=%s dpi_reason=%s\n",
+	           "dpi_end=%s dpi_miss=%s dpi_reason=%s%s\n",
 	           e->sport, e->dport, e->upload, e->up, e->down,
 	           natflow_unknown_end(e->end), natflow_unknown_miss(e->miss),
-	           natflow_unknown_reason(e->end, e->miss));
+	           natflow_unknown_reason(e->end, e->miss), natflow_unknown_quic(e->end, e->miss, e->quic_diag));
 	return 0;
 }
 

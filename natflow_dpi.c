@@ -790,6 +790,7 @@ static int natflow_dpi_direction_index(unsigned char direction)
 
 static bool natflow_dpi_finish_locked(natflow_t *nf, enum natflow_dpi_end end)
 {
+	u32 clear = NF_FF_DPI_USE;
 	bool active;
 
 	if (!nf)
@@ -801,7 +802,9 @@ static bool natflow_dpi_finish_locked(natflow_t *nf, enum natflow_dpi_end end)
 	/* Both DPI consumers share one result and one waiting window.
 	 * URL logging and Host ACL retain their own completion bit.
 	 */
-	nf->status = (nf->status & ~NF_FF_DPI_USE) |
+	if (!end)
+		clear |= NF_FF_QUIC_DIAG_MASK;
+	nf->status = (nf->status & ~clear) |
 	             NF_FF_L7_DPI_PACKET_DONE | NF_FF_L7_DPI_DOMAIN_DONE;
 	nf->dpi_byte_count[NF_FF_DIR_ORIGINAL] = 0;
 	nf->dpi_byte_count[NF_FF_DIR_REPLY] = 0;
@@ -1110,10 +1113,18 @@ unsigned int natflow_dpi_consume_packet_view(
 	}
 	/* QUIC finishes its host consumer before packet dispatch. Use the
 	 * original view mask here, under the existing packet lock. */
-	if ((view->flags & NATFLOW_L7_PACKET_F_NO_SNI) &&
+	if ((view->quic_diag || (view->flags & NATFLOW_L7_PACKET_F_NO_SNI)) &&
 	        (view->consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN) &&
-	        view->direction == NATFLOW_L7_DIR_ORIGINAL)
-		nf->dpi_automaton |= NATFLOW_DPI_MISS_NO_SNI << NATFLOW_DPI_MISS_SHIFT;
+	        view->direction == NATFLOW_L7_DIR_ORIGINAL) {
+		/* A later non-Initial datagram must not erase a partial hello. */
+		u32 diag = (u32)view->quic_diag << NF_FF_QUIC_DIAG_SHIFT;
+
+		BUILD_BUG_ON(NATFLOW_L7_QUIC_INCOMPLETE > (NF_FF_QUIC_DIAG_MASK >> NF_FF_QUIC_DIAG_SHIFT));
+		if (diag > (nf->status & NF_FF_QUIC_DIAG_MASK))
+			nf->status = (nf->status & ~NF_FF_QUIC_DIAG_MASK) | diag;
+		if (view->flags & NATFLOW_L7_PACKET_F_NO_SNI)
+			nf->dpi_automaton |= NATFLOW_DPI_MISS_NO_SNI << NATFLOW_DPI_MISS_SHIFT;
+	}
 	if (natflow_dpi_packet_is_terminal(view)) {
 		if (natflow_dpi_finish_locked(nf, NATFLOW_DPI_END_TRANSPORT))
 			atomic64_inc(&natflow_dpi_context_cleared_transport);

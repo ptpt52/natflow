@@ -54,6 +54,9 @@ static const char *const miss_labels[] = { NULL, "none", "http", "tls", "quic" }
 static const char *const reason_labels[] = {
 	NULL, "unavailable", "no_sni", "domain_miss", "no_evidence"
 };
+static const char *const quic_labels[] = {
+	NULL, "no_initial", "unsupported_version", "incomplete", "parse_failed"
+};
 
 static uint8_t label_index(const char *value, const char *const *names, size_t count)
 {
@@ -71,7 +74,7 @@ struct connection {
 	uint32_t category, timeout, mark;
 	char transport_state[24];
 	uint16_t family;
-	uint8_t protocol, addresses, end, miss, reason;
+	uint8_t protocol, addresses, end, miss, reason, quic;
 	int8_t upload;
 	bool accounted, ports, has_mark, assured, unreplied;
 };
@@ -462,6 +465,7 @@ static int traffic_line(char *line, struct report *report, bool live)
 	struct tuple_fields f = { .src = {NULL} };
 	const char *ip = NULL, *app = NULL, *state = NULL, *dir = NULL;
 	const char *category = NULL, *end = NULL, *miss = NULL, *reason = NULL;
+	const char *quic = NULL;
 	uint64_t id;
 	unsigned int np = 0, nb = 0, seen = 0, i;
 	char *value;
@@ -510,6 +514,8 @@ static int traffic_line(char *line, struct report *report, bool live)
 					field = &miss;
 				else if (!strcmp(token, "dpi_reason"))
 					field = &reason;
+				else if (!strcmp(token, "dpi_quic"))
+					field = &quic;
 				else if (!strcmp(token, "src"))
 					field = &f.src[f.src[0] != NULL];
 				else if (!strcmp(token, "dst"))
@@ -561,7 +567,7 @@ static int traffic_line(char *line, struct report *report, bool live)
 			if (*dir != '-')
 				conn.upload = *dir - '0';
 			conn.accounted = np != 0;
-			if (end || miss || reason) {
+			if (end || miss || reason || quic) {
 				if (!end || !miss || key.state != UNKNOWN)
 					return -EPROTO;
 				conn.end = label_index(end, end_labels, ARRAY_SIZE(end_labels));
@@ -573,6 +579,12 @@ static int traffic_line(char *line, struct report *report, bool live)
 					if (!conn.reason ||
 					        (!strcmp(reason, "unavailable") != !strcmp(end, "unavailable")) ||
 					        (!strcmp(reason, "domain_miss") != !!strcmp(miss, "none")))
+						return -EPROTO;
+				}
+				if (quic) {
+					conn.quic = label_index(quic, quic_labels, ARRAY_SIZE(quic_labels));
+					if (!conn.quic || conn.protocol != IPPROTO_UDP || conn.tuple[0].dport != 443 ||
+					        !reason || strcmp(reason, "no_evidence"))
 						return -EPROTO;
 				}
 			}
@@ -908,6 +920,8 @@ static void print_connection(const struct connection *conn)
 		       end_labels[conn->end], miss_labels[conn->miss]);
 	if (conn->reason)
 		printf(",\"dpi_reason\":\"%s\"", reason_labels[conn->reason]);
+	if (conn->quic)
+		printf(",\"dpi_quic\":\"%s\"", quic_labels[conn->quic]);
 	if (hint)
 		printf(",\"dpi_hint\":\"%s\"", hint);
 	printf(",\"category_id\":%" PRIu32 ",\"upload_dir\":", conn->category);

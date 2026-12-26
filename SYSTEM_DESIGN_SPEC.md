@@ -511,7 +511,7 @@ simple QoS 是首个 userinfo hotplug consumer：
 - 三个入口通过 `natflow_ct_scan_get()` 取得非零引用后复核 `IPS_CONFIRMED`，防止 RCU 遍历中槽位复用后访问未确认对象。`refcount_t` 分支补 acquire 屏障，旧 `atomic_inc_not_zero()` 成功时已有序。只处理 original 方向，确认后通过读屏障再访问超时和扩展，内核提供 `nf_ct_is_expired()` 时过滤过期项。过滤分支释放已取引用，成功时交给调用方释放。
 - 连接列表跳过 fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`)。用户列表与用户 `kickall` 只处理 fakeuser。
 - 输出类似 `/proc/net/nf_conntrack` 的文本，包括 l3/l4、超时、tuple、协议私有状态、acct、`[UNREPLIED]`、`[ASSURED]`、mark、use 等。
-- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。当且仅当状态为 `unknown`，在 `user_ip` 前再输出 [`dpi_end=%s dpi_miss=%s dpi_reason=%s`](#dpi-unknown)。行长上界额外计入最长诊断名称、最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
+- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。当且仅当状态为 `unknown`，在 `user_ip` 前再输出 [`dpi_end=%s dpi_miss=%s dpi_reason=%s`](#dpi-unknown)，有 UDP/443 细分诊断时紧随 `dpi_quic=%s`。行长上界额外计入最长诊断名称、最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
 - 对 `init_net` 已确认的 TCP/UDP 业务连接，快照与[摘链结算](#ct-final)共用 `natflow_ct_user()` 和 `natflow_ct_upload_dir()`。用户 IP 按历史表格式输出 IPv4 或压缩 IPv6 地址。只有用户地址唯一匹配原始或应答元组的源地址时，才输出对应方向 `0` 或 `1`。方向不明时保留已知用户并输出 `upload_dir=-`，没有归属时两个字段均为 `-`。归属查询独立于分类与 accounting，不依赖 `nf_ct_unlink_api`。
 - 两组 `packets` 和 `bytes` 沿用原始、应答顺序，`upload_dir` 指向上传组，另一组为下载。无 accounting 时两组均省略。用户态[先读历史再读连接](README.md#dpi-aggregate)，按地址族、用户地址、应用和分类状态重算本轮结果。两个接口无跨表锁或共同采样时点。
 - 在持有 conntrack 引用期间，用 `natflow_session_get_safe()` 读取已有会话。在 `ct->lock` 下复制 `app_id`、`status`、结束原因和域名证据，锁外按主模块保留的目录查询类别并格式化。查询不创建会话、不修改包处理状态、不读事件队列。类别 ID 不常驻连接，目录中查不到时为 0。
@@ -701,6 +701,9 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - 共享域名入口与库内 HTTP 报文解析共用首次未命中记录。库 v3 对已规范化并实际查表但没有命中的 Host 可返回 `app_id=0, source=HTTP`。主模块仅接收 TCP 原始方向的该提示，在原有 `ct->lock` 内、更新预算前记录。提示不改变候选、计数口径或事件。随后任一有效命中仍清除诊断。旧主模块忽略此提示，旧库不返回此提示，ABI 和低 16 位状态版本均为 1。
 - L7 的 TCP、QUIC 共用解析结果。只有 ClientHello 结构完整、扩展边界恰好覆盖剩余握手且没有类型 0 才能置位，允许旧版握手省略扩展区。TCP 还要求本条 TLS record 已收齐。缺少 QUIC CRYPTO、截断、扩展长度异常、存在但为空或无可用主机名的类型 0 均不置位。已有可见主机名的提前返回逻辑保留。此判断检查结构边界，不校验所有扩展内部语义。
 - L7 通过 packet view 的 `NATFLOW_L7_PACKET_F_NO_SNI` 传递结果。QUIC 先结束 host consumer，故在 packet consumer 原有锁内检查本包入口的原始方向与 DPI domain 掩码，在检测结束前记入位 23。在线与摘链输出共用 `natflow_unknown_reason()`。结束原因缺失时返回 `unavailable`，否则依次检查查库来源、无 SNI 标志，分别输出 `domain_miss`、`no_sni`，余下为 `no_evidence`。位 23 不影响 `dpi_miss` 文本。
+- IPv4 和 IPv6 仅在原始方向、原始 UDP 目的端口 443 的 host consumer 运行时采集 [QUIC 解析结果](README.md#dpi-quic)。检查长包头及固定标志位，版本 0 不作为未知版本。按版本解释包类型，非 v1 的非零版本只有在 DCID 长度为 1..20、SCID 长度为 0..20 且两个字段均完整时才报告 `unsupported_version`。仍只解析 v1 Initial，不额外拉取报文。
+- `view->quic_diag` 经 packet consumer 原有的 `ct->lock` 保存到 `natflow_t.status` 位 25..27，零表示没有细分记录。这几位不参与转发、等待条件或库状态，旧主模块回退时可直接忽略。按 `no_initial`、`unsupported_version`、`parse_failed`、`incomplete` 依次保留较深进度，后续短包不能覆盖先前分段证据。只有 `unknown` 且 `no_evidence` 才输出 `dpi_quic`。查表未命中和完整握手无 SNI 仍优先，应用命中仍清除全部诊断。在线和摘链时复制同一进度值并共用输出逻辑。连接结构大小不变，不增加锁或报文计数器。
+- 管理端的 `meta.by_quic` 只汇总通过用户和字节筛选的未知 UDP/443，按上述四个细分值、`no_sni`、QUIC 的 `domain_miss` 和 `unavailable` 互斥分组，统计早于 `--top`。无细分信息的旧版 `no_evidence` 归入 `unavailable`。该分组描述解析证据，不能作为 QUIC 协议或具体应用判定。
 - 保留 conntrack 重载主模块时不追溯旧证据。早期模块已写结束原因但没有无 SNI 标志的终态连接，在来源为零时会显示 `no_evidence`，在线和摘链输出相同。跨版本比较只统计新连接。
 - 识别库仅收发低 16 位。等待时保留已记录的证据。未命中终态清除预算和低 16 位，保留诊断信息。命中清除整个状态字。终态后的清理和迟到的域名结果均不能改写诊断。诊断字段不参与应用判定、加速准入或事件编码。在线诊断随 DPI 编译，独立于摘链接口和采样开关。
 - [摘链采样](natflow_unknown.c)在 v1 回调注册成功后独立注册 0400 的 misc 设备。不可用时 `unknown_available=0`，设置阈值返回 `-EOPNOTSUPP`，不影响全局结算和历史。设置阈值和打开设备都检查 `ns_capable(&init_user_ns, CAP_NET_ADMIN)`。默认 `unknown_min_bytes=0` 不分配常驻缓存。启用时写十进制 u32 正数，输出 `unknown_capacity=128`、`unknown_recorded` 和 `unknown_overwritten` 等状态。
@@ -756,7 +759,7 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - 64 KiB 缓冲按换行分割，跨 read 保留未完成行。`EINTR` 和 `EAGAIN` 在同一 fd 重试，写操作遇到 `EAGAIN` 重发完整命令。缺失必需字段、只有一组计数、记录截断或数值越界使本轮失败。输出从采集、复核和所需汇总全部成功后开始。
 - 汇总模式的用户应用表按 16 字节二进制地址、地址族、u32 应用 ID、分类状态索引，按需扩容。每个值分别保存历史和当前连接的五项 u64 统计。新连接行贡献一个当前连接，历史行取 `connections`，累计溢出报错。跳过 `untracked`、无用户、无方向、无计数的连接。保留 ID 为 0 的 `unknown` 和 `pending` 两组。全局结算和历史溢出计数不参与分组。
 - 汇总时先按可选的地址和应用筛选，再从所有命中分组按应用及状态生成合计。两表各自按双向总字节数降序，同值按应用 ID、状态、地址族、地址升序。`--top` 仅限制输出。内存随分组数增长，不保存整张连接表。
-- [`--raw`](README.md#dpi-raw) 共用采集和重试流程，跳过分组和排序。按扫描顺序每 128 行分配一块，暂存筛选后的二进制记录。内存随输出行数增长。复核通过后一次输出 `meta/history/connections`，重试时释放本轮全部记录。历史沿用已结算的用户应用行，连接保留原始和应答两个方向、计数和上传方向，未纳入汇总的连接仍可查，缺失值用 `null`。未知连接只透传内核提供的诊断字段，兼容无字段、仅 `dpi_end/dpi_miss` 和追加 `dpi_reason` 三种格式。其他状态、旧内核格式和汇总输出保持不变。原始输出不支持 `--top` 或 `--apps`。
+- [`--raw`](README.md#dpi-raw) 共用采集和重试流程，跳过分组和排序。按扫描顺序每 128 行分配一块，暂存筛选后的二进制记录。内存随输出行数增长。复核通过后一次输出 `meta/history/connections`，重试时释放本轮全部记录。历史沿用已结算的用户应用行，连接保留原始和应答两个方向、计数和上传方向，未纳入汇总的连接仍可查，缺失值用 `null`。未知连接只透传内核提供的诊断字段，兼容无字段、仅 `dpi_end/dpi_miss`、追加 `dpi_reason` 和可选 `dpi_quic` 的格式。其他状态、旧内核格式和汇总输出保持不变。原始输出不支持 `--top` 或 `--apps`。
 - [前端示例](docs/examples/dpi-usage.mjs)每次刷新只解析一份全量响应。按用户建立连接引用索引，用 `BigInt` 计算各用户和全网的应用排行。后续按用户、应用、状态、协议筛选和分页均在本地完成。回归入口为 [test-dpi-usage.py](tests/test-dpi-usage.py)。
 
 <a id="sysctl"></a>

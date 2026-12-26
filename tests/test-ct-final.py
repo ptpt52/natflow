@@ -11,6 +11,8 @@ root = Path(__file__).resolve().parents[1]
 source = (root / "natflow_conntrack.c").read_text()
 types = (root / "natflow_history.h").read_text()
 prod = types[types.index("enum natflow_flow_state {"):types.index("extern const char")]
+prod += "".join(line for line in (root / "natflow.h").read_text().splitlines(True)
+                if line.startswith("#define NF_FF_QUIC_DIAG_"))
 prod += r"""
 #if NF_CT_UNLINK_API_VERSION == 1
 static struct natflow_final_flow history[3];
@@ -22,7 +24,7 @@ static void natflow_unknown_account(const struct nf_conntrack_tuple *t,
 {
     assert(!locked && t->dst.protonum == IPPROTO_UDP && upload == 1);
     assert(flow->state == NATFLOW_FLOW_UNKNOWN && flow->end == NATFLOW_DPI_END_BUDGET);
-    assert(flow->host_miss == 2 && flow->upload_bytes == 80);
+    assert(flow->host_miss == 2 && flow->quic_diag == 4 && flow->upload_bytes == 80);
     ++unknown_records;
 }
 static bool started, stopped;
@@ -256,6 +258,7 @@ int main(void)
     assert(history[0].upload_bytes == 5000000000ULL && history[0].download_bytes == 80);
     acct.counter[0].bytes -= 40;
     nf.app_id = 0;
+    nf.status |= 4U << NF_FF_QUIC_DIAG_SHIFT;
     nf.dpi_automaton = (NATFLOW_DPI_END_BUDGET << 24) | (2U << 16);
     ct.master = &parent;
     orig->dst.protonum = IPPROTO_UDP;

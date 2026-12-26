@@ -186,6 +186,33 @@ with tempfile.TemporaryDirectory() as directory:
     assert run("--closed", closed, "--user", v6client)["meta"]["by_hint"] == {"IMAPS": hints["IMAPS"]}
     text = subprocess.check_output([sys.executable, tool, "--snapshot", raw], text=True)
     assert "dpi_hint=POP3S connections=1 total_bytes=65536" in text and " POP3S\n" in text
+
+    def udp(port, **fields):
+        return live(port, **dict({"protocol": 17, "dpi_end": "budget", "dpi_miss": "none",
+                                  "dpi_reason": "no_evidence"}, **fields))
+
+    details = ["no_initial", "unsupported_version", "parse_failed", "incomplete"]
+    raw.write_text(json.dumps({"connections": [udp(i, dpi_quic=q) for i, q in enumerate(details, 1)] +
+                               [udp(9), udp(10, dpi_reason="no_sni"), live(11)]}))
+    fragment = first.replace("dpi_miss=quic", "dpi_miss=none dpi_reason=no_evidence dpi_quic=incomplete")
+    closed.write_text(header + first + fragment.replace("sport=7", "sport=8"))
+    result = run("--closed", closed)
+    quic = result["meta"]["by_quic"]
+    assert quic == {q: {"connections": 2 if q == "incomplete" else 1,
+                        "total_bytes": str(2**64 if q == "domain_miss" else
+                                           2**64 + 65536 if q == "incomplete" else 65536)}
+                    for q in details + ["no_sni", "domain_miss", "unavailable"]}
+    assert result["connections"][1]["dpi_quic"] == "incomplete"
+    assert run("--closed", closed, "--top", "1")["meta"]["by_quic"] == quic
+    assert run("--closed", closed, "--user", v6client)["meta"]["by_quic"]["incomplete"]["connections"] == 1
+    assert run("--min-bytes", "65537")["meta"]["by_quic"] == {}
+    text = subprocess.check_output([sys.executable, tool, "--snapshot", raw], text=True)
+    assert "udp443=no_initial connections=1 total_bytes=65536" in text
+    for bad in (udp(1, dpi_quic="invalid"), udp(2, dpi_quic="incomplete", protocol=6),
+                udp(3, dpi_quic="no_initial", dpi_reason="no_sni")):
+        raw.write_text(json.dumps({"connections": [bad]}))
+        run(valid=False)
+    raw.write_text(json.dumps({"connections": []}))
     closed.write_text(header + first)
     run("--closed", closed, valid=False)
     run("--rules", rules, valid=False)

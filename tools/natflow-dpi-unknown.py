@@ -46,6 +46,7 @@ fi
 SOURCES = {"HTTP": ("http", 6), "HTTPS": ("tls", 6), "QUIC": ("quic", 17)}
 ENDS = {"unavailable", "budget", "transport", "acct_limit", "no_candidate", "aborted"}
 REASONS = ("no_sni", "domain_miss", "no_evidence", "unavailable")
+QUIC_DETAILS = ("no_initial", "unsupported_version", "incomplete", "parse_failed")
 TLS_HINTS = {465: "SMTPS", 990: "FTPS", 993: "IMAPS", 995: "POP3S"}
 DATE = "%Y-%m-%d %H:%M:%S"
 
@@ -97,6 +98,11 @@ def flow(r, key, up, down, ended=None):
                upload_dir=direction, upload_bytes=str(up), download_bytes=str(down),
                total_bytes=str(up + down), dpi_end=end, dpi_miss=miss, dpi_reason=reason,
                ended_uptime=ended)
+    if "dpi_quic" in r:
+        if (key[0] != 17 or key[4] != 443 or reason != "no_evidence" or
+                r["dpi_quic"] not in QUIC_DETAILS):
+            raise ValueError("invalid UDP/443 diagnostics")
+        row["dpi_quic"] = r["dpi_quic"]
     # Closed samples and older snapshots lack the optional --raw hint.
     # Recompute from the same evidence, never from correlated URL logs.
     if (key[0] == 6 and key[4] in TLS_HINTS and end not in ("aborted", "unavailable")
@@ -270,6 +276,7 @@ def collect(args):
     counts = Counter()
     reason_counts, reason_bytes = Counter(), Counter()
     hint_counts, hint_bytes = Counter(), Counter()
+    quic_counts, quic_bytes = Counter(), Counter()
     selected = []
     for group in (read_closed(closed, meta), read_live(data, meta, check_reuse)):
         for key, row in group:
@@ -284,11 +291,21 @@ def collect(args):
             if "dpi_hint" in row:
                 hint_counts[row["dpi_hint"]] += 1
                 hint_bytes[row["dpi_hint"]] += int(row["total_bytes"])
+            if key[0] == 17 and key[4] == 443:
+                # Older snapshots can prove a lookup or an absent SNI, but
+                # no_evidence alone says nothing about the Initial header.
+                detail = row.get("dpi_quic", "unavailable")
+                if row["dpi_reason"] == "no_sni" or row["dpi_miss"] == "quic":
+                    detail = row["dpi_reason"]
+                quic_counts[detail] += 1
+                quic_bytes[detail] += int(row["total_bytes"])
             selected.append((key, row))
     meta["by_reason"] = {k: {"connections": reason_counts[k], "total_bytes": str(reason_bytes[k])}
                          for k in REASONS}
     meta["by_hint"] = {k: {"connections": hint_counts[k], "total_bytes": str(hint_bytes[k])}
                        for k in TLS_HINTS.values() if hint_counts[k]}
+    meta["by_quic"] = {k: {"connections": quic_counts[k], "total_bytes": str(quic_bytes[k])}
+                       for k in QUIC_DETAILS + ("no_sni", "domain_miss", "unavailable") if quic_counts[k]}
     selected.sort(key=lambda p: (-int(p[1]["total_bytes"]), p[0]))
     meta["qualifying"] = len(selected)
     selected = selected[:args.top]
@@ -319,7 +336,10 @@ def report(result):
     for hint, totals in meta["by_hint"].items():
         print("dpi_hint=%s connections=%d total_bytes=%s" %
               (hint, totals["connections"], totals["total_bytes"]))
-    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS REASON LOG HOST RULE_CHECK DPI_HINT")
+    for detail, totals in meta["by_quic"].items():
+        print("udp443=%s connections=%d total_bytes=%s" %
+              (detail, totals["connections"], totals["total_bytes"]))
+    print("TOTAL_BYTES UP DOWN SCOPE USER PROTO ORIGINAL_TUPLE END HOST_MISS REASON LOG HOST RULE_CHECK DPI_QUIC DPI_HINT")
     for r in result["connections"]:
         proto = "TCP" if r["protocol"] == 6 else "UDP"
         def endpoint(addr, port):
@@ -328,7 +348,8 @@ def report(result):
         host = (r["host_source"] + "/" + r["host"]) if r["host"] else "-"
         print(r["total_bytes"], r["upload_bytes"], r["download_bytes"], r["scope"],
               r["user_ip"], proto, orig, r["dpi_end"], r["dpi_miss"], r["dpi_reason"],
-              r["log_evidence"], host, r["rule_app"] or r["rule_check"], r.get("dpi_hint", "-"))
+              r["log_evidence"], host, r["rule_app"] or r["rule_check"],
+              r.get("dpi_quic", "-"), r.get("dpi_hint", "-"))
 
 
 def main():

@@ -13,6 +13,12 @@ prod = header[header.index("enum natflow_flow_state {"):header.index("extern con
 prod += source[source.index("#define HISTORY_MIN_ENTRIES"):source.index("/* One seq_file record")]
 prod += source[source.index("void natflow_history_init("):source.index("#else")] + "#endif\n"
 ring = (root / "natflow_unknown.c").read_text()
+for filename, enum in (("natflow_l7.h", "natflow_l7_quic_diag"),
+                       ("natflow_dpi.h", "natflow_dpi_event_source")):
+    text = (root / filename).read_text()
+    begin = text.index("enum " + enum + " {")
+    prod += text[begin:text.index("};", begin) + 2] + "\n"
+prod += ring[ring.index("const char *natflow_unknown_end("):ring.index("#if defined(NF_CT_UNLINK_API_VERSION)")]
 prod += ring[ring.index("#define UNKNOWN_SLOTS"):ring.index("void natflow_unknown_show(")]
 prod += ring[ring.index("static void *unknown_start("):ring.index("static void unknown_stop(")]
 
@@ -195,6 +201,26 @@ static void check_unknown(void)
         assert(e->miss == 3 && e->end == NATFLOW_DPI_END_BUDGET);
     }
     assert(!unknown_next(&m, v, &pos));
+    /* The sample carries the same parser progress as the live snapshot.
+     * Never reinterpret a partial hello as a host lookup or a missing SNI. */
+    f.host_miss = 0;
+    f.quic_diag = NATFLOW_L7_QUIC_INCOMPLETE;
+    t.dst.u.all = htons(443);
+    natflow_unknown_account(&t, &f, 1);
+    pos = 1;
+    const struct unknown_entry *q = unknown_start(&m, &pos);
+    assert(q && !q->miss && q->quic_diag == f.quic_diag && q->dport == 443);
+    assert(!strcmp(natflow_unknown_miss(q->miss), "none"));
+    assert(!strcmp(natflow_unknown_reason(q->end, q->miss), "no_evidence"));
+    assert(!strcmp(natflow_unknown_quic(q->end, q->miss, q->quic_diag), " dpi_quic=incomplete"));
+    unsigned miss = q->miss | NATFLOW_DPI_MISS_NO_SNI;
+    assert(!strcmp(natflow_unknown_reason(q->end, miss), "no_sni"));
+    assert(!*natflow_unknown_quic(q->end, miss, q->quic_diag));
+    miss |= NATFLOW_DPI_EVENT_SOURCE_QUIC;
+    assert(!strcmp(natflow_unknown_miss(miss), "quic"));
+    assert(!strcmp(natflow_unknown_reason(q->end, miss), "domain_miss"));
+    assert(!*natflow_unknown_quic(q->end, miss, q->quic_diag));
+    assert(!*natflow_unknown_quic(0, q->miss, q->quic_diag));
     assert(!natflow_unknown_control("41") && !samples->recorded);
     assert(!natflow_unknown_control("0") && !samples && !cutoff);
     authorized = false;

@@ -61,6 +61,7 @@ struct conntrackinfo {
 #define CONNTRACKINFO_DATALEN (CONNTRACKINFO_MEMSIZE - sizeof(struct conntrackinfo))
 #define CONNTRACKINFO_LINE_MAX 448
 #define CONNTRACKINFO_DPI_EXTRA sizeof("dpi_end=no_candidate dpi_miss=http dpi_reason=no_evidence " \
+                                       "dpi_quic=unsupported_version " \
                                        "user_ip=ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255 upload_dir=0 " \
                                        "app_id=4294967295 category_id=4294967295 dpi_state=untracked ")
 
@@ -273,6 +274,7 @@ static enum natflow_flow_state natflow_ct_dpi_state(struct nf_conn *ct, struct n
 	flow->host_miss = (u8)(nf->dpi_automaton >> NATFLOW_DPI_MISS_SHIFT);
 	flow->end = (u8)(nf->dpi_automaton >> NATFLOW_DPI_END_SHIFT);
 	status = READ_ONCE(nf->status);
+	flow->quic_diag = (status & NF_FF_QUIC_DIAG_MASK) >> NF_FF_QUIC_DIAG_SHIFT;
 	spin_unlock_bh(&ct->lock);
 	return natflow_flow_state(flow->app_id, status);
 }
@@ -339,9 +341,10 @@ static unsigned int conntrackinfo_print_dpi(char *buf, struct nf_conn *ct)
 
 	flow.state = natflow_ct_dpi_state(ct, &flow);
 	if (flow.state == NATFLOW_FLOW_UNKNOWN)
-		len = sprintf(buf, "dpi_end=%s dpi_miss=%s dpi_reason=%s ",
+		len = sprintf(buf, "dpi_end=%s dpi_miss=%s dpi_reason=%s%s ",
 		              natflow_unknown_end(flow.end), natflow_unknown_miss(flow.host_miss),
-		              natflow_unknown_reason(flow.end, flow.host_miss));
+		              natflow_unknown_reason(flow.end, flow.host_miss),
+		              natflow_unknown_quic(flow.end, flow.host_miss, flow.quic_diag));
 	if (natflow_ct_business(ct) && natflow_ct_user(ct, &flow)) {
 		upload = natflow_ct_upload_dir(ct, &flow);
 		if (flow.family == AF_INET)

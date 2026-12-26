@@ -102,6 +102,9 @@ On TCP/995, a known SNI should match Gmail. A complete ClientHello without
 server_name should report `dpi_reason=no_sni`, an unlisted SNI should report
 `domain_miss`, and a truncated extension or an empty server_name should report
 `no_evidence`. The [host test](../test-dpi-tls.py) also checks every prefix.
+The UDP/443 checks send eight datagrams per tuple. Short headers and version
+negotiation yield `no_initial`, a v2 long header yields `unsupported_version`,
+and a truncated v1 Initial yields `parse_failed`. All retain `app_id=0`.
 To check late activation, keep the test flow in the slow path with the URL
 logger off. Enable DPI after TCP connect, first before sending the known
 ClientHello, then on a fresh tuple after the peer acknowledges its payload.
@@ -252,7 +255,10 @@ Check `dpi_end=budget dpi_miss=quic dpi_reason=domain_miss` in the extended
 connection row. Repeat on fresh tuples with a complete ClientHello without
 server_name and with only the first fragment of the two-part ClientHello.
 Send enough one-byte payloads to reach eight in each case. Both should show
-`dpi_miss=none`, with `no_sni` and `no_evidence` respectively.
+`dpi_miss=none`, with `no_sni` and `no_evidence` respectively. Only the
+incomplete case should include `dpi_quic=incomplete`. Repeat with just the
+second fragment. Verify the later one-byte datagrams do not replace this
+evidence. A complete matched handshake must have no diagnostic fields.
 On a separate tuple, send a TLS ClientHello with an unmatched SNI over TCP
 and close the connection. Expect `dpi_end=transport dpi_miss=tls dpi_reason=domain_miss`.
 
