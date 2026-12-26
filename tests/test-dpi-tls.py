@@ -22,9 +22,10 @@ model = r"""
 typedef uint64_t u64;
 #define BIT(n) (1U << (n))
 #define min_t(t,a,b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define max_t(t,a,b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+#define BUILD_BUG_ON(x) _Static_assert(!(x), #x)
 static bool fail_alloc;
-#define kmalloc(n, flags) (fail_alloc ? NULL : malloc(n))
-#define kfree(p) free(p)
+#define krealloc(p, n, flags) (fail_alloc ? NULL : realloc(p, n))
 """
 model += header[header.index("enum natflow_l7_tls_search_result {"):header.index("struct natflow_l7_data_view {")]
 model += common[common.index("static inline unsigned short get_byte2("):common.index("static inline void set_byte1(")]
@@ -50,13 +51,23 @@ static void check(const unsigned char *record, unsigned size, int expected)
         free(data);
     }
 }
+static int feed(struct natflow_l7_quic_stream *stream, const unsigned char *data,
+                unsigned size, unsigned *events)
+{
+    unsigned char *host = NULL;
+    int len = 0;
+    int result = natflow_l7_quic_crypto_frames_search(data, size, stream, &host, &len, events);
+    if (result == NATFLOW_L7_TLS_SEARCH_FOUND)
+        assert(len == 3 && !memcmp(host, "a.b", 3));
+    else
+        assert(!host);
+    return result;
+}
 static int frames_with_events(const unsigned char *data, unsigned size, unsigned *events)
 {
-    unsigned char *stream = NULL, *host = NULL;
-    unsigned used = 0;
-    int len = 0;
-    int result = natflow_l7_quic_crypto_frames_search(data, size, &stream, &used, &host, &len, events);
-    free(stream);
+    struct natflow_l7_quic_stream stream = {0};
+    int result = feed(&stream, data, size, events);
+    free(stream.data);
     return result;
 }
 static int frames(const unsigned char *data, unsigned size)
@@ -66,8 +77,100 @@ static int frames(const unsigned char *data, unsigned size)
     assert(!events);
     return result;
 }
+static void reordered(const unsigned char *hello, unsigned size, int expected)
+{
+    unsigned char packet[128] = {6, 24, size - 24};
+    unsigned tail = 3 + size - 24;
+    struct natflow_l7_quic_stream stream = {0};
+    unsigned events = 0;
+    assert(size > 24 && size < 64);
+    memcpy(packet + 3, hello + 24, size - 24);
+    memcpy(packet + tail, (unsigned char[]){6, 0, 24}, 3);
+    memcpy(packet + tail + 3, hello, 24);
+    assert(frames_with_events(packet, tail + 27, &events) == expected);
+    assert(events == (BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP) | BIT(NATFLOW_L7_QUIC_EV_GAP_RECOVERED)));
+
+    /* The same frames in separate datagrams, including a repeated tail. */
+    for (int i = 0; i < 2; i++) {
+        events = 0;
+        assert(feed(&stream, packet, tail, &events) == NATFLOW_L7_TLS_SEARCH_NEED_MORE);
+        assert(events == BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP));
+        assert(!stream.len && stream.nr == 1);
+    }
+    events = 0;
+    assert(feed(&stream, packet + tail, 27, &events) == expected);
+    assert(events == BIT(NATFLOW_L7_QUIC_EV_GAP_RECOVERED));
+    assert(stream.len == size && !stream.nr && !memcmp(stream.data, hello, size));
+    free(stream.data);
+
+    /* A prefix and a tail have arrived, but the middle is still missing. */
+    stream = (struct natflow_l7_quic_stream){0};
+    packet[tail + 2] = 12;
+    events = 0;
+    assert(feed(&stream, packet + tail, 15, &events) == NATFLOW_L7_TLS_SEARCH_NEED_MORE);
+    assert(feed(&stream, packet, tail, &events) == NATFLOW_L7_TLS_SEARCH_NEED_MORE);
+    assert(stream.len == 12 && stream.nr == 1 && !stream.used_pending);
+    assert(events == BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP));
+    events = 0;
+    memcpy(packet, (unsigned char[]){6, 12, 12}, 3);
+    memcpy(packet + 3, hello + 12, 12);
+    assert(feed(&stream, packet, 15, &events) == expected);
+    assert(events == BIT(NATFLOW_L7_QUIC_EV_GAP_RECOVERED));
+    free(stream.data);
+}
+
+static void check_ranges(void)
+{
+    struct natflow_l7_quic_stream s = {0};
+    unsigned events = 0;
+    const unsigned limit = NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT;
+    const unsigned window = NATFLOW_L7_QUIC_REORDER_WINDOW;
+    unsigned char data[NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT];
+    for (unsigned i = 0; i < limit; i++)
+        data[i] = (unsigned char)i;
+#define merge(off, n) natflow_l7_quic_crypto_data_merge(&s, off, data + (off), n, &events)
+    assert(natflow_l7_quic_crypto_data_merge(&s, UINT64_MAX, data, 1, &events) == -ENOSPC);
+    assert(merge(limit, 1) == -ENOSPC && merge(limit, 0) == 0);
+    assert(merge(window, 1) == -EAGAIN && !s.data);
+    assert(events == (BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP) | BIT(NATFLOW_L7_QUIC_EV_GAP_SKIPPED)));
+    events = 0;
+    assert(merge(window - 1, 1) == -EAGAIN && s.nr == 1);
+    assert(merge(0, window - 1) == 0 && s.len == window);
+    assert(events == BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP));
+    fail_alloc = true;
+    assert(merge(window, 1) == -ENOMEM && s.len == window && !memcmp(s.data, data, window));
+    fail_alloc = false;
+    assert(merge(window, limit - window) == 0 && s.len == limit);
+    free(s.data);
+
+    s = (struct natflow_l7_quic_stream){0};
+    events = 0;
+    for (unsigned i = 16; i; i -= 2)
+        assert(merge(i, 1) == -EAGAIN);
+    assert(s.nr == 8 && events == BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP));
+    assert(merge(18, 1) == -EAGAIN && s.nr == 8);
+    assert(events & BIT(NATFLOW_L7_QUIC_EV_GAP_SKIPPED));
+    events = 0;
+    assert(merge(3, 11) == -EAGAIN && s.nr == 2);
+    assert(s.ranges[0].start == 2 && s.ranges[0].end == 15 && s.ranges[1].start == 16);
+    assert(merge(0, 1) == 0 && s.len == 1 && !s.used_pending);
+    assert(natflow_l7_quic_crypto_data_merge(&s, 0, data + 1, 1, &events) == -EINVAL);
+    assert(natflow_l7_quic_crypto_data_merge(&s, 1, data, 3, &events) == -EINVAL);
+    assert(merge(0, 4) == 0 && s.len == 15 && s.nr == 1);
+    assert(merge(15, 1) == 0 && s.len == 17 && !s.nr && s.used_pending);
+    assert(!memcmp(s.data, data, 17) && events == BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP));
+    free(s.data);
+
+    /* A full retransmission can finish without using any saved tail. */
+    s = (struct natflow_l7_quic_stream){0};
+    assert(merge(4, 4) == -EAGAIN && merge(0, 8) == 0);
+    assert(s.len == 8 && !s.nr && !s.used_pending);
+    free(s.data);
+#undef merge
+}
 int main(void)
 {
+    check_ranges();
     /* Two out-of-order CRYPTO frames in one datagram set one bit. */
     const unsigned char gaps[] = {6, 2, 1, 0, 6, 3, 1, 0};
     const unsigned char prefix[] = {6, 0, 1, 1};
@@ -123,6 +226,8 @@ def literal(data):
 other = bytes.fromhex("000a00040002001d")
 sni = b"\0\0" + vector(vector(b"\0" + vector(b"a.b")))
 valid = hello(vector(other))
+for record, result in ((valid, "NO_SNI"), (hello(vector(sni)), "FOUND")):
+    model += f"reordered({literal(record[5:])}, {len(record) - 5}, NATFLOW_L7_TLS_SEARCH_{result});\n"
 for data in (hello(), hello(vector(b"")), valid):
     model += f"check({literal(data)}, {len(data)}, NATFLOW_L7_TLS_SEARCH_NO_SNI);\n"
     frame = b"\x06\0" + vector(data[5:], 1)
@@ -148,4 +253,4 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     "-no-pie", "-x", "c", "-", "-o", exe], input=model, text=True, check=True)
     subprocess.run([exe], check=True)
-print("PASS ClientHello framing, truncated prefixes, absent/unusable SNI and QUIC CRYPTO evidence")
+print("PASS ClientHello framing, truncated prefixes, absent/unusable SNI and bounded QUIC CRYPTO reassembly")

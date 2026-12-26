@@ -232,26 +232,31 @@ cover 14 exact TLS names, two mixed-case HTTP hosts and 18 negative controls.
 This manual check uses two vCPUs, veth forwarding and no RPS. It runs outside
 the corpus. Use a QUIC v1 client such as aioquic to generate a ClientHello
 split across two Initial datagrams, with the SNI requiring both fragments.
-Keep each pair in order on a fresh UDP five-tuple to port 443. Test
+Use a fresh UDP five-tuple to port 443 for each pair. Test
 `chatgpt.com`, `app.chatgpt.com`, `notchatgpt.com` and `api.openai.com`.
 
 For each address family, compare counter deltas on an otherwise idle gateway
-with DPI enabled. Pin both sends to CPU 0, then repeat on fresh tuples with
-the first send on CPU 0 and the second on CPU 1. Check both packets arrived.
+with DPI enabled. Pin both sends to CPU 0. Test in order, then in reverse
+order. Finally, send in order with the first send on CPU 0 and the second
+on CPU 1. Check both packets arrived.
 Sender affinity is only a proxy for the receive CPU on this veth setup.
 
 | CPU placement | Domain lookups | Expected QUIC matches in catalog 7 |
 | --- | ---: | ---: |
-| Same CPU | 4 | 3 |
+| Same CPU, in order | 4 | 3 |
+| Same CPU, reversed within the 4 KiB window | 4 | 3 |
 | Split across CPUs with separate fragment caches | 0 | 0 |
 
 For each fresh pair, check the [QUIC counters](../../README.md#dpi-quic-events).
-The first Initial increments `quic_need_more` and `quic_cache_saved` once.
-The second on the same CPU increments `quic_cache_hit` and
-`quic_reassembled`. On a different CPU with an empty cache, expect one
-`quic_cache_miss` and one `quic_crypto_gap` instead. A second fragment alone
-on a fresh tuple increments the gap counter without a cache miss. Replace
-the second fragment with a short datagram to exercise `quic_non_initial_stop`.
+The first arrival increments `quic_need_more` and `quic_cache_saved` once.
+The second on the same CPU increments `quic_cache_hit` and `quic_reassembled`.
+In reverse order, also expect one `quic_crypto_gap` on the first arrival
+and one `quic_gap_recovered` on the second, with zero `quic_gap_skipped`.
+The tail alone must produce no domain lookup or cache miss.
+
+On split CPUs with empty caches, expect two saves, one `quic_cache_miss`,
+one `quic_crypto_gap` and zero recoveries. Replace the second fragment with
+a short datagram on another fresh tuple to exercise `quic_non_initial_stop`.
 
 On one idle vCPU with an empty cache, send just the first fragment on 65
 different tuples in less than four seconds. Expect 64 saves, one

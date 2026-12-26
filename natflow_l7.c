@@ -97,6 +97,7 @@ static unsigned int natflow_l7_tls_cache_cpu_num;
 #define NATFLOW_L7_QUIC_MAX_PACKET_NUMBER_LEN 4
 #define NATFLOW_L7_QUIC_INITIAL_SCRATCH_PACKET_LEN 2048
 #define NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT (32 * 1024)
+#define NATFLOW_L7_QUIC_REORDER_WINDOW 4096
 
 static const unsigned char natflow_l7_quic_v1_initial_salt[20] = {
 	0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
@@ -139,8 +140,7 @@ struct natflow_l7_quic_cache_node {
 	unsigned int version;
 	unsigned int dcid_len;
 	unsigned char dcid[NATFLOW_L7_QUIC_MAX_CID_LEN];
-	unsigned int crypto_len;
-	unsigned char *crypto_data;
+	struct natflow_l7_quic_stream stream;
 };
 
 static struct natflow_l7_quic_crypto_ctx *natflow_l7_quic_crypto_ctx;
@@ -387,8 +387,8 @@ static void natflow_l7_quic_cache_cleanup(void)
 
 	for (i = 0; i < natflow_l7_quic_cache_cpu_num; i++) {
 		for (j = 0; j < NATFLOW_L7_QUIC_CACHE_NODE_MAX; j++) {
-			kfree(natflow_l7_quic_cache[i][j].crypto_data);
-			natflow_l7_quic_cache[i][j].crypto_data = NULL;
+			kfree(natflow_l7_quic_cache[i][j].stream.data);
+			natflow_l7_quic_cache[i][j].stream.data = NULL;
 		}
 	}
 
@@ -681,8 +681,7 @@ out:
 
 enum natflow_l7_tls_search_result natflow_l7_quic_initial_sni_search(const unsigned char *data,
         const struct natflow_l7_quic_initial_info *info,
-        unsigned char **crypto_data,
-        unsigned int *crypto_len,
+        struct natflow_l7_quic_stream *stream,
         unsigned char **host,
         int *host_len, unsigned int *events)
 {
@@ -750,7 +749,7 @@ enum natflow_l7_tls_search_result natflow_l7_quic_initial_sni_search(const unsig
 	memzero_explicit(ctx->nonce, sizeof(ctx->nonce));
 
 	return natflow_l7_quic_crypto_frames_search(payload, payload_len,
-	        crypto_data, crypto_len, host, host_len, events);
+	        stream, host, host_len, events);
 
 malformed:
 	memzero_explicit(ctx->key, sizeof(ctx->key));
@@ -766,7 +765,7 @@ static int natflow_l7_quic_cache_match(const struct natflow_l7_quic_cache_node *
                                        __be32 dst_ip, __be16 dst_port,
                                        const struct natflow_l7_quic_initial_info *info)
 {
-	return node->crypto_data != NULL &&
+	return node->stream.data != NULL &&
 	       node->l3num == AF_INET &&
 	       node->src_ip == src_ip &&
 	       node->src_port == src_port &&
@@ -782,7 +781,7 @@ static int natflow_l7_quic_cache_match6(const struct natflow_l7_quic_cache_node 
                                         const struct in6_addr *dst_ip, __be16 dst_port,
                                         const struct natflow_l7_quic_initial_info *info)
 {
-	return node->crypto_data != NULL &&
+	return node->stream.data != NULL &&
 	       node->l3num == AF_INET6 &&
 	       memcmp(&node->src_ipv6, src_ip, sizeof(*src_ip)) == 0 &&
 	       node->src_port == src_port &&
@@ -796,32 +795,31 @@ static int natflow_l7_quic_cache_match6(const struct natflow_l7_quic_cache_node 
 int natflow_l7_quic_cache_attach(__be32 src_ip, __be16 src_port,
                                  __be32 dst_ip, __be16 dst_port,
                                  const struct natflow_l7_quic_initial_info *info,
-                                 unsigned char *crypto_data,
-                                 unsigned int crypto_len)
+                                 struct natflow_l7_quic_stream *stream)
 {
 	int i = smp_processor_id();
 	int j;
 	int next_to_use = NATFLOW_L7_QUIC_CACHE_NODE_MAX;
 
-	if (crypto_data == NULL || crypto_len == 0)
+	if (!stream->data)
 		return -EINVAL;
 	if (natflow_l7_quic_cache == NULL || i >= natflow_l7_quic_cache_cpu_num)
 		return -ENOMEM;
 
 	for (j = 0; j < NATFLOW_L7_QUIC_CACHE_NODE_MAX; j++) {
-		if (natflow_l7_quic_cache[i][j].crypto_data != NULL &&
+		if (natflow_l7_quic_cache[i][j].stream.data != NULL &&
 		        time_after(jiffies,
 		                   natflow_l7_quic_cache[i][j].active_jiffies +
 		                   NATFLOW_L7_QUIC_CACHE_TIMEOUT * HZ)) {
-			kfree(natflow_l7_quic_cache[i][j].crypto_data);
-			natflow_l7_quic_cache[i][j].crypto_data = NULL;
+			kfree(natflow_l7_quic_cache[i][j].stream.data);
+			natflow_l7_quic_cache[i][j].stream.data = NULL;
 		}
 		if (natflow_l7_quic_cache_match(&natflow_l7_quic_cache[i][j],
 		                                src_ip, src_port, dst_ip, dst_port,
 		                                info))
 			return -EEXIST;
 		if (next_to_use == NATFLOW_L7_QUIC_CACHE_NODE_MAX &&
-		        natflow_l7_quic_cache[i][j].crypto_data == NULL)
+		        natflow_l7_quic_cache[i][j].stream.data == NULL)
 			next_to_use = j;
 	}
 	if (next_to_use == NATFLOW_L7_QUIC_CACHE_NODE_MAX)
@@ -836,8 +834,8 @@ int natflow_l7_quic_cache_attach(__be32 src_ip, __be16 src_port,
 	natflow_l7_quic_cache[i][next_to_use].dcid_len = info->dcid_len;
 	memcpy(natflow_l7_quic_cache[i][next_to_use].dcid, info->dcid,
 	       info->dcid_len);
-	natflow_l7_quic_cache[i][next_to_use].crypto_len = crypto_len;
-	natflow_l7_quic_cache[i][next_to_use].crypto_data = crypto_data;
+	natflow_l7_quic_cache[i][next_to_use].stream = *stream;
+	stream->data = NULL;
 	natflow_l7_quic_cache[i][next_to_use].active_jiffies = (unsigned long)jiffies;
 	return 0;
 }
@@ -845,32 +843,31 @@ int natflow_l7_quic_cache_attach(__be32 src_ip, __be16 src_port,
 int natflow_l7_quic_cache_attach6(const struct in6_addr *src_ip,
                                   __be16 src_port, const struct in6_addr *dst_ip, __be16 dst_port,
                                   const struct natflow_l7_quic_initial_info *info,
-                                  unsigned char *crypto_data,
-                                  unsigned int crypto_len)
+                                  struct natflow_l7_quic_stream *stream)
 {
 	int i = smp_processor_id();
 	int j;
 	int next_to_use = NATFLOW_L7_QUIC_CACHE_NODE_MAX;
 
-	if (crypto_data == NULL || crypto_len == 0)
+	if (!stream->data)
 		return -EINVAL;
 	if (natflow_l7_quic_cache == NULL || i >= natflow_l7_quic_cache_cpu_num)
 		return -ENOMEM;
 
 	for (j = 0; j < NATFLOW_L7_QUIC_CACHE_NODE_MAX; j++) {
-		if (natflow_l7_quic_cache[i][j].crypto_data != NULL &&
+		if (natflow_l7_quic_cache[i][j].stream.data != NULL &&
 		        time_after(jiffies,
 		                   natflow_l7_quic_cache[i][j].active_jiffies +
 		                   NATFLOW_L7_QUIC_CACHE_TIMEOUT * HZ)) {
-			kfree(natflow_l7_quic_cache[i][j].crypto_data);
-			natflow_l7_quic_cache[i][j].crypto_data = NULL;
+			kfree(natflow_l7_quic_cache[i][j].stream.data);
+			natflow_l7_quic_cache[i][j].stream.data = NULL;
 		}
 		if (natflow_l7_quic_cache_match6(&natflow_l7_quic_cache[i][j],
 		                                 src_ip, src_port, dst_ip, dst_port,
 		                                 info))
 			return -EEXIST;
 		if (next_to_use == NATFLOW_L7_QUIC_CACHE_NODE_MAX &&
-		        natflow_l7_quic_cache[i][j].crypto_data == NULL)
+		        natflow_l7_quic_cache[i][j].stream.data == NULL)
 			next_to_use = j;
 	}
 	if (next_to_use == NATFLOW_L7_QUIC_CACHE_NODE_MAX)
@@ -887,74 +884,66 @@ int natflow_l7_quic_cache_attach6(const struct in6_addr *src_ip,
 	natflow_l7_quic_cache[i][next_to_use].dcid_len = info->dcid_len;
 	memcpy(natflow_l7_quic_cache[i][next_to_use].dcid, info->dcid,
 	       info->dcid_len);
-	natflow_l7_quic_cache[i][next_to_use].crypto_len = crypto_len;
-	natflow_l7_quic_cache[i][next_to_use].crypto_data = crypto_data;
+	natflow_l7_quic_cache[i][next_to_use].stream = *stream;
+	stream->data = NULL;
 	natflow_l7_quic_cache[i][next_to_use].active_jiffies = (unsigned long)jiffies;
 	return 0;
 }
 
-unsigned char *natflow_l7_quic_cache_detach(__be32 src_ip, __be16 src_port,
-        __be32 dst_ip, __be16 dst_port,
-        const struct natflow_l7_quic_initial_info *info,
-        unsigned int *crypto_len)
+void natflow_l7_quic_cache_detach(__be32 src_ip, __be16 src_port,
+                                  __be32 dst_ip, __be16 dst_port,
+                                  const struct natflow_l7_quic_initial_info *info,
+                                  struct natflow_l7_quic_stream *stream)
 {
 	int i = smp_processor_id();
 	int j;
-	unsigned char *crypto_data = NULL;
 
 	if (natflow_l7_quic_cache == NULL || i >= natflow_l7_quic_cache_cpu_num)
-		return NULL;
+		return;
 
 	for (j = 0; j < NATFLOW_L7_QUIC_CACHE_NODE_MAX; j++) {
-		if (natflow_l7_quic_cache[i][j].crypto_data != NULL &&
+		if (natflow_l7_quic_cache[i][j].stream.data != NULL &&
 		        time_after(jiffies,
 		                   natflow_l7_quic_cache[i][j].active_jiffies +
 		                   NATFLOW_L7_QUIC_CACHE_TIMEOUT * HZ)) {
-			kfree(natflow_l7_quic_cache[i][j].crypto_data);
-			natflow_l7_quic_cache[i][j].crypto_data = NULL;
+			kfree(natflow_l7_quic_cache[i][j].stream.data);
+			natflow_l7_quic_cache[i][j].stream.data = NULL;
 		} else if (natflow_l7_quic_cache_match(&natflow_l7_quic_cache[i][j],
 		                                       src_ip, src_port, dst_ip,
 		                                       dst_port, info)) {
-			crypto_data = natflow_l7_quic_cache[i][j].crypto_data;
-			*crypto_len = natflow_l7_quic_cache[i][j].crypto_len;
-			natflow_l7_quic_cache[i][j].crypto_data = NULL;
+			*stream = natflow_l7_quic_cache[i][j].stream;
+			natflow_l7_quic_cache[i][j].stream.data = NULL;
 			break;
 		}
 	}
-
-	return crypto_data;
 }
 
-unsigned char *natflow_l7_quic_cache_detach6(const struct in6_addr *src_ip,
-        __be16 src_port, const struct in6_addr *dst_ip, __be16 dst_port,
-        const struct natflow_l7_quic_initial_info *info,
-        unsigned int *crypto_len)
+void natflow_l7_quic_cache_detach6(const struct in6_addr *src_ip,
+                                   __be16 src_port, const struct in6_addr *dst_ip, __be16 dst_port,
+                                   const struct natflow_l7_quic_initial_info *info,
+                                   struct natflow_l7_quic_stream *stream)
 {
 	int i = smp_processor_id();
 	int j;
-	unsigned char *crypto_data = NULL;
 
 	if (natflow_l7_quic_cache == NULL || i >= natflow_l7_quic_cache_cpu_num)
-		return NULL;
+		return;
 
 	for (j = 0; j < NATFLOW_L7_QUIC_CACHE_NODE_MAX; j++) {
-		if (natflow_l7_quic_cache[i][j].crypto_data != NULL &&
+		if (natflow_l7_quic_cache[i][j].stream.data != NULL &&
 		        time_after(jiffies,
 		                   natflow_l7_quic_cache[i][j].active_jiffies +
 		                   NATFLOW_L7_QUIC_CACHE_TIMEOUT * HZ)) {
-			kfree(natflow_l7_quic_cache[i][j].crypto_data);
-			natflow_l7_quic_cache[i][j].crypto_data = NULL;
+			kfree(natflow_l7_quic_cache[i][j].stream.data);
+			natflow_l7_quic_cache[i][j].stream.data = NULL;
 		} else if (natflow_l7_quic_cache_match6(&natflow_l7_quic_cache[i][j],
 		                                        src_ip, src_port, dst_ip,
 		                                        dst_port, info)) {
-			crypto_data = natflow_l7_quic_cache[i][j].crypto_data;
-			*crypto_len = natflow_l7_quic_cache[i][j].crypto_len;
-			natflow_l7_quic_cache[i][j].crypto_data = NULL;
+			*stream = natflow_l7_quic_cache[i][j].stream;
+			natflow_l7_quic_cache[i][j].stream.data = NULL;
 			break;
 		}
 	}
-
-	return crypto_data;
 }
 
 #if defined(CONFIG_NATFLOW_URLLOGGER) || defined(CONFIG_NATFLOW_DPI)
@@ -1233,12 +1222,11 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	struct natflow_l7_quic_initial_info quic_info;
 	enum natflow_l7_tls_search_result sni_result;
 	unsigned char *host = NULL;
-	unsigned char *crypto_data = NULL;
+	struct natflow_l7_quic_stream stream = {};
 	natflow_t *nf;
 	unsigned int events = 0;
 	struct iphdr *iph;
 	void *l4;
-	unsigned int crypto_len = 0;
 	unsigned int udp_len;
 	int host_len = 0;
 	int data_len;
@@ -1274,27 +1262,20 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	if (nf && !(nf->status & NF_FF_L7_USE))
 		simple_set_bit(NF_FF_L7_USE_BIT, &nf->status);
 
-	crypto_data = natflow_l7_quic_cache_detach(iph->saddr, UDPH(l4)->source,
-	              iph->daddr, UDPH(l4)->dest, &quic_info, &crypto_len);
-	events = natflow_l7_quic_lookup_events(nf, crypto_data);
+	natflow_l7_quic_cache_detach(iph->saddr, UDPH(l4)->source,
+	                             iph->daddr, UDPH(l4)->dest, &quic_info, &stream);
+	events = natflow_l7_quic_lookup_events(nf, stream.data);
 	sni_result = natflow_l7_quic_initial_sni_search(data, &quic_info,
-	             &crypto_data,
-	             &crypto_len,
-	             &host, &host_len, &events);
+	             &stream, &host, &host_len, &events);
 	natflow_l7_quic_result(view, sni_result, &events);
-	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
-		if (crypto_data != NULL && crypto_len > 0 &&
-		        natflow_l7_quic_cache_attach(iph->saddr, UDPH(l4)->source,
-		                                     iph->daddr, UDPH(l4)->dest,
-		                                     &quic_info, crypto_data, crypto_len) == 0) {
+	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE && stream.data) {
+		if (natflow_l7_quic_cache_attach(iph->saddr, UDPH(l4)->source,
+		                                 iph->daddr, UDPH(l4)->dest,
+		                                 &quic_info, &stream) == 0) {
 			events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_SAVED);
-			crypto_data = NULL;
 			goto done;
 		}
-		if (crypto_data && crypto_len)
-			events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_STORE_FAILED);
-		kfree(crypto_data);
-		crypto_data = NULL;
+		events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_STORE_FAILED);
 	}
 
 skip:
@@ -1311,7 +1292,7 @@ skip:
 
 done:
 	natflow_l7_quic_report(view, nf, events);
-	kfree(crypto_data);
+	kfree(stream.data);
 	return ret;
 }
 
@@ -1321,12 +1302,11 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	struct natflow_l7_quic_initial_info quic_info;
 	enum natflow_l7_tls_search_result sni_result;
 	unsigned char *host = NULL;
-	unsigned char *crypto_data = NULL;
+	struct natflow_l7_quic_stream stream = {};
 	natflow_t *nf;
 	unsigned int events = 0;
 	struct ipv6hdr *ip6h;
 	void *l4;
-	unsigned int crypto_len = 0;
 	unsigned int udp_len;
 	int host_len = 0;
 	int data_len;
@@ -1362,27 +1342,20 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	if (nf && !(nf->status & NF_FF_L7_USE))
 		simple_set_bit(NF_FF_L7_USE_BIT, &nf->status);
 
-	crypto_data = natflow_l7_quic_cache_detach6(&ip6h->saddr, UDPH(l4)->source,
-	              &ip6h->daddr, UDPH(l4)->dest, &quic_info, &crypto_len);
-	events = natflow_l7_quic_lookup_events(nf, crypto_data);
+	natflow_l7_quic_cache_detach6(&ip6h->saddr, UDPH(l4)->source,
+	                              &ip6h->daddr, UDPH(l4)->dest, &quic_info, &stream);
+	events = natflow_l7_quic_lookup_events(nf, stream.data);
 	sni_result = natflow_l7_quic_initial_sni_search(data, &quic_info,
-	             &crypto_data,
-	             &crypto_len,
-	             &host, &host_len, &events);
+	             &stream, &host, &host_len, &events);
 	natflow_l7_quic_result(view, sni_result, &events);
-	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
-		if (crypto_data != NULL && crypto_len > 0 &&
-		        natflow_l7_quic_cache_attach6(&ip6h->saddr, UDPH(l4)->source,
-		                                      &ip6h->daddr, UDPH(l4)->dest,
-		                                      &quic_info, crypto_data, crypto_len) == 0) {
+	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE && stream.data) {
+		if (natflow_l7_quic_cache_attach6(&ip6h->saddr, UDPH(l4)->source,
+		                                  &ip6h->daddr, UDPH(l4)->dest,
+		                                  &quic_info, &stream) == 0) {
 			events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_SAVED);
-			crypto_data = NULL;
 			goto done;
 		}
-		if (crypto_data && crypto_len)
-			events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_STORE_FAILED);
-		kfree(crypto_data);
-		crypto_data = NULL;
+		events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_STORE_FAILED);
 	}
 
 skip:
@@ -1399,7 +1372,7 @@ skip:
 
 done:
 	natflow_l7_quic_report(view, nf, events);
-	kfree(crypto_data);
+	kfree(stream.data);
 	return ret;
 }
 
@@ -3333,40 +3306,84 @@ int natflow_l7_quic_initial_parse_info(const unsigned char *data,
 	return 0;
 }
 
-static int natflow_l7_quic_crypto_data_merge(unsigned char **crypto_data,
-        unsigned int *crypto_len, u64 offset,
-        const unsigned char *data, unsigned int data_len)
+/* Only [0, len) can reach TLS. The remaining initialized ranges are
+ * sorted, disjoint and non-adjacent. Never expose a hole to the parser. */
+static int natflow_l7_quic_crypto_data_merge(struct natflow_l7_quic_stream *stream,
+        u64 offset, const unsigned char *data, unsigned int data_len, unsigned int *events)
 {
-	unsigned char *new_data;
-	unsigned int new_len;
-	unsigned int copy_offset;
+	struct natflow_l7_quic_range *ranges = stream->ranges;
+	unsigned int nr = stream->nr;
+	unsigned int high = nr ? ranges[nr - 1].end : stream->len;
+	unsigned int start, end, first, last;
+	unsigned char *buf;
+	bool gap;
 
+	BUILD_BUG_ON(NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT > USHRT_MAX);
 	if (offset > NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT ||
-	        data_len > NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT ||
-	        offset + data_len > NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT)
+	        data_len > NATFLOW_L7_QUIC_CRYPTO_DATA_LIMIT - offset)
 		return -ENOSPC;
-
-	if (offset > *crypto_len)
-		return -EAGAIN;
-
-	new_len = (unsigned int)offset + data_len;
-	if (new_len <= *crypto_len)
+	if (!data_len)
 		return 0;
 
-	new_data = kmalloc(new_len, GFP_ATOMIC);
-	if (new_data == NULL)
-		return -ENOMEM;
+	start = (unsigned int)offset;
+	end = start + data_len;
+	gap = start > stream->len;
+	if (gap) {
+		*events |= BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP);
+		if (end - stream->len > NATFLOW_L7_QUIC_REORDER_WINDOW)
+			goto skip;
+	}
 
-	if (*crypto_data != NULL && *crypto_len > 0)
-		memcpy(new_data, *crypto_data, *crypto_len);
+	/* A retransmission may overlap bytes we already hold. */
+	if (start < stream->len &&
+	        memcmp(stream->data + start, data, min_t(unsigned int, stream->len - start, data_len)))
+		return -EINVAL;
+	if (end <= stream->len)
+		return 0;
+	for (first = 0; first < nr && ranges[first].end < start; first++)
+		;
+	for (last = first; last < nr && ranges[last].start <= end; last++) {
+		unsigned int left = max_t(unsigned int, start, ranges[last].start);
+		unsigned int right = min_t(unsigned int, end, ranges[last].end);
 
-	copy_offset = *crypto_len - (unsigned int)offset;
-	memcpy(new_data + *crypto_len, data + copy_offset, data_len - copy_offset);
+		if (left < right && memcmp(stream->data + left, data + (left - start), right - left))
+			return -EINVAL;
+	}
+	if (gap && first == last && nr == NATFLOW_L7_QUIC_MAX_RANGES)
+		goto skip;
 
-	kfree(*crypto_data);
-	*crypto_data = new_data;
-	*crypto_len = new_len;
+	if (end > high) {
+		buf = krealloc(stream->data, end, GFP_ATOMIC);
+		if (!buf)
+			return -ENOMEM;
+		stream->data = buf;
+	}
+	memcpy(stream->data + start, data, data_len);
+
+	if (first < last) {
+		start = min_t(unsigned int, start, ranges[first].start);
+		if (ranges[last - 1].end > end) {
+			end = ranges[last - 1].end;
+			if (!gap)
+				stream->used_pending = 1;
+		}
+	}
+	if (gap) {
+		if (last < nr && last != first + 1)
+			memmove(ranges + first + 1, ranges + last, (nr - last) * sizeof(*ranges));
+		ranges[first].start = start;
+		ranges[first].end = end;
+		stream->nr = nr - (last - first) + 1;
+		return -EAGAIN;
+	}
+	stream->len = end;
+	if (last && last < nr)
+		memmove(ranges, ranges + last, (nr - last) * sizeof(*ranges));
+	stream->nr = nr - last;
 	return 0;
+skip:
+	*events |= BIT(NATFLOW_L7_QUIC_EV_GAP_SKIPPED);
+	return -EAGAIN;
 }
 
 static int natflow_l7_quic_skip_ack_frame(const unsigned char *data,
@@ -3403,8 +3420,7 @@ static int natflow_l7_quic_skip_ack_frame(const unsigned char *data,
 
 enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const unsigned char *data,
         unsigned int data_len,
-        unsigned char **crypto_data,
-        unsigned int *crypto_len,
+        struct natflow_l7_quic_stream *stream,
         unsigned char **host,
         int *host_len, unsigned int *events)
 {
@@ -3437,13 +3453,12 @@ enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const uns
 			        !natflow_l7_quic_has_bytes(offset, (unsigned int)crypto_frame_len, data_len))
 				return NATFLOW_L7_TLS_SEARCH_MALFORMED;
 
-			merge_ret = natflow_l7_quic_crypto_data_merge(crypto_data, crypto_len, crypto_offset,
-			            data + offset, (unsigned int)crypto_frame_len);
+			merge_ret = natflow_l7_quic_crypto_data_merge(stream, crypto_offset,
+			            data + offset, (unsigned int)crypto_frame_len, events);
 			offset += (unsigned int)crypto_frame_len;
 			if (merge_ret == -ENOMEM)
 				*events |= BIT(NATFLOW_L7_QUIC_EV_CRYPTO_NOMEM);
 			if (merge_ret == -EAGAIN) {
-				*events |= BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP);
 				has_crypto = 1;
 				continue;
 			}
@@ -3451,8 +3466,13 @@ enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const uns
 				return NATFLOW_L7_TLS_SEARCH_MALFORMED;
 
 			has_crypto = 1;
-			*host_len = *crypto_len;
-			sni_result = natflow_l7_tls_client_hello_search(*crypto_data, host_len, host);
+			if (!stream->len)
+				continue;
+			*host_len = stream->len;
+			sni_result = natflow_l7_tls_client_hello_search(stream->data, host_len, host);
+			if (stream->used_pending && (sni_result == NATFLOW_L7_TLS_SEARCH_FOUND ||
+			                             sni_result == NATFLOW_L7_TLS_SEARCH_NO_SNI))
+				*events |= BIT(NATFLOW_L7_QUIC_EV_GAP_RECOVERED);
 			if (sni_result != NATFLOW_L7_TLS_SEARCH_NEED_MORE)
 				return sni_result;
 			break;
@@ -3460,11 +3480,6 @@ enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const uns
 		default:
 			return has_crypto ? sni_result : NATFLOW_L7_TLS_SEARCH_NOT_CLIENT_HELLO;
 		}
-	}
-
-	if (*crypto_data != NULL && *crypto_len > 0) {
-		*host_len = *crypto_len;
-		sni_result = natflow_l7_tls_client_hello_search(*crypto_data, host_len, host);
 	}
 
 	return has_crypto ? sni_result : NATFLOW_L7_TLS_SEARCH_NOT_CLIENT_HELLO;

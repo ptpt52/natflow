@@ -279,6 +279,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - 包处理路径访问头部前必须先证明数据可读，写 skb 前必须确认可写；`pskb_may_pull()`、`skb_try_make_writable()`、`skb_cow_head()`、trim/csum 后要重新获取 `iph`/`l4`/payload 指针。
 - TCP L7 的完整 host payload 必须先 pull 再可写化；完整 pull 失败也要刷新 view 指针，并保留已拉取的 DPI 前缀供独立 packet consumer 使用，不能把 skb 总长度当作线性长度。
 - TLS/QUIC per-CPU cache 节点显式保存 l3num，attach 查重和 detach 查找均先匹配地址族，再读取地址联合体，避免 IPv4/IPv6 串流。仅检查本 CPU 缓存。需要跨包拼接 SNI 时，同方向分段换核可能导致域名查找缺失。[QUIC 双栈对照](../../tests/dpi/README.md#quic-cpu)。
+- QUIC CRYPTO 仅将连续前缀交给 TLS。后段可先到，在前缀之后 4 KiB 内暂存最多 8 个区间，每条流的 CRYPTO 数据上限 32 KiB。前缀为空时仍可占用缓存槽。重叠字节不一致则停止解析。缓存和解析器移交同一缓冲区的所有权。恢复计 `quic_gap_recovered`，超出窗口或区间已满且无法合并时跳过后段，计 `quic_gap_skipped`。恢复和缓存重组可重叠，均不代表命中应用。
 - WEB 认证 payload 读取通过 `natflow_auth_tcp_payload()` 验证 IP/TCP 长度并拉取所需范围，GET/POST 只拉取最多 5 字节，WeChat 扫描拉取完整 payload 且 URI 比较要求至少 31 字节；pull 后重新获取头部指针。
 - `natflow_auth_convert_tcprst[6](skb, bridge)` 返回转换结果，调用方失败必须 drop；转换先保证可读并解除整个克隆数据区共享（包括 shared_info），trim 后重新获取头部，清 GSO，重建 checksum 状态并同步 PPPoE length。
 - 认证/Host ACL 的独立 TCP 回复用 `skb_copy_expand()` 后仍继承原包 GSO 和头偏移；重建头部及软件 checksum 后，发送前必须调用 `natflow_tcp_reply_prepare()` 重设 transport header、清 GSO 并标记 `CHECKSUM_NONE`，避免短回复误入分段路径。

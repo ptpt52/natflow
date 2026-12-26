@@ -1023,6 +1023,10 @@ reply 方向只进入 DPI packet consumer；URL logger、Host ACL、HTTP/TLS/QUI
 
 TLS 和 QUIC 的跨包解析缓存按 CPU 保存，按地址族、连接地址和端口区分，QUIC 还区分版本和 DCID。如果获取 SNI 需要拼接多个包，而这些包由不同 CPU 处理，解析器可能无法取得前一段，域名规则也就没有机会匹配。
 
+QUIC v1 Initial 中的 CRYPTO 帧可以乱序到达。例如先收到偏移 1200 开始的后段，随后收到前 1200 字节，解析器会把两段合并后再查找 SNI。相同机制也适用于一个 Initial 内的多帧。DPI、URL 记录和 Host ACL 共用解析结果。缺口一直存在时，只解析从偏移 0 开始的连续数据。
+
+每个 CPU 有 64 个 QUIC 缓存槽，保存后 4 秒超时。每条流最多暂存 8 个互不相连的后段，末尾距连续前缀不超过 4 KiB，整条 CRYPTO 数据上限仍为 32 KiB。超过乱序窗口或区间数限制时跳过该后段。重传的重叠字节必须一致，冲突时停止本次域名解析。
+
 TCP 只有 DPI packet consumer 时，为 App HTTP 输入最多 pull 512 字节；通用原生协议 parser 仍只检查其中前 96 字节。TCP SYN/ACK/keepalive 等零负载包只进入 app/transport/conntrack 包数的轻量生命周期检查，不运行 payload parser，也不增加 `packet_inspect_*`。UDP 通常最多 pull 96 字节，payload 总长为 121..299 字节的爱奇艺候选会 pull 完整 datagram 以执行 `PPStream` 有界搜索。URL 或 DPI domain host consumer 激活时，HTTP/TLS producer 会先将完整 payload 拉取为线性数据；失败时跳过本包 host 解析，DPI packet consumer 仍可使用已准备的有界前缀。
 
 当前 DPI 仍是 audit-only：不执行 drop/reset/QoS，不覆盖 Host ACL、认证或 conntrack drop 结果；未命中、禁用、无对应 parser 或无法创建 natflow session 时 fail-open。L7 shared hook 在解析前会统一调用 `natflow_session_in()` 确保 URL/DPI 共享同一个 `natflow_t.status` 终态存储；若 confirmed、内存或布局限制导致 session 不存在，则跳过本次 L7 解析，不输出无状态 DPI match event，也不写入 `app_id`。protocol-only 命中要求 `app_id=0`，用于避免每包重复事件。
@@ -1559,12 +1563,14 @@ grep '^quic_' /dev/natflow_dpi_ctl
 | 计数 | 含义 |
 | --- | --- |
 | `quic_need_more` | 解析器还需要更多数据才能取得结果 |
-| `quic_cache_saved` | 保存了连续的 CRYPTO 前缀，等待续包。重复保存也会计数 |
-| `quic_cache_hit` | 当前 Initial 取到了之前保存的前缀 |
-| `quic_cache_miss` | 连接先前已记录 `incomplete`，仍在做域名检测，本次 Initial 未取到前缀。首次查空不计 |
-| `quic_crypto_gap` | 至少一段 CRYPTO 的起始偏移大于当前连续前缀长度。先看到后段也会触发 |
+| `quic_cache_saved` | 保存了 CRYPTO 前缀或乱序后段，等待续包。重复保存也会计数 |
+| `quic_cache_hit` | 当前 Initial 取到了之前保存的前缀或后段 |
+| `quic_cache_miss` | 连接先前已记录 `incomplete`，仍在做域名检测，本次 Initial 未取到缓存。首次查空不计 |
+| `quic_crypto_gap` | 至少一段 CRYPTO 起点超过当前连续前缀长度。即使同包补齐也计数 |
+| `quic_gap_recovered` | 暂存后段被并入连续前缀后，取得 SNI 或确认无 SNI。同包补齐时无需命中缓存 |
+| `quic_gap_skipped` | 至少一个后段超过乱序窗口或区间数限制，未暂存 |
 | `quic_crypto_nomem` | 拼接 CRYPTO 数据时申请内存失败 |
-| `quic_cache_store_failed` | 有可保存的前缀，但缓存未接收，例如缓存槽已满 |
+| `quic_cache_store_failed` | 有可保存的前缀或后段，但缓存未接收，例如缓存槽已满 |
 | `quic_non_initial_stop` | 已记录 `incomplete` 后遇到 `no_initial`，结束本连接的域名检测。报文规则仍可继续 |
 | `quic_reassembled` | 命中缓存后取得 SNI 或确认完整握手没有 SNI，未必命中应用 |
 

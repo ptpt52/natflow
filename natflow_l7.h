@@ -140,7 +140,22 @@ enum natflow_l7_quic_event {
 	NATFLOW_L7_QUIC_EV_NON_INITIAL_STOP,
 	NATFLOW_L7_QUIC_EV_REASSEMBLED,
 	NATFLOW_L7_QUIC_EV_NEED_MORE,
+	NATFLOW_L7_QUIC_EV_GAP_RECOVERED,
+	NATFLOW_L7_QUIC_EV_GAP_SKIPPED,
 	NATFLOW_L7_QUIC_EV_COUNT,
+};
+
+#define NATFLOW_L7_QUIC_MAX_RANGES 8
+struct natflow_l7_quic_range {
+	unsigned short start, end;
+};
+
+struct natflow_l7_quic_stream {
+	unsigned char *data;
+	unsigned short len;
+	unsigned char nr;
+	unsigned char used_pending;
+	struct natflow_l7_quic_range ranges[NATFLOW_L7_QUIC_MAX_RANGES];
 };
 
 struct natflow_l7_quic_initial_info {
@@ -212,14 +227,12 @@ extern int natflow_l7_quic_initial_parse_info(const unsigned char *data,
         struct natflow_l7_quic_initial_info *info);
 extern enum natflow_l7_tls_search_result natflow_l7_quic_initial_sni_search(const unsigned char *data,
         const struct natflow_l7_quic_initial_info *info,
-        unsigned char **crypto_data,
-        unsigned int *crypto_len,
+        struct natflow_l7_quic_stream *stream,
         unsigned char **host,
         int *host_len, unsigned int *events);
 extern enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const unsigned char *data,
         unsigned int data_len,
-        unsigned char **crypto_data,
-        unsigned int *crypto_len,
+        struct natflow_l7_quic_stream *stream,
         unsigned char **host,
         int *host_len, unsigned int *events);
 extern int natflow_l7_quic_cache_attach(__be32 src_ip,
@@ -227,27 +240,25 @@ extern int natflow_l7_quic_cache_attach(__be32 src_ip,
                                         __be32 dst_ip,
                                         __be16 dst_port,
                                         const struct natflow_l7_quic_initial_info *info,
-                                        unsigned char *crypto_data,
-                                        unsigned int crypto_len);
+                                        struct natflow_l7_quic_stream *stream);
 extern int natflow_l7_quic_cache_attach6(const struct in6_addr *src_ip,
         __be16 src_port,
         const struct in6_addr *dst_ip,
         __be16 dst_port,
         const struct natflow_l7_quic_initial_info *info,
-        unsigned char *crypto_data,
-        unsigned int crypto_len);
-extern unsigned char *natflow_l7_quic_cache_detach(__be32 src_ip,
+        struct natflow_l7_quic_stream *stream);
+extern void natflow_l7_quic_cache_detach(__be32 src_ip,
         __be16 src_port,
         __be32 dst_ip,
         __be16 dst_port,
         const struct natflow_l7_quic_initial_info *info,
-        unsigned int *crypto_len);
-extern unsigned char *natflow_l7_quic_cache_detach6(const struct in6_addr *src_ip,
+        struct natflow_l7_quic_stream *stream);
+extern void natflow_l7_quic_cache_detach6(const struct in6_addr *src_ip,
         __be16 src_port,
         const struct in6_addr *dst_ip,
         __be16 dst_port,
         const struct natflow_l7_quic_initial_info *info,
-        unsigned int *crypto_len);
+        struct natflow_l7_quic_stream *stream);
 extern int natflow_l7_dns_parse(const unsigned char *data,
                                 unsigned int data_len,
                                 unsigned char l4proto,

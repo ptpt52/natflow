@@ -704,7 +704,8 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - IPv4 和 IPv6 仅在原始方向、原始 UDP 目的端口 443 的 host consumer 运行时采集 [QUIC 解析结果](README.md#dpi-quic)。检查长包头及固定标志位，版本 0 不作为未知版本。按版本解释包类型，非 v1 的非零版本只有在 DCID 长度为 1..20、SCID 长度为 0..20 且两个字段均完整时才报告 `unsupported_version`。仍只解析 v1 Initial，不额外拉取报文。
 - `view->quic_diag` 经 packet consumer 原有的 `ct->lock` 保存到 `natflow_t.status` 位 25..27，零表示没有细分记录。这几位不参与转发、等待条件或库状态，旧主模块回退时可直接忽略。按 `no_initial`、`unsupported_version`、`parse_failed`、`incomplete` 依次保留较深进度，后续短包不能覆盖先前分段证据。只有 `unknown` 且 `no_evidence` 才输出 `dpi_quic`。查表未命中和完整握手无 SNI 仍优先，应用命中仍清除全部诊断。在线和摘链时复制同一进度值并共用输出逻辑。连接结构大小不变，不增加锁或报文计数器。
 - [QUIC 分段计数](README.md#dpi-quic-events)在 IPv4/IPv6 主机名解析期间用栈上的位掩码按报文去重，退出时仅当原始 consumer mask 含 DPI_DOMAIN、方向为 original 且 DPI 仍启用才累计到 `/dev/natflow_dpi_ctl`。计数包括后来命中应用的包。各项可重叠，`events_clear` 随其他 DPI 计数重置。未增加会话字段、预算、定时器或跨 CPU 查找。
-- 查缓存后有前缀计 `quic_cache_hit`，随后得到 FOUND 或 NO_SNI 再计 `quic_reassembled`。先前状态为 INCOMPLETE 且域名检测仍在继续时，有效 Initial 查空计 `quic_cache_miss`，NO_INITIAL 结束域名检测计 `quic_non_initial_stop`。原状态为无锁采样，并发、重载或换核时不能据此归因。CRYPTO 合并的 -EAGAIN 和 -ENOMEM 分别计 `quic_crypto_gap` 和 `quic_crypto_nomem`。NEED_MORE 计 `quic_need_more`，仅有非空连续前缀才尝试保存，按结果计 `quic_cache_saved` 或 `quic_cache_store_failed`。
+- 取到缓存的前缀或后段计 `quic_cache_hit`，随后得到 FOUND 或 NO_SNI 再计 `quic_reassembled`。先前状态为 INCOMPLETE 且域名检测仍在继续时，有效 Initial 查空计 `quic_cache_miss`，NO_INITIAL 结束域名检测计 `quic_non_initial_stop`。原状态为无锁采样，并发、重载或换核时不能据此归因。NEED_MORE 计 `quic_need_more`。存在前缀或后段时尝试保存，按结果计 `quic_cache_saved` 或 `quic_cache_store_failed`。
+- 有效非空 CRYPTO 帧从连续前缀之后开始时计 `quic_crypto_gap`。超过乱序窗口或区间数量限制另计 `quic_gap_skipped`，分配失败计 `quic_crypto_nomem`。暂存区间使连续前缀延长时设置流内 `used_pending`，之后得到 FOUND 或 NO_SNI 的报文计 `quic_gap_recovered`。同包乱序也可恢复，跨包恢复可同时计入 `quic_reassembled`。完整重传覆盖后段而未借助它延长前缀时，不据此设置 `used_pending`。
 - 管理端的 `meta.by_quic` 只汇总通过用户和字节筛选的未知 UDP/443，按上述四个细分值、`no_sni`、QUIC 的 `domain_miss` 和 `unavailable` 互斥分组，统计早于 `--top`。无细分信息的旧版 `no_evidence` 归入 `unavailable`。该分组描述解析证据，不能作为 QUIC 协议或具体应用判定。
 - 保留 conntrack 重载主模块时不追溯旧证据。早期模块已写结束原因但没有无 SNI 标志的终态连接，在来源为零时会显示 `no_evidence`，在线和摘链输出相同。跨版本比较只统计新连接。
 - 识别库仅收发低 16 位。等待时保留已记录的证据。未命中终态清除预算和低 16 位，保留诊断信息。命中清除整个状态字。终态后的清理和迟到的域名结果均不能改写诊断。诊断字段不参与应用判定、加速准入或事件编码。在线诊断随 DPI 编译，独立于摘链接口和采样开关。
@@ -1589,9 +1590,10 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
    - 只识别 QUIC long header Initial，要求 fixed bit 置位，version 为 `0x00000001`，DCID 长度为 1..20。
    - 使用 QUIC v1 Initial salt 派生 client initial secret，并依赖内核 crypto 的 `hmac(sha256)`、`ecb(aes)` header protection 和 `gcm(aes)` payload 解密。
    - 解密 Initial payload 后解析 CRYPTO frame 中的 TLS ClientHello SNI。
-   - 使用 per-CPU QUIC cache 缓存连续 CRYPTO stream 数据。与 TCP TLS 缓存一样，attach 和 detach 只访问当前 CPU。跨 CPU 处理连续分段时可能缺少前缀，此时不能用域名未命中推断规则缺失。[隔离复测方法](tests/dpi/README.md#quic-cpu)。
+   - 每 CPU 64 个 QUIC 缓存槽，保存后 4 秒超时，attach 和 detach 只访问当前 CPU。换核时可能找不到已存的分段，此时不能用域名未命中推断规则缺失。[隔离复测方法](tests/dpi/README.md#quic-cpu)。
    - QUIC cache key 包含地址族、源/目的地址及端口、版本和 DCID；attach 查重与 detach 查找都必须校验地址族。
-   - CRYPTO stream 只缓存从 offset 0 开始的连续前缀；offset 大于当前连续长度的片段不会作为稀疏片段保存。
+   - `natflow_l7_quic_stream` 只把从偏移 0 开始的连续前缀 `[0, len)` 交给 TLS。另存最多 8 个有序、互不相交且不相邻的后段区间，末尾不超过 `len + 4096`。前缀为空时也允许缓存后段。区间和前缀共用一个按最高已收末尾扩展的缓冲区，总上限 32 KiB。区间间隙不可读。attach 成功时将缓冲区所有权交给缓存，detach 命中时交回解析器，失败和终态路径由当前持有方释放。
+   - 先校验偏移与长度。总大小越界或已存重叠字节冲突时返回解析失败。跳过超窗后段和无法合并的第 9 个区间，不为它们扩容。其余后段合并相邻或重叠区间，补齐缺口时同步推进连续前缀。同一 Initial 内和跨 Initial 共用此逻辑。检测预算、缓存键及会话布局不变。
    - 只处理当前 UDP datagram 中解析出的第一个 QUIC packet，不遍历 coalesced datagram 中后续 packet。
    - packet number reconstruction 简化为把解保护后的截断 packet number 当完整 packet number 使用，适合常见首包，不覆盖所有 Initial 重传/高 packet number 场景。
    - QUIC frame parser 只跳过 PADDING、PING、ACK/ACK_ECN，并解析 CRYPTO；遇到其他 frame 会结束本次 SNI 探测。

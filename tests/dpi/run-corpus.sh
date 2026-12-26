@@ -872,7 +872,7 @@ check_conntrack()
 	expect_conntrack_dpi "$base" 46103 0 0 pending
 	write_ctl events_clear
 	for counter in cache_saved cache_hit cache_miss crypto_gap crypto_nomem \
-		cache_store_failed non_initial_stop reassembled need_more; do
+		cache_store_failed non_initial_stop reassembled need_more gap_recovered gap_skipped; do
 		[ "$(field quic_$counter)" = 0 ] || fail "events_clear did not reset quic_$counter"
 	done
 	inject_case udp original 46103 00 "$base"

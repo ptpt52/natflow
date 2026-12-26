@@ -153,6 +153,8 @@ static const char *const natflow_dpi_quic_names[NATFLOW_L7_QUIC_EV_COUNT] = {
 	[NATFLOW_L7_QUIC_EV_NON_INITIAL_STOP] = "non_initial_stop",
 	[NATFLOW_L7_QUIC_EV_REASSEMBLED] = "reassembled",
 	[NATFLOW_L7_QUIC_EV_NEED_MORE] = "need_more",
+	[NATFLOW_L7_QUIC_EV_GAP_RECOVERED] = "gap_recovered",
+	[NATFLOW_L7_QUIC_EV_GAP_SKIPPED] = "gap_skipped",
 };
 
 void natflow_dpi_quic_count(unsigned int events)
