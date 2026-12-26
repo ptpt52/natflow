@@ -920,6 +920,7 @@ echo 'add acl=<id>,<act>,<host>' >/dev/hostacl_ctl
 - 可选 ipset 过滤集合名：`host_acl_rule<id>_ipv4`、`host_acl_rule<id>_ipv6`、`host_acl_rule<id>_mac`。
 - 筛选源地址时，当前地址族的 IP 集合和 MAC 集合任一命中即可继续匹配 host。两种集合均不存在时只匹配 host。
 - Host ACL 依赖 URL logger 解析，排障时先开启 `/proc/sys/urllogger_store/enable`。
+- URL logger、Host ACL 和 DPI 共用的 HTTP 解析器只在请求头中查找 `Host`。第一个空行之后的正文不提供主机名。
 - Host ACL 使用解析出的最小 host 视图执行；即使 URL store 记录分配失败，也会尽量执行 ACL 动作，但不会生成对应 `/dev/natflow_urllogger_queue` 记录。
 
 <a id="url"></a>

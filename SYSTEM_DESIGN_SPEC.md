@@ -1563,7 +1563,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 6. 解析 HTTP：
    - 方法只识别 `GET `、`POST `、`HEAD `。
    - URI 必须以 `/` 开头。
-   - 查找 `Host:` 头。
+   - 逐行查找 `Host:` 头。遇到第一个空行（CRLF 或 LF）停止，正文中的同名文本不进入 URL、Host ACL 或 DPI 的主机名匹配。
    - 记录 host + URI。
    - 不识别 absolute-form URI、CONNECT、HTTP/2 cleartext 或其他 HTTP 方法。
    - 会剥离合法十进制 `:port`，但不支持 IPv6 literal Host，不做 IDNA/punycode 转换。

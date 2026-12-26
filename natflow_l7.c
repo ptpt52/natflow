@@ -2812,6 +2812,9 @@ static int natflow_l7_http_fields_parse(unsigned char *data, int data_len,
 	do {
 		if (i + 5 > p_len)
 			return -1;
+		/* Stop at the empty line before the request body. */
+		if (p[i] == '\n' || (p[i] == '\r' && p[i + 1] == '\n'))
+			return 0;
 		if ((p[i] == 'H' || p[i] == 'h') &&
 		        (p[i + 1] == 'o' || p[i + 1] == 'O') &&
 		        (p[i + 2] == 's' || p[i + 2] == 'S') &&
