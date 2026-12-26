@@ -1546,6 +1546,30 @@ python3 tools/natflow-dpi-unknown.py --ssh root@192.168.16.1 --min-bytes 65536 -
 
 获取新字段需要更新主模块 `natflow.ko`、设备上的 `natflow-dpi-usage` 和管理端脚本。识别库可继续使用 v5。旧版工具会忽略不认识的附加字段。
 
+<a id="dpi-quic-events"></a>
+
+**定位 QUIC 分段问题。** 更新主模块后，在路由器上间隔一段时间读两次以下计数，比较增量即可。识别库和流量工具均无需为这些计数升级。
+
+```sh
+grep '^quic_' /dev/natflow_dpi_ctl
+```
+
+只统计 DPI 参与域名检测的原方向 UDP/443 报文，包括最终识别成功的连接。每个报文在每一项最多计一次，各项可重叠。按报文观察解析过程，不能直接换算成未知连接数、字节数或识别率。写入 `events_clear` 会同时清空这些计数和原有事件、分类计数，保留等待中的连接和分段缓存。
+
+| 计数 | 含义 |
+| --- | --- |
+| `quic_need_more` | 解析器还需要更多数据才能取得结果 |
+| `quic_cache_saved` | 保存了连续的 CRYPTO 前缀，等待续包。重复保存也会计数 |
+| `quic_cache_hit` | 当前 Initial 取到了之前保存的前缀 |
+| `quic_cache_miss` | 连接先前已记录 `incomplete`，仍在做域名检测，本次 Initial 未取到前缀。首次查空不计 |
+| `quic_crypto_gap` | 至少一段 CRYPTO 的起始偏移大于当前连续前缀长度。先看到后段也会触发 |
+| `quic_crypto_nomem` | 拼接 CRYPTO 数据时申请内存失败 |
+| `quic_cache_store_failed` | 有可保存的前缀，但缓存未接收，例如缓存槽已满 |
+| `quic_non_initial_stop` | 已记录 `incomplete` 后遇到 `no_initial`，结束本连接的域名检测。报文规则仍可继续 |
+| `quic_reassembled` | 命中缓存后取得 SNI 或确认完整握手没有 SNI，未必命中应用 |
+
+`quic_cache_miss` 和 `quic_crypto_gap` 同时增长时，先核对接收 CPU、缓存时限和连接 ID。仅凭全局计数无法确定两者发生在同一条连接上。只有缺口增长时，可优先检查后段先到和中间缺段。等待中的连接若再无首部可解析的报文，也可能直接耗尽预算。排查具体未知流量仍使用上面的 `meta.by_quic`。
+
 **升级后用新连接核对诊断。** 旧主模块已经结束检测的连接会保留原有状态。若旧版记录了结束原因和 `dpi_miss=none`，却没有记录无 SNI 标志，新主模块读取时会显示 `no_evidence`，后续摘链样本也沿用该结果。升级不会回放握手。评估新版时应排除升级前已存在的连接。
 
 识别库 v3、v4、v5 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。

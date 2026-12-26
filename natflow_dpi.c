@@ -142,6 +142,34 @@ static atomic64_t natflow_dpi_context_cleared_acct_limit;
 static atomic64_t natflow_dpi_context_aborted;
 static atomic64_t natflow_dpi_proto_no_session;
 static atomic64_t natflow_dpi_proto_app_exists;
+static atomic64_t natflow_dpi_quic_events[NATFLOW_L7_QUIC_EV_COUNT];
+static const char *const natflow_dpi_quic_names[NATFLOW_L7_QUIC_EV_COUNT] = {
+	[NATFLOW_L7_QUIC_EV_CACHE_SAVED] = "cache_saved",
+	[NATFLOW_L7_QUIC_EV_CACHE_HIT] = "cache_hit",
+	[NATFLOW_L7_QUIC_EV_CACHE_MISS] = "cache_miss",
+	[NATFLOW_L7_QUIC_EV_CRYPTO_GAP] = "crypto_gap",
+	[NATFLOW_L7_QUIC_EV_CRYPTO_NOMEM] = "crypto_nomem",
+	[NATFLOW_L7_QUIC_EV_CACHE_STORE_FAILED] = "cache_store_failed",
+	[NATFLOW_L7_QUIC_EV_NON_INITIAL_STOP] = "non_initial_stop",
+	[NATFLOW_L7_QUIC_EV_REASSEMBLED] = "reassembled",
+	[NATFLOW_L7_QUIC_EV_NEED_MORE] = "need_more",
+};
+
+void natflow_dpi_quic_count(unsigned int events)
+{
+	BUILD_BUG_ON(NATFLOW_L7_QUIC_EV_COUNT > sizeof(events) * 8);
+	if (READ_ONCE(natflow_dpi_state) != NATFLOW_DPI_STATE_ENABLED)
+		return;
+	while (events) {
+		unsigned int bit = __ffs(events);
+
+		if (bit >= NATFLOW_L7_QUIC_EV_COUNT)
+			break;
+		atomic64_inc(&natflow_dpi_quic_events[bit]);
+		events &= events - 1;
+	}
+}
+
 
 static bool natflow_dpi_commit_app(struct nf_conn *ct,
                                    const struct natflow_dpi_hit *app,
@@ -317,6 +345,8 @@ static void natflow_dpi_counters_clear(void)
 	atomic64_set(&natflow_dpi_context_aborted, 0);
 	atomic64_set(&natflow_dpi_proto_no_session, 0);
 	atomic64_set(&natflow_dpi_proto_app_exists, 0);
+	for (i = 0; i < NATFLOW_L7_QUIC_EV_COUNT; i++)
+		atomic64_set(&natflow_dpi_quic_events[i], 0);
 	for (i = 0; i <= NATFLOW_DPI_EVENT_SOURCE_MAX; i++) {
 		atomic64_set(&natflow_dpi_source_matches[i], 0);
 		atomic64_set(&natflow_dpi_source_events[i], 0);
@@ -592,6 +622,9 @@ static int natflow_dpi_ctl_show(struct seq_file *m, void *v)
 	           (unsigned long long)atomic64_read(&natflow_dpi_context_aborted),
 	           (unsigned long long)atomic64_read(&natflow_dpi_proto_no_session),
 	           (unsigned long long)atomic64_read(&natflow_dpi_proto_app_exists));
+	for (i = 0; i < NATFLOW_L7_QUIC_EV_COUNT; i++)
+		seq_printf(m, "quic_%s=%llu\n", natflow_dpi_quic_names[i],
+		           (unsigned long long)atomic64_read(&natflow_dpi_quic_events[i]));
 	natflow_dpi_provider_show(m);
 	for (i = NATFLOW_DPI_EVENT_SOURCE_HTTP; i <= NATFLOW_DPI_EVENT_SOURCE_MAX; i++) {
 		seq_printf(m, "matches_%s=%llu\nevents_%s=%llu\n",

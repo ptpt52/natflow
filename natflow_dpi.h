@@ -290,6 +290,7 @@ extern int natflow_dpi_init(void);
 extern void natflow_dpi_exit(void);
 extern unsigned int natflow_dpi_category_by_id(unsigned int app_id);
 extern int natflow_dpi_consumer_enabled(void);
+extern void natflow_dpi_quic_count(unsigned int events);
 extern bool natflow_dpi_should_abort(void);
 extern int natflow_dpi_library_loaded(void);
 extern unsigned int natflow_dpi_packet_view_pull_len(unsigned int consumer_mask,

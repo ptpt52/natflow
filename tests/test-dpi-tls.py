@@ -20,14 +20,16 @@ model = r"""
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t u64;
+#define BIT(n) (1U << (n))
 #define min_t(t,a,b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
-#define kmalloc(n, flags) malloc(n)
+static bool fail_alloc;
+#define kmalloc(n, flags) (fail_alloc ? NULL : malloc(n))
 #define kfree(p) free(p)
 """
 model += header[header.index("enum natflow_l7_tls_search_result {"):header.index("struct natflow_l7_data_view {")]
 model += common[common.index("static inline unsigned short get_byte2("):common.index("static inline void set_byte1(")]
 model += next(line for line in header.splitlines() if line.startswith("#define NATFLOW_L7_QUIC_MAX_CID_LEN ")) + "\n"
-model += header[header.index("struct natflow_l7_quic_initial_info {"):header.index("extern ssize_t natflow_l7_copy_host_tolower")]
+model += header[header.index("enum natflow_l7_quic_event {"):header.index("extern ssize_t natflow_l7_copy_host_tolower")]
 model += "\n".join(line for line in source.splitlines() if line.startswith("#define NATFLOW_L7_QUIC_")) + "\n"
 model += source[source.index("static inline int natflow_l7_has_bytes("):source.index("static inline int natflow_l7_is_digit(")]
 model += source[source.index("static inline int natflow_l7_tls_has_bytes("):source.index("#define NATFLOW_L7_DNS_POINTER_MAX")]
@@ -48,17 +50,36 @@ static void check(const unsigned char *record, unsigned size, int expected)
         free(data);
     }
 }
-static int frames(const unsigned char *data, unsigned size)
+static int frames_with_events(const unsigned char *data, unsigned size, unsigned *events)
 {
     unsigned char *stream = NULL, *host = NULL;
     unsigned used = 0;
     int len = 0;
-    int result = natflow_l7_quic_crypto_frames_search(data, size, &stream, &used, &host, &len);
+    int result = natflow_l7_quic_crypto_frames_search(data, size, &stream, &used, &host, &len, events);
     free(stream);
+    return result;
+}
+static int frames(const unsigned char *data, unsigned size)
+{
+    unsigned events = 0;
+    int result = frames_with_events(data, size, &events);
+    assert(!events);
     return result;
 }
 int main(void)
 {
+    /* Two out-of-order CRYPTO frames in one datagram set one bit. */
+    const unsigned char gaps[] = {6, 2, 1, 0, 6, 3, 1, 0};
+    const unsigned char prefix[] = {6, 0, 1, 1};
+    unsigned events = BIT(NATFLOW_L7_QUIC_EV_CACHE_MISS);
+    assert(frames_with_events(gaps, sizeof(gaps), &events) == NATFLOW_L7_TLS_SEARCH_NEED_MORE);
+    assert(events == (BIT(NATFLOW_L7_QUIC_EV_CACHE_MISS) | BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP)));
+    events = 0;
+    fail_alloc = true;
+    assert(frames_with_events(prefix, sizeof(prefix), &events) == NATFLOW_L7_TLS_SEARCH_MALFORMED);
+    assert(events == BIT(NATFLOW_L7_QUIC_EV_CRYPTO_NOMEM));
+    fail_alloc = false;
+    assert(frames(prefix, sizeof(prefix)) == NATFLOW_L7_TLS_SEARCH_NEED_MORE);
     struct natflow_l7_quic_initial_info info;
     /* A v1 header with two CIDs, no token, and a 20-byte packet body. */
     unsigned char packet[32] = {0xc0, 0, 0, 0, 1, 2, 0xaa, 0xbb, 1, 0xcc, 0, 20};

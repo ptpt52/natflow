@@ -684,7 +684,7 @@ enum natflow_l7_tls_search_result natflow_l7_quic_initial_sni_search(const unsig
         unsigned char **crypto_data,
         unsigned int *crypto_len,
         unsigned char **host,
-        int *host_len)
+        int *host_len, unsigned int *events)
 {
 	struct natflow_l7_quic_crypto_ctx *ctx;
 	unsigned char *packet;
@@ -750,7 +750,7 @@ enum natflow_l7_tls_search_result natflow_l7_quic_initial_sni_search(const unsig
 	memzero_explicit(ctx->nonce, sizeof(ctx->nonce));
 
 	return natflow_l7_quic_crypto_frames_search(payload, payload_len,
-	        crypto_data, crypto_len, host, host_len);
+	        crypto_data, crypto_len, host, host_len, events);
 
 malformed:
 	memzero_explicit(ctx->key, sizeof(ctx->key));
@@ -1182,15 +1182,49 @@ static int natflow_l7_quic_header(struct natflow_l7_packet_view *view,
 	return ret;
 }
 
-static void natflow_l7_quic_result(struct natflow_l7_packet_view *view,
-                                   enum natflow_l7_tls_search_result result)
+static bool natflow_l7_quic_waiting(const natflow_t *nf)
 {
-	if (result == NATFLOW_L7_TLS_SEARCH_NO_SNI)
+	return nf && (READ_ONCE(nf->status) & NF_FF_QUIC_DIAG_MASK) ==
+	       (NATFLOW_L7_QUIC_INCOMPLETE << NF_FF_QUIC_DIAG_SHIFT);
+}
+
+static unsigned int natflow_l7_quic_lookup_events(const natflow_t *nf,
+        const unsigned char *cached)
+{
+	if (cached)
+		return BIT(NATFLOW_L7_QUIC_EV_CACHE_HIT);
+	/* A first Initial normally has no cached prefix. */
+	return natflow_l7_quic_waiting(nf) ? BIT(NATFLOW_L7_QUIC_EV_CACHE_MISS) : 0;
+}
+
+static void natflow_l7_quic_report(const struct natflow_l7_packet_view *view,
+                                   const natflow_t *nf, unsigned int events)
+{
+#if defined(CONFIG_NATFLOW_DPI)
+	if (!(view->consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN) ||
+	        view->direction != NATFLOW_L7_DIR_ORIGINAL)
+		return;
+	if (view->quic_diag == NATFLOW_L7_QUIC_NO_INITIAL && natflow_l7_quic_waiting(nf))
+		events |= BIT(NATFLOW_L7_QUIC_EV_NON_INITIAL_STOP);
+	if (events)
+		natflow_dpi_quic_count(events);
+#endif
+}
+
+static void natflow_l7_quic_result(struct natflow_l7_packet_view *view,
+                                   enum natflow_l7_tls_search_result result, unsigned int *events)
+{
+	if ((*events & BIT(NATFLOW_L7_QUIC_EV_CACHE_HIT)) &&
+	        (result == NATFLOW_L7_TLS_SEARCH_FOUND || result == NATFLOW_L7_TLS_SEARCH_NO_SNI))
+		*events |= BIT(NATFLOW_L7_QUIC_EV_REASSEMBLED);
+	if (result == NATFLOW_L7_TLS_SEARCH_NO_SNI) {
 		view->flags |= NATFLOW_L7_PACKET_F_NO_SNI;
-	else if (result == NATFLOW_L7_TLS_SEARCH_NEED_MORE)
+	} else if (result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
+		*events |= BIT(NATFLOW_L7_QUIC_EV_NEED_MORE);
 		view->quic_diag = NATFLOW_L7_QUIC_INCOMPLETE;
-	else if (result != NATFLOW_L7_TLS_SEARCH_FOUND)
+	} else if (result != NATFLOW_L7_TLS_SEARCH_FOUND) {
 		view->quic_diag = NATFLOW_L7_QUIC_PARSE_FAILED;
+	}
 }
 
 static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
@@ -1200,7 +1234,8 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	enum natflow_l7_tls_search_result sni_result;
 	unsigned char *host = NULL;
 	unsigned char *crypto_data = NULL;
-	natflow_t *nf = NULL;
+	natflow_t *nf;
+	unsigned int events = 0;
 	struct iphdr *iph;
 	void *l4;
 	unsigned int crypto_len = 0;
@@ -1218,6 +1253,7 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	iph = ip_hdr(skb);
 	l4 = (void *)iph + iph->ihl * 4;
 
+	nf = natflow_session_get(view->ct);
 	udp_len = ntohs(UDPH(l4)->len);
 	if (udp_len <= sizeof(struct udphdr)) {
 		view->quic_diag = NATFLOW_L7_QUIC_NO_INITIAL;
@@ -1235,25 +1271,28 @@ static noinline unsigned int natflow_l7_quic4(NATFLOW_L7_HOOK_ARGS,
 	if (natflow_l7_quic_header(view, data, data_len, &quic_info))
 		goto skip;
 
-	nf = natflow_session_get(view->ct);
 	if (nf && !(nf->status & NF_FF_L7_USE))
 		simple_set_bit(NF_FF_L7_USE_BIT, &nf->status);
 
 	crypto_data = natflow_l7_quic_cache_detach(iph->saddr, UDPH(l4)->source,
 	              iph->daddr, UDPH(l4)->dest, &quic_info, &crypto_len);
+	events = natflow_l7_quic_lookup_events(nf, crypto_data);
 	sni_result = natflow_l7_quic_initial_sni_search(data, &quic_info,
 	             &crypto_data,
 	             &crypto_len,
-	             &host, &host_len);
-	natflow_l7_quic_result(view, sni_result);
+	             &host, &host_len, &events);
+	natflow_l7_quic_result(view, sni_result, &events);
 	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
 		if (crypto_data != NULL && crypto_len > 0 &&
 		        natflow_l7_quic_cache_attach(iph->saddr, UDPH(l4)->source,
 		                                     iph->daddr, UDPH(l4)->dest,
 		                                     &quic_info, crypto_data, crypto_len) == 0) {
+			events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_SAVED);
 			crypto_data = NULL;
 			goto done;
 		}
+		if (crypto_data && crypto_len)
+			events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_STORE_FAILED);
 		kfree(crypto_data);
 		crypto_data = NULL;
 	}
@@ -1271,6 +1310,7 @@ skip:
 	                         natflow_l7_host_consumer_mask(view->consumer_mask));
 
 done:
+	natflow_l7_quic_report(view, nf, events);
 	kfree(crypto_data);
 	return ret;
 }
@@ -1282,7 +1322,8 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	enum natflow_l7_tls_search_result sni_result;
 	unsigned char *host = NULL;
 	unsigned char *crypto_data = NULL;
-	natflow_t *nf = NULL;
+	natflow_t *nf;
+	unsigned int events = 0;
 	struct ipv6hdr *ip6h;
 	void *l4;
 	unsigned int crypto_len = 0;
@@ -1300,6 +1341,7 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	ip6h = ipv6_hdr(skb);
 	l4 = (void *)ip6h + sizeof(struct ipv6hdr);
 
+	nf = natflow_session_get(view->ct);
 	udp_len = ntohs(UDPH(l4)->len);
 	if (udp_len <= sizeof(struct udphdr)) {
 		view->quic_diag = NATFLOW_L7_QUIC_NO_INITIAL;
@@ -1317,25 +1359,28 @@ static noinline unsigned int natflow_l7_quic6(NATFLOW_L7_HOOK_ARGS,
 	if (natflow_l7_quic_header(view, data, data_len, &quic_info))
 		goto skip;
 
-	nf = natflow_session_get(view->ct);
 	if (nf && !(nf->status & NF_FF_L7_USE))
 		simple_set_bit(NF_FF_L7_USE_BIT, &nf->status);
 
 	crypto_data = natflow_l7_quic_cache_detach6(&ip6h->saddr, UDPH(l4)->source,
 	              &ip6h->daddr, UDPH(l4)->dest, &quic_info, &crypto_len);
+	events = natflow_l7_quic_lookup_events(nf, crypto_data);
 	sni_result = natflow_l7_quic_initial_sni_search(data, &quic_info,
 	             &crypto_data,
 	             &crypto_len,
-	             &host, &host_len);
-	natflow_l7_quic_result(view, sni_result);
+	             &host, &host_len, &events);
+	natflow_l7_quic_result(view, sni_result, &events);
 	if (sni_result == NATFLOW_L7_TLS_SEARCH_NEED_MORE) {
 		if (crypto_data != NULL && crypto_len > 0 &&
 		        natflow_l7_quic_cache_attach6(&ip6h->saddr, UDPH(l4)->source,
 		                                      &ip6h->daddr, UDPH(l4)->dest,
 		                                      &quic_info, crypto_data, crypto_len) == 0) {
+			events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_SAVED);
 			crypto_data = NULL;
 			goto done;
 		}
+		if (crypto_data && crypto_len)
+			events |= BIT(NATFLOW_L7_QUIC_EV_CACHE_STORE_FAILED);
 		kfree(crypto_data);
 		crypto_data = NULL;
 	}
@@ -1353,6 +1398,7 @@ skip:
 	                         natflow_l7_host_consumer_mask(view->consumer_mask));
 
 done:
+	natflow_l7_quic_report(view, nf, events);
 	kfree(crypto_data);
 	return ret;
 }
@@ -3360,7 +3406,7 @@ enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const uns
         unsigned char **crypto_data,
         unsigned int *crypto_len,
         unsigned char **host,
-        int *host_len)
+        int *host_len, unsigned int *events)
 {
 	enum natflow_l7_tls_search_result sni_result = NATFLOW_L7_TLS_SEARCH_NEED_MORE;
 	unsigned int offset = 0;
@@ -3394,7 +3440,10 @@ enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const uns
 			merge_ret = natflow_l7_quic_crypto_data_merge(crypto_data, crypto_len, crypto_offset,
 			            data + offset, (unsigned int)crypto_frame_len);
 			offset += (unsigned int)crypto_frame_len;
+			if (merge_ret == -ENOMEM)
+				*events |= BIT(NATFLOW_L7_QUIC_EV_CRYPTO_NOMEM);
 			if (merge_ret == -EAGAIN) {
+				*events |= BIT(NATFLOW_L7_QUIC_EV_CRYPTO_GAP);
 				has_crypto = 1;
 				continue;
 			}

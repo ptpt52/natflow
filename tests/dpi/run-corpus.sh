@@ -864,11 +864,17 @@ check_conntrack()
 	check_udp443 "$((base + 2))" c00000000008010203040506070800 no_initial
 	check_udp443 "$((base + 3))" d06b3343cf08010203040506070800 unsupported_version
 	check_udp443 "$((base + 4))" c00000000108010203040506070800 parse_failed
+	[ "$(field quic_cache_miss)" = 0 ] && [ "$(field quic_non_initial_stop)" = 0 ] ||
+		fail "a first datagram was counted as a failed continuation"
 	# Clearing events preserves the wait. Disabling DPI ends it lazily,
 	# even when the classifier stays loaded, without rearming on enable.
 	inject_case udp original 46103 00 "$base"
 	expect_conntrack_dpi "$base" 46103 0 0 pending
 	write_ctl events_clear
+	for counter in cache_saved cache_hit cache_miss crypto_gap crypto_nomem \
+		cache_store_failed non_initial_stop reassembled need_more; do
+		[ "$(field quic_$counter)" = 0 ] || fail "events_clear did not reset quic_$counter"
+	done
 	inject_case udp original 46103 00 "$base"
 	expect_conntrack_dpi "$base" 46103 0 0 pending
 	write_ctl enable=0

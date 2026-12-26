@@ -129,6 +129,20 @@ struct natflow_l7_host_view {
 	struct natflow_l7_data_view uri;
 };
 
+/* Bits in a packet-local observation mask. A datagram may set several. */
+enum natflow_l7_quic_event {
+	NATFLOW_L7_QUIC_EV_CACHE_SAVED,
+	NATFLOW_L7_QUIC_EV_CACHE_HIT,
+	NATFLOW_L7_QUIC_EV_CACHE_MISS,
+	NATFLOW_L7_QUIC_EV_CRYPTO_GAP,
+	NATFLOW_L7_QUIC_EV_CRYPTO_NOMEM,
+	NATFLOW_L7_QUIC_EV_CACHE_STORE_FAILED,
+	NATFLOW_L7_QUIC_EV_NON_INITIAL_STOP,
+	NATFLOW_L7_QUIC_EV_REASSEMBLED,
+	NATFLOW_L7_QUIC_EV_NEED_MORE,
+	NATFLOW_L7_QUIC_EV_COUNT,
+};
+
 struct natflow_l7_quic_initial_info {
 	unsigned int version;
 	unsigned int packet_len;
@@ -201,13 +215,13 @@ extern enum natflow_l7_tls_search_result natflow_l7_quic_initial_sni_search(cons
         unsigned char **crypto_data,
         unsigned int *crypto_len,
         unsigned char **host,
-        int *host_len);
+        int *host_len, unsigned int *events);
 extern enum natflow_l7_tls_search_result natflow_l7_quic_crypto_frames_search(const unsigned char *data,
         unsigned int data_len,
         unsigned char **crypto_data,
         unsigned int *crypto_len,
         unsigned char **host,
-        int *host_len);
+        int *host_len, unsigned int *events);
 extern int natflow_l7_quic_cache_attach(__be32 src_ip,
                                         __be16 src_port,
                                         __be32 dst_ip,

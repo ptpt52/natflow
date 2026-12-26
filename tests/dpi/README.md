@@ -245,6 +245,20 @@ Sender affinity is only a proxy for the receive CPU on this veth setup.
 | Same CPU | 4 | 3 |
 | Split across CPUs with separate fragment caches | 0 | 0 |
 
+For each fresh pair, check the [QUIC counters](../../README.md#dpi-quic-events).
+The first Initial increments `quic_need_more` and `quic_cache_saved` once.
+The second on the same CPU increments `quic_cache_hit` and
+`quic_reassembled`. On a different CPU with an empty cache, expect one
+`quic_cache_miss` and one `quic_crypto_gap` instead. A second fragment alone
+on a fresh tuple increments the gap counter without a cache miss. Replace
+the second fragment with a short datagram to exercise `quic_non_initial_stop`.
+
+On one idle vCPU with an empty cache, send just the first fragment on 65
+different tuples in less than four seconds. Expect 64 saves, one
+`quic_cache_store_failed` and no `quic_crypto_nomem`. Clear events between
+the two fragments of a separate pair to verify that counters reset while
+the cached first fragment can still be consumed.
+
 Expect two ChatGPT matches and one OpenAI API match on the same CPU.
 The split result documents a current limitation. Single-datagram handshakes
 and handshakes with the complete SNI in the first datagram do not exercise it.
