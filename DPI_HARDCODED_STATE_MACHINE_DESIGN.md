@@ -395,7 +395,7 @@ RDP、SOCKS 和 WhatsApp 使用认领状态。主模块在连接锁内合并识�
 - terminal、excluded、transport end 或预算耗尽后清理瞬态 context 并设置对应 done。
 - URL consumer 与 DPI consumer 继续独立；URL 失败或关闭不能结束 DPI。
 - `app_id` 非零后 DPI 终态，不再重新识别或覆盖。
-- disable 只影响后续 active consumer，不扫描全局 conntrack，不清理已有连接。
+- disable 不扫描 conntrack。关闭期间，下一包经过 L7 时结束已有 DPI 等待并保留已提交的分类。清空事件不结束等待。
 
 ## 10. 历史实施记录
 

@@ -85,8 +85,10 @@ sudo tests/dpi/run-corpus.sh --ipv6 --conntrack
 
 The test reads a connection created with DPI disabled, follows an unknown UDP
 flow from `pending` to `unknown`, and checks the app and category IDs for STUN
-and YouTube. It verifies that a match survives clearing events and disabling
-DPI. It also checks independent opens, invalid input, a one-byte read, mode
+and YouTube. Clearing events preserves a pending flow. The next packet while
+DPI is disabled ends its wait with `aborted`, and re-enabling DPI keeps that
+result. Existing matches survive both operations. The test also checks
+independent opens, invalid input, a one-byte read, mode
 changes during a scan and after EOF, and repeated scans on the same fd.
 Only extended rows include `user_ip` and `upload_dir`. Unknown rows also
 report [the detection outcome](../../README.md#dpi-unknown). The test checks

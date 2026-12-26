@@ -34,7 +34,7 @@
 - DPI 瞬态状态为 8 字节，`app_id` 后的 12 字节尾部还含 `ff_fail_second`。清理 DPI 状态不得覆写快表重试时间。追加字段前必须验证 shared conntrack extension 布局，失败时不能注册 DPI/L7 hook。
 - L7 入口必须先调用 `natflow_session_in()` 统一确保 URL/DPI 终态有 `natflow_t.status` 可写；已 confirm 且没有 natflow session 的 flow 仍不能安全追加扩展，必须 fail-open 跳过 L7 解析，不能退回无状态 DPI/URL 事件。
 - writer 顺序保持为：写结果、写对应 consumer terminal done bit、所有 active consumer 均 done 后清 busy bit 并设置 `IPS_NATFLOW_L7_HANDLED` L7_SKIP 派生 hint。
-- 运行时 URL/DPI enable 只改变后续数据包看到的 active consumer；不得为配置变化增加 conntrack 全表扫描、强制 terminal 或 owner bit 清理。分类需要配置启用且已注册识别库，已标记连接允许自然终态或保留状态直到 conntrack 生命周期结束。
+- URL/DPI 开关不扫描连接表。检查关闭 DPI 后存量等待在下一包经过 L7 时结束，保留已有分类和独立 URL/ACL 等待。`events_clear` 暂停期间不得因此结束 DPI 等待。
 - 已设置 `IPS_NATFLOW_L7_HANDLED` 的连接不因 enable 变化重新武装。
 - reply 准入前必须让 packet view 携带 conntrack direction，并提供方向感知的 client/server port 语义；不能在 reply 包上继续把 `dport` 当服务端口。
 - 原生协议机器的方向约束必须由固定 dispatcher 分支明确编码。允许任一方向提供证据的机器不能因单个方向未命中而让整个 DPI packet consumer 提前终态；要求双向事实的机器必须使用有界、单调、幂等状态转换。

@@ -2391,10 +2391,10 @@ static unsigned int natflow_l7_hook_common(NATFLOW_L7_HOOK_ARGS,
         unsigned int pf)
 {
 #if defined(CONFIG_NATFLOW_DPI)
-	/* No table walk on unload. Release a pending wait on its next packet.
+	/* Release a pending wait on the next packet after disable or unload.
 	 * Leave any URL/ACL work to the regular consumer below.
 	 */
-	if (unlikely(!natflow_dpi_library_loaded())) {
+	if (unlikely(natflow_dpi_should_abort())) {
 		enum ip_conntrack_info ctinfo;
 		struct nf_conn *ct = nf_ct_get(skb, &ctinfo);
 		natflow_t *nf = ct ? natflow_session_get(ct) : NULL;

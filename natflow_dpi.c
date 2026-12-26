@@ -29,6 +29,7 @@
 enum natflow_dpi_state {
 	NATFLOW_DPI_STATE_DISABLED = 0,
 	NATFLOW_DPI_STATE_ENABLED = 1,
+	NATFLOW_DPI_STATE_CLEARING,
 };
 
 #define NATFLOW_DPI_EVENT_TIMESTAMP_NOW ((u64)((jiffies - INITIAL_JIFFIES) / HZ))
@@ -327,7 +328,7 @@ static void natflow_dpi_events_clear(void)
 	unsigned int state = READ_ONCE(natflow_dpi_state);
 
 	/* Producers run from Netfilter hooks; drain them before resetting counters. */
-	WRITE_ONCE(natflow_dpi_state, NATFLOW_DPI_STATE_DISABLED);
+	WRITE_ONCE(natflow_dpi_state, NATFLOW_DPI_STATE_CLEARING);
 	synchronize_net();
 	natflow_dpi_event_purge();
 	natflow_dpi_counters_clear();
@@ -364,6 +365,15 @@ int natflow_dpi_consumer_enabled(void)
 {
 	return READ_ONCE(natflow_dpi_state) == NATFLOW_DPI_STATE_ENABLED &&
 	       natflow_dpi_library_loaded();
+}
+
+bool natflow_dpi_should_abort(void)
+{
+	unsigned int state = READ_ONCE(natflow_dpi_state);
+
+	/* events_clear pauses producers without ending pending flows. */
+	return state != NATFLOW_DPI_STATE_CLEARING &&
+	       (state == NATFLOW_DPI_STATE_DISABLED || !natflow_dpi_library_loaded());
 }
 
 static bool natflow_dpi_resolve(const struct natflow_dpi_ops *ops, u32 id,

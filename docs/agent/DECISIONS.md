@@ -190,7 +190,7 @@ DPI 能力采用有界 L7 detector 框架：
 - 可以调整内部文件和函数名，但不能破坏当前 URL/Host ACL 命令、sysctl 路径或事件格式。
 - URL queue 已从旧 CSV ABI 迁移到 `/dev/natflow_urllogger_queue` 二进制 ABI；后续审查以源码、`README.md` 和 `SYSTEM_DESIGN_SPEC.md` 的当前 ABI 为准。
 
-## ADR-0004：L7 配置变化不清理已标记连接
+## ADR-0004：L7 配置变化不扫描连接表
 
 日期：2026-07-18
 
@@ -203,10 +203,10 @@ DPI enable、ruleset commit/clear 和 URL consumer enable 变化后，可以通�
 ### 决策
 
 - 运行时配置变化只控制后续数据包看到的 active consumer 和 active ruleset。
-- 不为 enable、rules commit、rules clear 或模块退出枚举 conntrack，不强制退出、补写 terminal 或清理已经标记的连接。
+- 配置写入不枚举 conntrack，也不直接改写连接状态。
 - 已设置 `IPS_NATFLOW_L7_HANDLED` 的连接不重新武装。
 - 仍在自然解析路径中的连接若再次分类，读取当时发布的 active ruleset，不 pin arm 时 generation。
-- 已标记连接允许自然终态，也允许保留 L7 owner/done 状态直到 conntrack 生命周期结束；配置切换不保证立即恢复其 fast path。
+- DPI 关闭后识别预算无法继续推进。关闭或缺库期间，下一包经过 L7 时结束该连接的 DPI 等待，保留已提交的结果和 URL/ACL 独立等待。清空事件仅临时暂停生产。
 - 后续只有 parser/detector 本身确需更强跨包状态时，才评审最小 context，不得以配置清理为理由引入全局 conntrack registry。
 
 ### 后果

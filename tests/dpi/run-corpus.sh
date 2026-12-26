@@ -795,9 +795,21 @@ check_conntrack()
 	expect_unknown_reason "$((base + 9))" 995 transport none no_evidence
 	inject_case tcp original 995 "16030100330100002f${hello}000400000000" "$((base + 10))"
 	expect_unknown_reason "$((base + 10))" 995 transport none no_evidence
+	# Clearing events preserves the wait. Disabling DPI ends it lazily,
+	# even when the classifier stays loaded, without rearming on enable.
+	inject_case udp original 46103 00 "$base"
+	expect_conntrack_dpi "$base" 46103 0 0 pending
 	write_ctl events_clear
+	inject_case udp original 46103 00 "$base"
+	expect_conntrack_dpi "$base" 46103 0 0 pending
 	write_ctl enable=0
+	expect_conntrack_dpi "$base" 46103 0 0 pending
+	inject_case udp original 46103 "$PRESSURE_PAYLOAD" "$base"
+	expect_unknown_reason "$base" 46103 aborted none no_evidence
 	expect_conntrack_dpi "$((base + 2))" 46100 4 4 matched
+	write_ctl enable=1
+	inject_case udp original 46103 "$PRESSURE_PAYLOAD" "$base"
+	expect_unknown_reason "$base" 46103 aborted none no_evidence
 	printf 'dpi=0\n' >&3
 	expect_plain_conntrack <&3
 	exec 3>&-

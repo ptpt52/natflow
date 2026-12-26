@@ -1010,7 +1010,7 @@ conntrack original tuple 的 client/server port，因此 DNAT/REDIRECT 把当前
 tuple。TCP SYN、ACK 等零 payload 包不会提前终态，LOCAL_OUT 应答当前不
 进入该入口。
 
-运行时 `enable=0` 只改变后续数据包看到的 DPI consumer，不扫描或清理已经标记为 L7 处理中的连接，也不会重新武装已经设置 L7_SKIP 的连接。已标记连接可以由后续数据包自然完成，也可以保留原 L7 状态直到 conntrack 生命周期结束；配置切换不保证立即释放这些既有连接的 fast path gate。
+写入 `enable=0` 不扫描连接表。关闭期间，等待识别的连接在下一包经过 L7 时结束 DPI 等待，显示为 `dpi_state=unknown`、`dpi_end=aborted`。已有 `app_id` 保留。URL Logger 和 Host ACL 仍可独立等待，全部完成后才解除 L7 对快转发的限制。重新启用 DPI 不会重启已结束的识别。单独执行 `events_clear` 不终止等待。
 
 原生协议识别需要等待后续报文时，连接会设置 `NF_FF_DPI_USE`。`app_id` 是唯一分类结果。等待期间的状态和并发约束见[固定 DPI 状态机设计](DPI_HARDCODED_STATE_MACHINE_DESIGN.md)。
 
