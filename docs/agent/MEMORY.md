@@ -105,6 +105,8 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 ### 软件转发与采样
 
 - 启用 ingress 时，命中路径不进入 `natflow_path_slow()`。回退按地址族区分 conntrack、vline 提前退出和普通 PRE_ROUTING，保留入口 path magic、PPPoE 偏移和重学标记。修改入口时用 `tests/test-fastnat-ingress.py` 验证分流，栈占用分别检查命中和回退调用链。
+- [PPPoE 回退](../../SYSTEM_DESIGN_SPEC.md#pppoe-收包与记账)保留物理口完整跟踪和反向学习。学习与扣账共用 `natflow_pppoe_ingress()`，要求 PPP 设备带 `IFF_PPPOE` 或 IP 头前有 `PPP_IP` / `PPP_IPV6`。第二次跟踪后核对当前方向的 `rroute[!dir]` 为 PPPoE 且 `ppp[!dir]` 匹配逻辑入口。不写 `skb->cb`，不查询通道。TCP 计数检查与 FIN/RST 失效共用一次预查，UDP 不预查。本机新连接在 PPP 出口确认前补建会话。仅扣回连接计数，保留状态和超时。回归见 `tests/test-pppoe-ingress.py`。
+- PPPoE 计数修正以每条连接的逻辑 PPP 收发接口一致、物理口持续记账为前提。已接受跨接口非对称收发时可能多计、存量连接切换隧道且旧 PPPoE 路径仍有效时可能少计，不单独适配。
 - [PPE 回注边界](../../SYSTEM_DESIGN_SPEC.md#ppe-reinject)以 MTK RX VLAN stripping 开启为前提。VLAN_HASH 且 WED 禁用时，外部设备方向清除临时索引标签后无标签发送。先清 VLAN magic 再判断标签，旧内核清除存在位后 TCI 可非零。PPPoE 回注检查头部可读性，不额外校验声明长度。重建时先按内层 IP 填好长度，再用 `natflow_pppoe_prepare_xmit()` 将网络头指向会话头，逐段验证见 `tests/test-fastnat-xmit.py`。
 - [快表边界](../../SYSTEM_DESIGN_SPEC.md#fastnat)按三种时钟分别处理活动、采样和失败退避。桶忙 `-EAGAIN` 允许后续重试，桶满 `-ENOSPC` 清失败方向的 CHECK 并按整秒差退避约 8 秒。`ff_fail_second` 占用原有两字节空位。
 - 路由非 GSO 包超出路径 MTU 时在改写前回退。桥接跳过这项限制，TCP GSO 按路径 MTU 派生 MSS。`NETDEV_CHANGEMTU` 推进全局 path magic。

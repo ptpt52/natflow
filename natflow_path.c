@@ -743,12 +743,15 @@ static bool natflow_pppoe_route(const natflow_route_t *route)
 	       ETH(route->l2_head)->h_proto == htons(ETH_P_PPP_SES);
 }
 
+static bool natflow_ppp_endpoint(const struct net_device *dev)
+{
+	return dev && dev->type == ARPHRD_PPP && net_eq(dev_net(dev), &init_net) &&
+	       netif_running(dev) && netif_carrier_ok(dev);
+}
+
 static void natflow_ppp_learn(natflow_t *nf, int dir, const struct net_device *dev)
 {
-	if (!dev || dev->type != ARPHRD_PPP || !net_eq(dev_net(dev), &init_net))
-		return;
-
-	if (netif_running(dev) && netif_carrier_ok(dev))
+	if (natflow_ppp_endpoint(dev))
 		WRITE_ONCE(nf->ppp[dir], dev->ifindex);
 }
 
@@ -1568,6 +1571,23 @@ static struct natflow_offload *natflow_offload_alloc(struct nf_conn *ct, natflow
 #endif
 #endif
 
+#ifdef CONFIG_NETFILTER_INGRESS
+/* Use the same PPP ingress test for reverse learning and accounting. */
+static bool natflow_pppoe_ingress(const struct sk_buff *skb)
+{
+	__be16 proto;
+
+	if (skb->dev->type != ARPHRD_PPP)
+		return false;
+	if (skb->dev->flags & IFF_PPPOE)
+		return true;
+	if (skb_network_header(skb) - skb->head < 2)
+		return false;
+	memcpy(&proto, skb_network_header(skb) - 2, sizeof(proto));
+	return proto == htons(PPP_IP) || proto == htons(PPP_IPV6);
+}
+#endif
+
 void natflow_session_learn(struct sk_buff *skb, struct nf_conn *ct, natflow_t *nf, int dir)
 {
 	unsigned short path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic)));
@@ -1585,12 +1605,8 @@ void natflow_session_learn(struct sk_buff *skb, struct nf_conn *ct, natflow_t *n
 	        netif_is_macvlan(dev)) {
 		return;
 	}
-	if (dev->type == ARPHRD_PPP) {
-		if ((dev->flags & IFF_PPPOE))
-			return;
-		if (*(__be16 *)((void *)ip_hdr(skb) - 2) == __constant_htons(PPP_IP) || *(__be16 *)((void *)ip_hdr(skb) - 2) == __constant_htons(PPP_IPV6))
-			return;
-	}
+	if (natflow_pppoe_ingress(skb))
+		return;
 #endif
 	if (nf->magic != path_magic) {
 		simple_clear_bit(NF_FF_ORIGINAL_CHECK_BIT, &nf->status);
@@ -1683,33 +1699,29 @@ void natflow_session_learn(struct sk_buff *skb, struct nf_conn *ct, natflow_t *n
 	}
 }
 
+#ifdef CONFIG_NETFILTER_INGRESS
+static const natflow_route_t *natflow_ingress_route(const natflow_t *nf, int dir, u16 magic)
+{
+	unsigned int ok = dir == IP_CT_DIR_ORIGINAL ? NF_FF_REPLY_OK : NF_FF_ORIGINAL_OK;
+
+	if (!nf || READ_ONCE(nf->magic) != magic || !(READ_ONCE(nf->status) & ok))
+		return NULL;
+	smp_rmb();
+	return &nf->rroute[!dir];
+}
+#endif
+
 const struct net_device *natflow_session_ingress_dev(struct nf_conn *ct, int dir)
 {
 #ifdef CONFIG_NETFILTER_INGRESS
-	unsigned short path_magic;
-	unsigned int ok;
-	natflow_t *nf;
-	int route_dir;
+	const natflow_route_t *route;
+	u16 magic;
 
 	if (!ct || disabled || (dir != IP_CT_DIR_ORIGINAL && dir != IP_CT_DIR_REPLY))
 		return NULL;
-
-	nf = natflow_session_get(ct);
-	if (!nf)
-		return NULL;
-
-	path_magic = ((unsigned short)(NATFLOW_PATH_MAGIC_MASK &
-	                               atomic_read_acquire(&natflow_path_magic)));
-	if (READ_ONCE(nf->magic) != path_magic)
-		return NULL;
-
-	route_dir = !dir;
-	ok = route_dir == NF_FF_DIR_ORIGINAL ? NF_FF_ORIGINAL_OK : NF_FF_REPLY_OK;
-	if (!(READ_ONCE(nf->status) & ok))
-		return NULL;
-
-	smp_rmb();
-	return READ_ONCE(nf->rroute[route_dir].outdev);
+	magic = NATFLOW_PATH_MAGIC_MASK & atomic_read_acquire(&natflow_path_magic);
+	route = natflow_ingress_route(natflow_session_get(ct), dir, magic);
+	return route ? READ_ONCE(route->outdev) : NULL;
 #else
 	(void)ct;
 	(void)dir;
@@ -2052,40 +2064,97 @@ static void natflow_fastnat_scan_exit(void)
 #endif
 }
 
-/* Hold the connection across nf_conntrack_in: a closing RST can remove it.
- * Snapshot the packet key first because conntrack may consume the skb.
+/* A PPP protocol word alone does not identify the underlying tunnel.
+ * Require the PPPoE reverse route learned at this direction's wire ingress.
  */
-static noinline unsigned int natflow_fastnat_track_close(struct sk_buff *skb, u8 family, u16 path_magic)
+static bool natflow_pppoe_rx_match(const struct sk_buff *skb, const natflow_t *nf, int dir, u16 magic)
 {
-	struct nf_conntrack_tuple tuple = {};
-	struct nf_conntrack_tuple_hash *h;
-	struct nf_conn *ct = NULL;
-	int ifindex = skb->dev->ifindex;
-	bool learned_ingress = false;
-	unsigned int ret;
+	const natflow_route_t *route = natflow_ingress_route(nf, dir, magic);
 
-	tuple.src.l3num = family;
-	tuple.dst.protonum = IPPROTO_TCP;
-	tuple.src.u.all = tcp_hdr(skb)->source;
-	tuple.dst.u.all = tcp_hdr(skb)->dest;
-	if (family == AF_INET6) {
-		tuple.src.u3.in6 = ipv6_hdr(skb)->saddr;
-		tuple.dst.u3.in6 = ipv6_hdr(skb)->daddr;
-	} else {
-		tuple.src.u3.ip = ip_hdr(skb)->saddr;
-		tuple.dst.u3.ip = ip_hdr(skb)->daddr;
+	return route && !(READ_ONCE(nf->status) & NF_FF_BRIDGE) &&
+	       READ_ONCE(nf->ppp[!dir]) == skb->dev->ifindex && natflow_pppoe_route(route);
+}
+
+/* A TCP close may remove the connection. Share its lookup and reference
+ * with PPP accounting. Ordinary Ethernet and PPP UDP need no extra lookup.
+ */
+static noinline unsigned int natflow_track_slow(struct sk_buff *skb, u8 family,
+        u16 magic, bool close)
+{
+	struct net *net = dev_net(skb->dev);
+	struct nf_conntrack_tuple tuple;
+	struct nf_conn *held = NULL, *ct;
+	struct nf_conn_acct *acct = NULL;
+	struct nf_conn_counter *counter;
+	enum ip_conntrack_info info;
+	unsigned int ret, dir = 0, len = skb->len;
+	int ifindex = skb->dev->ifindex;
+	bool learned = false;
+	bool pppoe = natflow_ppp_endpoint(skb->dev) && natflow_pppoe_ingress(skb);
+	bool tcp = (family == PF_INET ? ip_hdr(skb)->protocol : ipv6_hdr(skb)->nexthdr) == IPPROTO_TCP;
+	s64 packets = 0, bytes = 0;
+
+	if (close || (pppoe && tcp)) {
+		struct nf_conntrack_tuple_hash *h;
+
+		if (!nf_ct_get_tuplepr(skb, skb_network_offset(skb), family, net, &tuple))
+			return nf_conntrack_in_compat(net, family, NF_INET_PRE_ROUTING, skb);
+		h = natflow_nf_conntrack_find_get(net, &tuple);
+		if (h) {
+			held = nf_ct_tuplehash_to_ctrack(h);
+			dir = NF_CT_DIRECTION(h);
+			if (close)
+				learned = natflow_session_ingress_dev(held, dir) == skb->dev;
+			if (pppoe)
+				acct = nf_conn_acct_find(held);
+			if (acct) {
+				counter = &acct->counter[dir];
+				packets = atomic64_read(&counter->packets) + 1;
+				bytes = atomic64_read(&counter->bytes) + len;
+			}
+		}
 	}
-	h = natflow_nf_conntrack_find_get(dev_net(skb->dev), &tuple);
-	if (h) {
-		ct = nf_ct_tuplehash_to_ctrack(h);
-		learned_ingress = natflow_session_ingress_dev(ct, NF_CT_DIRECTION(h)) == skb->dev;
+
+	ret = nf_conntrack_in_compat(net, family, NF_INET_PRE_ROUTING, skb);
+	if (close && (natflow_fastnat_expire_tuple(&tuple, magic, ifindex) || learned) && held)
+		natflow_fastnat_expire_tuple(&held->tuplehash[!dir].tuple, magic, -1);
+	if (!pppoe || ret != NF_ACCEPT)
+		goto out;
+	ct = nf_ct_get(skb, &info);
+	if (!ct || nf_ct_is_dying(ct) || (tcp && (ct != held || dir != CTINFO2DIR(info))))
+		goto out;
+	dir = CTINFO2DIR(info);
+	if (!tcp)
+		acct = nf_conn_acct_find(ct);
+	if (!acct || !natflow_pppoe_rx_match(skb, natflow_session_get_safe(ct), dir, magic))
+		goto out;
+	counter = &acct->counter[dir];
+	/* TCP may accept without charging. Compare against the expected
+	 * increment. UDP always charges an accepted, tracked datagram.
+	 */
+	if (!tcp) {
+		packets = atomic64_read(&counter->packets);
+		bytes = atomic64_read(&counter->bytes);
 	}
-	ret = nf_conntrack_in_compat(dev_net(skb->dev), family, NF_INET_PRE_ROUTING, skb);
-	if ((natflow_fastnat_expire_tuple(&tuple, path_magic, ifindex) || learned_ingress) && ct)
-		natflow_fastnat_expire_tuple(&ct->tuplehash[!NF_CT_DIRECTION(h)].tuple, path_magic, -1);
-	if (ct)
-		nf_ct_put(ct);
+	if (packets < 2 || bytes < 2LL * len ||
+	        atomic64_cmpxchg(&counter->packets, packets, packets - 1) != packets)
+		goto out;
+	if (atomic64_cmpxchg(&counter->bytes, bytes, bytes - len) != bytes)
+		atomic64_cmpxchg(&counter->packets, packets - 1, packets);
+out:
+	if (held)
+		nf_ct_put(held);
 	return ret;
+}
+
+static inline unsigned int natflow_ingress_track(struct sk_buff *skb, u8 family,
+        u16 magic, enum natflow_fastnat_action action)
+{
+	bool close = action == NATFLOW_FF_TCP_CLOSE;
+
+	if (unlikely(close) || skb->dev->type == ARPHRD_PPP)
+		return natflow_track_slow(skb, family, magic, close);
+	return nf_conntrack_in_compat(dev_net(skb->dev), family, NF_INET_PRE_ROUTING, skb);
 }
 
 static inline void natflow_fastnat_prepare_learn(natflow_t *nf, int dir,
@@ -2524,8 +2593,7 @@ static unsigned int natflow_path_pre_ct_in_hook(void *priv,
 	if (stage == NATFLOW_PATH_CT6)
 		goto __hook_ipv6_main;
 	if (stage == NATFLOW_PATH_CT4) {
-		ret = unlikely(action == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, PF_INET, path_magic) :
-		      nf_conntrack_in_compat(dev_net(skb->dev), PF_INET, NF_INET_PRE_ROUTING, skb);
+		ret = natflow_ingress_track(skb, PF_INET, path_magic, action);
 		if (ret != NF_ACCEPT) {
 			goto out;
 		}
@@ -3718,8 +3786,7 @@ __hook_ipv6_main:
 
 #ifdef CONFIG_NETFILTER_INGRESS
 	if (stage == NATFLOW_PATH_CT6) {
-		ret = unlikely(action == NATFLOW_FF_TCP_CLOSE) ? natflow_fastnat_track_close(skb, AF_INET6, path_magic) :
-		      nf_conntrack_in_compat(dev_net(skb->dev), AF_INET6, NF_INET_PRE_ROUTING, skb);
+		ret = natflow_ingress_track(skb, AF_INET6, path_magic, action);
 		if (ret != NF_ACCEPT) {
 			goto out6;
 		}
@@ -5224,6 +5291,19 @@ static unsigned int natflow_path_post_ct_out_hook(void *priv,
 	}
 	nf = natflow_session_get(ct);
 	if (NULL == nf) {
+#ifdef CONFIG_NETFILTER_INGRESS
+		/* A local socket has no ingress session. Remember the PPP endpoint
+		 * before confirmation so replies can learn their wire route.
+		 */
+		if (!nf_ct_is_confirmed(ct) && (pf == NFPROTO_IPV4 || pf == NFPROTO_IPV6) &&
+		        natflow_ppp_endpoint(out) &&
+		        (nf_ct_protonum(ct) == IPPROTO_TCP || nf_ct_protonum(ct) == IPPROTO_UDP) &&
+		        nf_conn_acct_find(ct)) {
+			nf = natflow_session_in(ct);
+			if (nf)
+				natflow_ppp_learn(nf, CTINFO2DIR(ctinfo), out);
+		}
+#endif
 		goto out;
 	}
 

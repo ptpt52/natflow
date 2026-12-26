@@ -25,6 +25,7 @@ python3 tests/test-history.py
 python3 tests/test-ipset.py
 python3 tests/test-kbuild-compat.py
 python3 tests/test-speed.py
+python3 tests/test-pppoe-ingress.py
 python3 tests/test-ppp-accounting.py
 python3 tests/test-user-keepalive.py
 tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
@@ -47,6 +48,7 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | [ipset](test-ipset.py) | 模拟读写锁、自旋锁、分区锁及稳定版回移边界，检查增删、查询和补写 |
 | [kbuild-compat](test-kbuild-compat.py) | 用 GNU Make 和临时头文件验证 ipset、Netfilter 探测，覆盖两种 `-D` 写法及相似宏名 |
 | [speed](test-speed.py) | HZ 为 100、250、300、1000 时的回绕、分 CPU 扫描、3 秒和 8 秒边界、超窗放弃、连接或会话缺失、短期引用释放、速率窗口、10/25/50 Gbit/s 等效字节数和卸载动作 |
+| [pppoe-ingress](test-pppoe-ingress.py) | 双栈双向记账、首包和透传、关闭包查找复用与失效、PPP 标志和两字节协议回退、反向出口与逻辑 ifindex 匹配、TCP 未记账和计数清零 |
 | [ppp-accounting](test-ppp-accounting.py) | 逻辑 PPP 接口、方向、桥接、接口复用和旧回调 |
 | [user-keepalive](test-user-keepalive.py) | 模拟时钟和用户连接存活期 |
 | [DPI 语料检查](dpi/README.md) | `--check` 校验 fixture 格式，不注入网络流量，不断言内核分类结果 |
@@ -127,6 +129,8 @@ make -C "$dkms_src"
 | 连接清表 | 建立使用 NAT 的双向流，确认连接存在。暂停发包，用 [conntrack 控制设备](../README.md#conntrack) 清表，再单发一个包 | 旧记录消失。允许重新建连的包重新经过 conntrack/NAT。只比较外部端口无法判定是否复用了旧路径 |
 | 桶满恢复 | 在独立测试构建中模拟单向及双向 `-ENOSPC`，随后恢复可用槽 | 约 8 秒后由后续合格报文触发重试。对比同桶竞争 `-EAGAIN`，后者不触发桶满退避 |
 | 速率采样 | 稳定流量下跨多个 2 秒窗口读取，停止发送后再恢复 | 对齐读取的历史窗口，检查无旧速率重复出现，过期增量仍进入累计统计 |
+| PPPoE 收包 | 启用 conntrack 记账。LAN 客户端用新 UDP 五元组请求 WAN 服务端返回 32 个 1000 字节的有效负载。分别关闭 natflow、设置 `go_slowpath_if_no_qos=1` 强制慢路径、允许软件快转。等 5 秒再读回复方向 | 三轮均为 32 包，无 IP 选项时 IPv4 共 32896 字节，无扩展头时 IPv6 共 33536 字节。TCP 按同轮对端发出的 IP 包数和字节数核对，包含纯 ACK 和重传。快转可能早于本机抓包点接管。VLAN 上拨号检查物理口、VID 和 SID，执行 `update_magic` 后应能重新建表。纯桥与 vline 透传在物理口首包即有连接。延迟 2 秒以上只回 1 个 UDP 包时应计 1 包，允许连接仍进入 ASSURED |
+| PPPoE 入口约束 | 分别从路由器本机和 WAN 端主动建连，使用有 `IFF_PPPOE` 标志的设备和保留两字节 PPP 协议字段的无标志设备。另用新连接测试普通 PPP 隧道 | 有效 PPPoE 入口的连接计数应与对端 IP 流量一致。仅有设备标志或 PPP 协议字段，但未学到 PPPoE 反向出口或逻辑接口索引不匹配时不扣账 |
 | 软件快表尾量 | 建连前开启 conntrack 记账，关闭硬件卸载。2 秒内双向各发 101 个固定长度的 UDP 包，停发并重复读取计数 | 确认停发时仍有未入账流量。等待满 3 秒并留出扫描和调度时间，按方向核对两端包数和 IP 字节数。空闲后重复读取不再增长，超时不因补账延长 |
 | [批次内换核](../SYSTEM_DESIGN_SPEC.md#fastnat-owner) | 沿用尾量测试配置。在双核虚拟机中固定同一方向的 UDP 五元组，先保持入口队列的 `rps_cpus=3` 做对照。另起一轮，先设为 `1`，确认有未结算流量后改为 `2`，在同一批次内继续发包。观察快表入口 CPU 和 `owner_cpu` | 流哈希稳定且无 RFS 改选时，对照组应保持同核。换核组的 CPU1 在 CPU0 释放前走 conntrack，释放后可认领新批次。补账后核对连接总量无遗漏、无重复，单独记录 VLAN 接口计数 |
 | 双核并发 | 让两个 CPU 分别处理 512 条连接的去程和回程，使用不同的端口组合分散哈希。去程和回程先发 49/33 包，间隔 2.1 秒后再发 10/12 包，交换 CPU 后发 42/26 包。每包 IP 长度 48 字节 | 正向每条 101 包、4848 字节，反向每条 71 包、3408 字节。用同一工具检查停发时和补账后的连接引用数，未结算批次不应额外持有引用 |
@@ -135,6 +139,11 @@ make -C "$dkms_src"
 | 大表快照 | 保持连接集合稳定，跨越一个扫描批次。用小缓冲区读到 EOF，同一 fd 再读，再重新打开 | 三轮记录集合一致。`EAGAIN` 时继续读。同一连接只比较稳定标识，忽略超时和计数变化 |
 | 在线调整桶数 | 在隔离环境并行读连接列表、读用户列表及执行用户 `kickall`，交替调大和调小 `nf_conntrack_buckets` | 各操作能结束，内核无异常。允许换表时记录漏扫或重复，稳定后再次核对连接和用户集合 |
 | 连接槽位复用 | 隔离环境中持续读取 `dpi=1` 快照，同时反复清理并重建连接 | 读取和卸载均能完成。稳定后核对原始五元组的唯一性、用户归属和上传方向 |
+
+PPPoE 重复记账修正按[每条连接收发使用同一逻辑 PPP 接口、物理口持续记账](../SYSTEM_DESIGN_SPEC.md#pppoe-收包与记账)验收。以下两种情况仅记录隔离环境中 UDP 慢路径的观察值，不作为验收条件。
+
+- 同一连接从 `ppp0` 发出、从 `ppp1` 收回，交替收发时实际回复 16 包，conntrack 记录 32 包。
+- 同一连接先经 PPPoE 收 32 包，保留旧路径再经 PPPoL2TP 收 32 包，conntrack 合计记录 33 包。另建的 PPPoL2TP 连接收 32 包，记录 32 包。
 
 核对用户累计量时，在同一条已建连接上比较前后增量。创建或关联 fakeuser 时，内部 UDP 包也可能进入其 RX 计数。IPv4 该包长 28 字节，IPv6 长 48 字节。业务连接和用户的累计值应分开核对。
 
