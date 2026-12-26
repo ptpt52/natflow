@@ -177,6 +177,13 @@ with tempfile.TemporaryDirectory() as directory:
     hosts = {"y.qq.com": "QQ_MUSIC", "other.y.qq.com": "QQ",
              "pan.baidu.com": "BAIDU_NETDISK", "cdn.bilivideo.com": "BILIBILI",
              "copilot-proxy.githubusercontent.com": "GITHUB_COPILOT",
+             "avatars.githubusercontent.com": "GITHUB",
+             "viewscreen.githubusercontent.com": "GITHUB",
+             "collector.github.com": "GITHUB",
+             "githubusercontent.com": None, "other.githubusercontent.com": None,
+             "child.avatars.githubusercontent.com": None,
+             "child.viewscreen.githubusercontent.com": None,
+             "child.collector.github.com": None,
              "my.microsoftpersonalcontent.com": "ONEDRIVE",
              "sub.my.microsoftpersonalcontent.com": None,
              "other.microsoftpersonalcontent.com": None,
@@ -188,7 +195,7 @@ with tempfile.TemporaryDirectory() as directory:
              "example.github.io": None, "notdouyin.com": None}
     raw.write_text(json.dumps({"connections": [live(i) for i in range(100, 100 + len(hosts))]}))
     log.write_text("".join(url(i, host) for i, host in enumerate(hosts, 100)))
-    report = run("--url-log", log, "--rules", rules)
+    report = run("--url-log", log, "--rules", rules, "--top", str(len(hosts)))
     assert {row["host"]: row["rule_app"] for row in report["connections"]} == hosts
 
     raw.write_text(json.dumps({"connections": [

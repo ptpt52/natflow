@@ -201,7 +201,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 710 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 720 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -224,6 +224,8 @@ HTTP check for `api.openai.com` now requires OpenAI API (0x6010), distinct
 from ChatGPT (0x6001).
 Library version 5 keeps catalog revision 7. Its [34 cases](cases/service-v5.cases)
 cover 14 exact TLS names, two mixed-case HTTP hosts and 18 negative controls.
+Library version 6 adds [10 cases](cases/service-v6.cases) for three exact
+GitHub hosts, one mixed-case HTTP Host and six negative controls.
 
 <a id="quic-cpu"></a>
 
@@ -300,6 +302,10 @@ and close the connection. Expect `dpi_end=transport dpi_miss=tls dpi_reason=doma
 - `cases/service-v5.cases` checks OneDrive, WeChat HTTPDNS and shared system
   endpoints for Microsoft, Google and Apple. The parent, sibling and child
   controls catch accidental expansion of an exact match to a suffix.
+
+- `cases/service-v6.cases` checks the GitHub avatar, viewscreen and collector
+  hosts. The existing Copilot cases in `cases/extended-domains.cases` verify
+  that its proxy keeps its own application ID.
 
 - `cases/mobile-apps.cases`: DingTalk TCP structure, QQ fixed UDP/OICQ forms,
   iQIYI UDP `PPStream`, both evidence directions, and length/constant/keyword

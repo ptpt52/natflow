@@ -1654,7 +1654,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 #### 随附识别库与控制接口
 
-随附识别库版本 5 含 140 个应用和服务、26 个协议条目，对应目录修订号 7。
+随附识别库版本 6 含 140 个应用和服务、26 个协议条目，对应目录修订号 7。
 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
@@ -1663,9 +1663,10 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - 识别库版本 2 为 `clients4.google.com` 和 `publicassets.cdn-apple.com` 增加精确匹配，分别复用 Google 和 Apple 通用服务的应用 ID。应用元数据、目录修订号 5、库 ABI 和连接状态版本不变。
 - 静态域名状态机由 HTTP Host、TLS SNI 和 QUIC v1 Initial SNI 驱动。版本 3 新增 48 个应用、游戏类别（21）和 141 条域名规则。版本 4 新增 44 个应用和服务、137 条域名规则，复用既有类别及连接状态。`api.openai.com` 精确归入 OpenAI API（`0x6010`）。`docs.qq.com`、`weixin.qq.com`、`wx.qq.com`、`mp.weixin.qq.com` 和 `grok.x.com` 的精确项优先于原 QQ 或 X 父域，未单独登记的子域沿用父域分类。
 - 版本 5 在原目录中补充 14 个精确主机名。OneDrive 个人文件端点和微信 HTTPDNS 端点各 1 个，Microsoft、Google、Apple 通用服务分别增加 6、5、1 个。沿用原应用 ID、类别、ABI 和状态版本，未扩大后缀范围。已结束识别的连接保留原结果。[端点依据及边界](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v5)。
-- 模块初始化时检查 463 条域名规则的顺序、重复项和应用引用。表内 180 条精确主机名在前，283 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
+- 版本 6 为 GitHub（`0x700d`）增加 [3 个精确主机名](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v6)。保留 Copilot 的独立分类、目录修订号 7、库 ABI 1 和连接状态版本 1。
+- 模块初始化时检查 466 条域名规则的顺序、重复项和应用引用。表内 183 条精确主机名在前，283 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
 - TEXT discovery class 下的 App step 对当前单包最多 512 字节解析 HTTP request/response start line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和可见 body。第一批规则只让 request Host 进入静态域名终态；没有 nDPI/抓包依据的 header/body 单关键字不分类。parser 不执行 TCP 重组、chunked 解码、压缩解压或跨包 body 拼接。
-- 库初始化时取规范化主机名最右两个标签计算 `jhash`，用 256 个桶和从 1 开始的 u16 下标反向头插，桶内顺序与规则表一致。后缀规则必须至少有两个标签，完全相等的主机名不得重复。索引占 `2 × (256 + 463) = 1438` 字节，在注册回调前建好，随库卸载。每次查找只访问同一桶，仍检查完整精确项或后缀及标签边界。桶键不代表可注册域名，哈希相同不能直接判定应用。
+- 库初始化时取规范化主机名最右两个标签计算 `jhash`，用 256 个桶和从 1 开始的 u16 下标反向头插，桶内顺序与规则表一致。后缀规则必须至少有两个标签，完全相等的主机名不得重复。索引占 `2 × (256 + 466) = 1444` 字节，在注册回调前建好，随库卸载。每次查找只访问同一桶，仍检查完整精确项或后缀及标签边界。桶键不代表可注册域名，哈希相同不能直接判定应用。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。
 - FORWARD 和 DNS-only LOCAL_IN 按 conntrack original tuple 的 TCP/UDP 目的端口 53 选择候选。标准查询的第一问必须含完整 QNAME、QTYPE 和 QCLASS。压缩指针最多跳转 16 次并记录已访问偏移，拒绝环、越界、非法标签长度和展开后超长名称。结构通过后 `natflow_l7_dns_parse()` 返回 1，根域和含下划线等无法规范化为主机名的 QNAME 同样提供 DNS 协议证据。仅在设置 `NATFLOW_L7_FEATURE_HOST` 时查询静态域名表，命中只记录 `dns_app_intents`，连接仍归为 DNS。
 - QUIC Initial producer 的 UDP 443 candidate，以及所有把端口作为逻辑服务/应用端点约束的 DPI 状态机，都消费 conntrack original tuple 的 client/server ports；双向证据使用同一对稳定端口，当前 packet `sport/dport` 不再传给 DNS、NTP、SNMP、RADIUS、TFTP、LDAP、CoAP、Spotify 或 Zoom 的端口判断。事件 ABI 原本就是 original tuple，不发生变化。

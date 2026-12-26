@@ -852,6 +852,12 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_GITHUB),
 	NATFLOW_DPI_STATIC_DOMAIN("codeload.github.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GITHUB),
+	NATFLOW_DPI_STATIC_DOMAIN("collector.github.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GITHUB),
+	NATFLOW_DPI_STATIC_DOMAIN("avatars.githubusercontent.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GITHUB),
+	NATFLOW_DPI_STATIC_DOMAIN("viewscreen.githubusercontent.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GITHUB),
 	NATFLOW_DPI_STATIC_DOMAIN("raw.githubusercontent.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GITHUB),
 	NATFLOW_DPI_STATIC_DOMAIN("objects.githubusercontent.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -3461,7 +3467,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 5
+#define NATFLOW_DPI_LIBRARY_VERSION 6
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {

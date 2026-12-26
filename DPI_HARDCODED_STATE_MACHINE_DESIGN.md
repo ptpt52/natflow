@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 7，包含 26 个协议、140 个应用和服务。463 条域名特征与 7 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 7，包含 26 个协议、140 个应用和服务。466 条域名特征与 7 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -275,6 +275,14 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 - [Windows 诊断](https://learn.microsoft.com/en-us/windows/configuration/configure-windows-diagnostic-data-in-your-organization)和[微软服务端点清单](https://learn.microsoft.com/en-gb/defender-endpoint/standard-device-connectivity-urls-commercial)涉及多款产品。`settings-win.data.microsoft.com` 和 `events.data.microsoft.com` 下的 `v10`、`v20`、`mobile`、`eu-mobile`、`self` 五个主机计入 Microsoft 通用服务，不扩大到整个后缀。
 - [Google 账号与浏览器服务](https://support.google.com/chrome/a/answer/6334001?hl=en)的五个端点计入 Google 通用服务，保留 `www.googleapis.com` 和 `ssl.gstatic.com` 未命中。[Apple 证书状态服务](https://support.apple.com/en-us/101555)的 `ocsp2.apple.com` 计入 Apple 通用服务。这些命中无法区分调用服务的客户端。
 
+<a id="service-v6"></a>
+
+识别库 v6 沿用目录修订号 7。针对 TLS 日志中的 GitHub 服务主机名，新增
+`avatars.githubusercontent.com`、`viewscreen.githubusercontent.com` 和
+`collector.github.com` 三条精确规则，复用 GitHub（`0x700d`，协作类别 18）。
+`copilot-proxy.githubusercontent.com` 保留 GitHub Copilot（`0x6008`）分类。
+[回归用例](tests/dpi/cases/service-v6.cases)覆盖 TLS SNI、HTTP Host 规范化和未登记的相邻域名。
+
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
 exact，不把父域名整体归类。YouTube 的 `youtu.be` 也只做 exact。Netflix Open
 Connect 与 Telegram 官方 FAQ 是原首批域名选择的官方依据：
@@ -297,13 +305,13 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 180 条精确项排在 283 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 183 条精确项排在 283 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
 注册前按这两个标签的哈希值分入 256 个桶，逆序头插以保留原表优先级。
 查找时只遍历对应桶，仍校验长度、标签边界及完整规则字符串。哈希碰撞不产生应用命中。
-桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,438 字节，
+桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,444 字节，
 随库一起加载和释放，运行中只读，不增加连接状态。
 
 DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作另一个连接的证据。
