@@ -1,5 +1,9 @@
 # DNS UDP query and response
 dns-udp-query-original|dns|udp|original|53|123401000001000000000000076578616d706c6503636f6d0000010001|positive
+# _sip._tcp.example.com with a transaction ID that also resembles a uTP header.
+dns-udp-srv|dns|udp|original|53|410001000001000000000000045f736970045f746370076578616d706c6503636f6d0000210001|positive
+dns-udp-root-ns|dns|udp|original|53|1234010000010000000000000000020001|positive
+dns-udp-root-missing-class|dns|udp|original|53|123401000001000000000000000002|negative
 dns-udp-response-reply|dns|udp|reply|53|123481800001000000000000076578616d706c6503636f6d0000010001|positive
 dns-udp-compressed-question|dns|udp|original|53|123401000001000000000000c01200010001076578616d706c6503636f6d00|positive
 dns-udp-pointer-loop|dns|udp|original|53|123401000001000000000000c00c00010001|negative
@@ -12,6 +16,7 @@ dns-udp-wrong-server-port|dns|udp|original|20530|1234010000010000000000000765786
 
 # DNS over TCP includes the two-byte message length prefix
 dns-tcp-query-original|dns|tcp|original|53|001d123401000001000000000000076578616d706c6503636f6d0000010001|positive
+dns-tcp-dmarc-txt|dns|tcp|original|53|0024410001000001000000000000065f646d617263076578616d706c6503636f6d0000100001|positive
 dns-tcp-response-reply|dns|tcp|reply|53|001d123481800001000000000000076578616d706c6503636f6d0000010001|positive
 dns-tcp-invalid-short-length|dns|tcp|original|53|000b123401000001000000000000076578616d706c6503636f6d0000010001|negative
 

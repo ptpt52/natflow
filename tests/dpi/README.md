@@ -119,11 +119,11 @@ Locally terminated DNS has a separate IPv4 integration test.
 sudo tests/dpi/run-local-dns.sh
 ```
 
-It creates one client namespace and sends one direct UDP/53 query to the root
-namespace, then sends another query through an iptables `REDIRECT` to an
-unbound local high port. Both events must retain the conntrack original
-destination and port 53, classify as DNS, and increment the static-domain DNS
-intent counter. The script temporarily changes DPI enable/event state and
+It sends A and SRV queries both directly to UDP/53 and through an iptables
+`REDIRECT` to an unbound local high port. All four events must retain the
+original destination and port 53 and classify as DNS. Only the two A queries
+for `www.youtube.com` should trigger domain lookups and increment the intent
+counter. The script temporarily changes DPI enable/event state and
 installs INPUT/nat rules, so it is restricted to an isolated test host and
 verifies cleanup before reporting PASS.
 

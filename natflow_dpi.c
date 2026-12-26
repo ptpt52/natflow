@@ -945,7 +945,7 @@ static noinline int natflow_dpi_classify_dns_query(const struct natflow_dpi_ops 
 	if (ret <= 0)
 		return ret;
 
-	if (classify_domain) {
+	if (classify_domain && (feature.flags & NATFLOW_L7_FEATURE_HOST)) {
 		struct natflow_dpi_hit intent;
 
 		natflow_dpi_lookup_host(ops, feature.host, feature.host_len,

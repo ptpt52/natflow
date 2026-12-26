@@ -17,6 +17,7 @@ REDIRECT_PORT=53053
 DIRECT_SOURCE_PORT=$((30000 + ($$ % 30000)))
 REDIRECT_SOURCE_PORT=$((DIRECT_SOURCE_PORT + 1))
 DNS_YOUTUBE_QUERY=1234010000010000000000000377777707796f757475626503636f6d0000010001
+DNS_SRV_QUERY=410001000001000000000000045f736970045f74637007796f757475626503636f6d0000210001
 TMP_DIR=${TMPDIR:-/tmp}/natflow-dpi-local-dns.$$
 ASSERT_BIN=$TMP_DIR/natflow-dpi-corpus
 TRAFFIC_BIN=$TMP_DIR/natflow-dpi-traffic
@@ -135,7 +136,7 @@ assert_dns_query()
 	"$ASSERT_BIN" -d "$QUEUE" -S "$CLIENT_IP" -T "$destination" \
 		-P udp -p 53 -s 4 -D original -a 1 -c 1 -r 0 -- \
 		ip netns exec "$CLIENT_NS" "$TRAFFIC_BIN" client udp \
-		"$destination" 53 original "$DNS_YOUTUBE_QUERY" "$source_port"
+		"$destination" 53 original "$3" "$source_port"
 }
 
 case ${1:-} in
@@ -197,17 +198,22 @@ write_ctl enable=0
 write_ctl events_clear
 write_ctl enable=1
 
-assert_dns_query "$ROOT_IP" "$DIRECT_SOURCE_PORT"
-assert_dns_query "$REDIRECT_IP" "$REDIRECT_SOURCE_PORT"
+assert_dns_query "$ROOT_IP" "$DIRECT_SOURCE_PORT" "$DNS_YOUTUBE_QUERY"
+assert_dns_query "$REDIRECT_IP" "$REDIRECT_SOURCE_PORT" "$DNS_YOUTUBE_QUERY"
+# _sip._tcp.youtube.com is DNS, but must not trigger a YouTube lookup.
+assert_dns_query "$ROOT_IP" "$((DIRECT_SOURCE_PORT + 2))" "$DNS_SRV_QUERY"
+assert_dns_query "$REDIRECT_IP" "$((REDIRECT_SOURCE_PORT + 2))" "$DNS_SRV_QUERY"
 
 matches_dns=$(field matches_dns)
+domain_lookups=$(field domain_lookups)
 dns_app_intents=$(field dns_app_intents)
 packet_matches=$(field packet_match_original)
-[ "$matches_dns" -eq 2 ] || fail "matches_dns=$matches_dns, expected 2"
+[ "$matches_dns" -eq 4 ] || fail "matches_dns=$matches_dns, expected 4"
+[ "$domain_lookups" -eq 2 ] || fail "domain_lookups=$domain_lookups, expected 2"
 [ "$dns_app_intents" -eq 2 ] ||
 	fail "dns_app_intents=$dns_app_intents, expected 2"
-[ "$packet_matches" -eq 2 ] ||
-	fail "packet_match_original=$packet_matches, expected 2"
+[ "$packet_matches" -eq 4 ] ||
+	fail "packet_match_original=$packet_matches, expected 4"
 
 set +e
 cleanup_resources

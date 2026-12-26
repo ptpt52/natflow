@@ -3507,15 +3507,12 @@ static int natflow_l7_dns_message_parse(const unsigned char *data,
 		return -EINVAL;
 	if (!natflow_l7_has_bytes(next_offset, 4, data_len))
 		return -EINVAL;
-	if (response)
-		return 1;
-	if (host_len == 0)
-		return 0;
 
-	if (natflow_l7_feature_set_host(feature, feature->host, host_len, 0) < 0)
-		return -EINVAL;
-	feature->raw_host.data = feature->host;
-	feature->raw_host.len = feature->host_len;
+	/* A complete DNS question need not name a host (root, SRV, TXT).
+	 * Only successful normalization sets NATFLOW_L7_FEATURE_HOST.
+	 */
+	if (!response && host_len)
+		natflow_l7_feature_set_host(feature, feature->host, host_len, 0);
 
 	return 1;
 }
