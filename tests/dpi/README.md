@@ -203,7 +203,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 989 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 1,182 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -257,11 +257,17 @@ The exclusions cover similar names, siblings on shared platforms, and children
 of exact names. GitHub release downloads, Actions, Packages and Copilot must
 retain separate results. A match identifies the endpoint, not the client process.
 
-To check a live library change on an isolated v8 core, record the 168 catalog
-entries, replace only the classifier with v9 and verify that all 168 entries
-still exist with the same IDs, labels and categories. Expect 216 active entries.
-Reload v8 and check for 168 active entries and 216 retained names. Restore v9
-before replaying the fixtures with a reader built for catalog revision 9.
+Library version 10 (catalog revision 10) adds [193 cases](cases/service-v10.cases).
+TLS checks cover all 65 new names. A child of each of the 31 suffixes must match
+and a child of each of the 34 exact names must stay unknown. The other cases
+cover 31 partial labels, 29 unrelated names and three mixed-case HTTP Hosts
+with ports. Check Apple PCC and Cloudflare NEL separately from WARP and Tunnel.
+
+To test a live upgrade on an isolated v8 core with library v9, save the 216
+catalog entries. Load only the v10 classifier and check for 240 active entries.
+All previous IDs, labels and categories must be unchanged. Roll back to v9
+and check for 216 active entries and 240 retained names. Restore v10 and
+replay the fixtures with a reader built for catalog revision 10.
 
 <a id="quic-cpu"></a>
 

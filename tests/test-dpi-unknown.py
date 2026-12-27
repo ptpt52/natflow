@@ -209,6 +209,16 @@ with tempfile.TemporaryDirectory() as directory:
              "mail.proton.me": "PROTON_MAIL", "drive.proton.me": "PROTON_DRIVE",
              "vpn-api.proton.me": "PROTON_VPN", "proton.me": None,
              "maps.google.com": "GOOGLE_MAPS", "aws.amazon.com": None,
+             "clients2.googleusercontent.com": "GOOGLE_SERVICES",
+             "lh3.googleusercontent.com": None, "graph.microsoft.com": "MICROSOFT_SERVICES",
+             "api.udache.com": "DIDI_SERVICES", "notudache.com": None,
+             "i.gtimg.cn": "TENCENT_SERVICES", "other.gtimg.cn": None,
+             "p12-contacts.icloud.com.cn": "APPLE_ICLOUD", "guzzoni.apple.com": "APPLE_SIRI",
+             "apple-relay.cloudflare.com": "APPLE_PCC", "cp4.cloudflare.com": "APPLE_PCC",
+             "cp10.cloudflare.com": None, "a.nel.cloudflare.com": "CLOUDFLARE_NEL",
+             "sub.a.nel.cloudflare.com": None, "other.nel.cloudflare.com": None,
+             "alexa.amazon.com": "AMAZON_ALEXA", "sub.alexa.amazon.com": None,
+             "cdn.claudeusercontent.com": "CLAUDE", "other.anthropic.com": None,
              "ocsp2.apple.com": "APPLE_SERVICES", "sub.ocsp2.apple.com": None,
              "example.github.io": None, "notdouyin.com": None}
     raw.write_text(json.dumps({"connections": [live(i) for i in range(100, 100 + len(hosts))]}))
