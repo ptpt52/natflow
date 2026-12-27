@@ -484,6 +484,10 @@ proto_values()
 	ookla-speedtest) printf '%s\n' '1 28714 1 0' ;;
 	cloudflare-speed-tls) printf '%s\n' '2 28715 1 0' ;;
 	xwrt-services) printf '%s\n' '1 28716 1 0' ;;
+	google-photos) printf '%s\n' '1 28717 16 0' ;;
+	google-photos-tls) printf '%s\n' '2 28717 16 0' ;;
+	cloudflare-tunnel-tls) printf '%s\n' '2 28718 3 0' ;;
+	cloudflare-tunnel-quic) printf '%s\n' '3 28718 3 0' ;;
 	openai-api) printf '%s\n' '1 24592 15 0' ;;
 	dingtalk) printf '%s\n' '22 8196 12 0' ;;
 	qq) printf '%s\n' '23 8195 12 0' ;;
@@ -714,20 +718,20 @@ expect_plain_conntrack()
 		fail "missing conntrack rows or unexpected DPI fields"
 }
 
-check_udp443()
+check_quic_diag()
 {
 	# Only the first datagram reaches the host parser in these cases.
-	inject_case udp original 443 "$2" "$1"
-	expect_conntrack_dpi "$1" 443 0 0 pending
+	inject_case udp original "$2" "$3" "$1"
+	expect_conntrack_dpi "$1" "$2" 0 0 pending
 	for i in 2 3 4 5 6 7 8; do
-		inject_case udp original 443 00 "$1"
+		inject_case udp original "$2" 00 "$1"
 	done
-	awk -v tuple="sport=$1 dport=443 " -v detail="dpi_quic=$3 " '
+	awk -v tuple="sport=$1 dport=$2 " -v detail="dpi_quic=$4 " '
 		index($0, tuple) { seen++; if (index($0, detail) &&
 			/ dpi_end=budget dpi_miss=none dpi_reason=no_evidence / &&
 			/ app_id=0 category_id=0 dpi_state=unknown /) matched++ }
 		END { exit !(seen == 1 && matched == 1) }
-	' <&3 || fail "expected UDP/443 $3 on $1"
+	' <&3 || fail "expected UDP/$2 $4 on $1"
 }
 
 check_library()
@@ -861,10 +865,12 @@ check_conntrack()
 	inject_case tcp original 995 "16030100330100002f${hello}000400000000" "$((base + 10))"
 	expect_unknown_reason "$((base + 10))" 995 transport none no_evidence
 	# Short header, version negotiation, v2 long header and truncated v1 Initial.
-	check_udp443 "$((base + 1))" 4001020304050607 no_initial
-	check_udp443 "$((base + 2))" c00000000008010203040506070800 no_initial
-	check_udp443 "$((base + 3))" d06b3343cf08010203040506070800 unsupported_version
-	check_udp443 "$((base + 4))" c00000000108010203040506070800 parse_failed
+	check_quic_diag "$((base + 1))" 443 4001020304050607 no_initial
+	check_quic_diag "$((base + 2))" 443 c00000000008010203040506070800 no_initial
+	check_quic_diag "$((base + 3))" 443 d06b3343cf08010203040506070800 unsupported_version
+	check_quic_diag "$((base + 4))" 443 c00000000108010203040506070800 parse_failed
+	check_quic_diag "$((base + 5))" 7844 4001020304050607 no_initial
+	check_quic_diag "$((base + 6))" 7844 c00000000108010203040506070800 parse_failed
 	[ "$(field quic_cache_miss)" = 0 ] && [ "$(field quic_non_initial_stop)" = 0 ] ||
 		fail "a first datagram was counted as a failed continuation"
 	# Clearing events preserves the wait. Disabling DPI ends it lazily,

@@ -60,7 +60,7 @@ struct natflow_l7_data_view {
 	int len;
 };
 
-/* UDP/443 parser progress in increasing priority order, not a verdict. */
+/* QUIC parser progress in increasing priority order, not a verdict. */
 enum natflow_l7_quic_diag {
 	NATFLOW_L7_QUIC_UNSET,
 	NATFLOW_L7_QUIC_NO_INITIAL,

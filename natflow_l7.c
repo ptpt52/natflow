@@ -2124,6 +2124,29 @@ static noinline unsigned int natflow_l7_tcp6(NATFLOW_L7_HOOK_ARGS,
 	                              &flow);
 }
 
+static bool natflow_l7_prepare_quic(struct natflow_l7_packet_view *view)
+{
+	__be16 port = natflow_l7_packet_server_port(view);
+
+	if (port == __constant_htons(443))
+		return natflow_l7_host_consumer_mask(view->consumer_mask) != 0;
+
+#if defined(CONFIG_NATFLOW_DPI)
+	/* UDP/7844 is a DPI candidate only. Keep URL logging and Host ACL
+	 * scoped to UDP/443 even when both consumers are enabled. */
+	if (port == __constant_htons(7844) &&
+	        (view->consumer_mask & NATFLOW_L7_CONSUMER_DPI_DOMAIN) &&
+	        natflow_dpi_consumer_enabled()) {
+		if (view->consumer_mask & NATFLOW_L7_CONSUMER_URL) {
+			natflow_l7_mark_terminal(view, NATFLOW_L7_CONSUMER_URL);
+			view->consumer_mask &= ~NATFLOW_L7_CONSUMER_URL;
+		}
+		return true;
+	}
+#endif
+	return false;
+}
+
 #if NATFLOW_HAVE_IP_SET_STATE_API
 static unsigned int natflow_l7_dispatch_packet_view(unsigned int hooknum,
         const struct nf_hook_state *state,
@@ -2160,9 +2183,7 @@ static unsigned int natflow_l7_dispatch_packet_view(unsigned int hooknum,
 			                                     view,
 			                                     &dport) != 0)
 				return NF_ACCEPT;
-			if (natflow_l7_packet_server_port(view) ==
-			        __constant_htons(443) &&
-			        natflow_l7_host_consumer_mask(consumer_mask) != 0) {
+			if (natflow_l7_prepare_quic(view)) {
 				unsigned int ret;
 
 #if NATFLOW_HAVE_IP_SET_STATE_API
@@ -2212,9 +2233,7 @@ static unsigned int natflow_l7_dispatch_packet_view(unsigned int hooknum,
 			                                     view,
 			                                     &dport) != 0)
 				return NF_ACCEPT;
-			if (natflow_l7_packet_server_port(view) ==
-			        __constant_htons(443) &&
-			        natflow_l7_host_consumer_mask(consumer_mask) != 0) {
+			if (natflow_l7_prepare_quic(view)) {
 				unsigned int ret;
 
 #if NATFLOW_HAVE_IP_SET_STATE_API

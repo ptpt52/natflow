@@ -213,7 +213,7 @@ Natflow 分为控制面、策略面、数据面和观测面。
 - zone/path 的 netdevice notifier 注册失败会中止对应子模块初始化并按已完成阶段回滚；只有注册成功后，失败路径和正常退出才调用 `unregister_netdevice_notifier()`。
 - user 子系统初始化时，`userinfo_event_store_init()` 在 `/dev/natflow_userinfo_queue` 的 `cdev_add()` 之前执行；设备节点一旦可打开，事件队列的 spinlock、list 和 waitqueue 已经有效。
 - URL logger 在 path 后初始化，shared L7 解析通过 `NF_FF_L7_USE` 与 path 协调，避免未完成 URL/DPI host 处理的流被快速转发。
-- L7 hook lifecycle 在 URL logger 资源初始化之后初始化 TCP TLS SNI cache、QUIC cache，并尝试初始化 QUIC crypto ctx；QUIC crypto 初始化失败只告警并禁用 QUIC hostname parser，不导致 URL logger 或 L7 初始化失败。随后注册 shared L7 hook ops；hook 签名兼容包装由 L7 持有，数据面中 TCP HTTP/TLS 和 UDP/443 QUIC 都由 L7 producer 解析后 fan-out 到当前 active consumer。退出时先注销 hook、释放 QUIC crypto/cache 和 TCP TLS SNI cache，再释放 URL logger 资源。
+- L7 hook lifecycle 在 URL logger 资源初始化之后初始化 TCP TLS SNI cache、QUIC cache，并尝试初始化 QUIC crypto ctx；QUIC crypto 初始化失败只告警并禁用 QUIC hostname parser，不导致 URL logger 或 L7 初始化失败。随后注册 shared L7 hook ops；hook 签名兼容包装由 L7 持有，数据面中 TCP HTTP/TLS 和 UDP/443 QUIC 由 L7 producer 解析后交给活跃的消费者。UDP/7844 的 QUIC 主机名仅交给 DPI。退出时先注销 hook、释放 QUIC crypto/cache 和 TCP TLS SNI cache，再释放 URL logger 资源。
 - 退出 path 时先 `disabled=1`，再注销 hooks/notifier、同步 RCU、停止硬件 offload、释放表。
 
 <a id="control"></a>
@@ -511,7 +511,7 @@ simple QoS 是首个 userinfo hotplug consumer：
 - 三个入口通过 `natflow_ct_scan_get()` 取得非零引用后复核 `IPS_CONFIRMED`，防止 RCU 遍历中槽位复用后访问未确认对象。`refcount_t` 分支补 acquire 屏障，旧 `atomic_inc_not_zero()` 成功时已有序。只处理 original 方向，确认后通过读屏障再访问超时和扩展，内核提供 `nf_ct_is_expired()` 时过滤过期项。过滤分支释放已取引用，成功时交给调用方释放。
 - 连接列表跳过 fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`)。用户列表与用户 `kickall` 只处理 fakeuser。
 - 输出类似 `/proc/net/nf_conntrack` 的文本，包括 l3/l4、超时、tuple、协议私有状态、acct、`[UNREPLIED]`、`[ASSURED]`、mark、use 等。
-- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。当且仅当状态为 `unknown`，在 `user_ip` 前再输出 [`dpi_end=%s dpi_miss=%s dpi_reason=%s`](#dpi-unknown)，有 UDP/443 细分诊断时紧随 `dpi_quic=%s`。行长上界额外计入最长诊断名称、最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
+- 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。当且仅当状态为 `unknown`，在 `user_ip` 前再输出 [`dpi_end=%s dpi_miss=%s dpi_reason=%s`](#dpi-unknown)，有 UDP/443 或 UDP/7844 细分诊断时紧随 `dpi_quic=%s`。行长上界额外计入最长诊断名称、最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
 - 对 `init_net` 已确认的 TCP/UDP 业务连接，快照与[摘链结算](#ct-final)共用 `natflow_ct_user()` 和 `natflow_ct_upload_dir()`。用户 IP 按历史表格式输出 IPv4 或压缩 IPv6 地址。只有用户地址唯一匹配原始或应答元组的源地址时，才输出对应方向 `0` 或 `1`。方向不明时保留已知用户并输出 `upload_dir=-`，没有归属时两个字段均为 `-`。归属查询独立于分类与 accounting，不依赖 `nf_ct_unlink_api`。
 - 两组 `packets` 和 `bytes` 沿用原始、应答顺序，`upload_dir` 指向上传组，另一组为下载。无 accounting 时两组均省略。用户态[先读历史再读连接](README.md#dpi-aggregate)，按地址族、用户地址、应用和分类状态重算本轮结果。两个接口无跨表锁或共同采样时点。
 - 在持有 conntrack 引用期间，用 `natflow_session_get_safe()` 读取已有会话。在 `ct->lock` 下复制 `app_id`、`status`、结束原因和域名证据，锁外按主模块保留的目录查询类别并格式化。查询不创建会话、不修改包处理状态、不读事件队列。类别 ID 不常驻连接，目录中查不到时为 0。
@@ -703,12 +703,12 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - 共享域名入口与库内 HTTP 报文解析共用首次未命中记录。库 v3 对已规范化并实际查表但没有命中的 Host 可返回 `app_id=0, source=HTTP`。主模块仅接收 TCP 原始方向的该提示，在原有 `ct->lock` 内、更新预算前记录。提示不改变候选、计数口径或事件。随后任一有效命中仍清除诊断。旧主模块忽略此提示，旧库不返回此提示，ABI 和低 16 位状态版本均为 1。
 - L7 的 TCP、QUIC 共用解析结果。只有 ClientHello 结构完整、扩展边界恰好覆盖剩余握手且没有类型 0 才能置位，允许旧版握手省略扩展区。TCP 还要求本条 TLS record 已收齐。缺少 QUIC CRYPTO、截断、扩展长度异常、存在但为空或无可用主机名的类型 0 均不置位。已有可见主机名的提前返回逻辑保留。此判断检查结构边界，不校验所有扩展内部语义。
 - L7 通过 packet view 的 `NATFLOW_L7_PACKET_F_NO_SNI` 传递结果。QUIC 先结束 host consumer，故在 packet consumer 原有锁内检查本包入口的原始方向与 DPI domain 掩码，在检测结束前记入位 23。在线与摘链输出共用 `natflow_unknown_reason()`。结束原因缺失时返回 `unavailable`，否则依次检查查库来源、无 SNI 标志，分别输出 `domain_miss`、`no_sni`，余下为 `no_evidence`。位 23 不影响 `dpi_miss` 文本。
-- IPv4 和 IPv6 仅在原始方向、原始 UDP 目的端口 443 的 host consumer 运行时采集 [QUIC 解析结果](README.md#dpi-quic)。检查长包头及固定标志位，版本 0 不作为未知版本。按版本解释包类型，非 v1 的非零版本只有在 DCID 长度为 1..20、SCID 长度为 0..20 且两个字段均完整时才报告 `unsupported_version`。仍只解析 v1 Initial，不额外拉取报文。
+- IPv4 和 IPv6 仅在原始方向、原始 UDP 目的端口为 443 或 7844 且 DPI 域名检测运行时采集 [QUIC 解析结果](README.md#dpi-quic)。检查长包头及固定标志位，版本 0 不作为未知版本。按版本解释包类型，非 v1 的非零版本只有在 DCID 长度为 1..20、SCID 长度为 0..20 且两个字段均完整时才报告 `unsupported_version`。仍只解析 v1 Initial，不额外拉取报文。
 - `view->quic_diag` 经 packet consumer 原有的 `ct->lock` 保存到 `natflow_t.status` 位 25..27，零表示没有细分记录。这几位不参与转发、等待条件或库状态，旧主模块回退时可直接忽略。按 `no_initial`、`unsupported_version`、`parse_failed`、`incomplete` 依次保留较深进度，后续短包不能覆盖先前分段证据。只有 `unknown` 且 `no_evidence` 才输出 `dpi_quic`。查表未命中和完整握手无 SNI 仍优先，应用命中仍清除全部诊断。在线和摘链时复制同一进度值并共用输出逻辑。连接结构大小不变，不增加锁或报文计数器。
 - [QUIC 分段计数](README.md#dpi-quic-events)在 IPv4/IPv6 主机名解析期间用栈上的位掩码按报文去重，退出时仅当原始 consumer mask 含 DPI_DOMAIN、方向为 original 且 DPI 仍启用才累计到 `/dev/natflow_dpi_ctl`。计数包括后来命中应用的包。各项可重叠，`events_clear` 随其他 DPI 计数重置。未增加会话字段、预算、定时器或跨 CPU 查找。
 - 取到缓存的前缀或后段计 `quic_cache_hit`，随后得到 FOUND 或 NO_SNI 再计 `quic_reassembled`。先前状态为 INCOMPLETE 且域名检测仍在继续时，有效 Initial 查空计 `quic_cache_miss`，NO_INITIAL 结束域名检测计 `quic_non_initial_stop`。原状态为无锁采样，并发、重载或换核时不能据此归因。NEED_MORE 计 `quic_need_more`。存在前缀或后段时尝试保存，按结果计 `quic_cache_saved` 或 `quic_cache_store_failed`。
 - 有效非空 CRYPTO 帧从连续前缀之后开始时计 `quic_crypto_gap`。超过乱序窗口或区间数量限制另计 `quic_gap_skipped`，分配失败计 `quic_crypto_nomem`。暂存区间使连续前缀延长时设置流内 `used_pending`，之后得到 FOUND 或 NO_SNI 的报文计 `quic_gap_recovered`。同包乱序也可恢复，跨包恢复可同时计入 `quic_reassembled`。完整重传覆盖后段而未借助它延长前缀时，不据此设置 `used_pending`。
-- 管理端的 `meta.by_quic` 只汇总通过用户和字节筛选的未知 UDP/443，按上述四个细分值、`no_sni`、QUIC 的 `domain_miss` 和 `unavailable` 互斥分组，统计早于 `--top`。无细分信息的旧版 `no_evidence` 归入 `unavailable`。该分组描述解析证据，不能作为 QUIC 协议或具体应用判定。
+- 管理端的 `meta.by_quic` 汇总通过用户、服务和字节筛选的未知 UDP/443 和 UDP/7844 连接，`meta.quic_ports` 列出实际参与的端口。按上述四个细分值、`no_sni`、QUIC 的 `domain_miss` 和 `unavailable` 互斥分组，统计早于 `--top`。无细分信息的旧版 `no_evidence` 归入 `unavailable`。该分组描述解析证据，不能作为 QUIC 协议或具体应用判定。
 - 保留 conntrack 重载主模块时不追溯旧证据。早期模块已写结束原因但没有无 SNI 标志的终态连接，在来源为零时会显示 `no_evidence`，在线和摘链输出相同。跨版本比较只统计新连接。
 - 识别库仅收发低 16 位。等待时保留已记录的证据。未命中终态清除预算和低 16 位，保留诊断信息。命中清除整个状态字。终态后的清理和迟到的域名结果均不能改写诊断。诊断字段不参与应用判定、加速准入或事件编码。在线诊断随 DPI 编译，独立于摘链接口和采样开关。
 - [摘链采样](natflow_unknown.c)在 v1 回调注册成功后独立注册 0400 的 misc 设备。不可用时 `unknown_available=0`，设置阈值返回 `-EOPNOTSUPP`，不影响全局结算和历史。设置阈值和打开设备都检查 `ns_capable(&init_user_ns, CAP_NET_ADMIN)`。默认 `unknown_min_bytes=0` 不分配常驻缓存。启用时写十进制 u32 正数，输出 `unknown_capacity=128`、`unknown_recorded` 和 `unknown_overwritten` 等状态。
@@ -1588,8 +1588,9 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
    - TLS record 长度不足但已确认 handshake type 是 ClientHello 时，会继续在已收到字节中探测；若可确认 handshake type 不是 ClientHello，则返回非 ClientHello。
    - TCP SNI cache 只接受按 TCP sequence 连续追加的数据，不做乱序重组。
    - 不支持一个 TLS ClientHello handshake message 横跨多个 TLS record 的完整语义重组。
-8. L7 dispatcher 在进入 legacy URL consumer 前拦截 UDP/443 并解析 QUIC SNI：
-   - 只处理 UDP/443 QUIC v1 Initial。
+8. L7 dispatcher 在 UDP 报文通过长度检查后调用 `natflow_l7_prepare_quic()` 选择 QUIC v1 Initial 候选。
+   - 原始目的端口 443 由 URL 和 DPI 域名消费者共享。原始目的端口 7844 仅在 DPI 域名检测仍待完成且识别库可用时进入解析。若 URL 同时待处理，先标记 URL 完成并从当前 view 移除 URL 位，避免向 URL 队列或 Host ACL 分发。应答方向仍只允许 DPI packet。其他 UDP 端口不进入 QUIC 解析。
+   - 端口仅选择解析入口，SNI 继续查同一域名表。未命中时保留 DPI packet 的原始检测预算。新主模块输出的 UDP/7844 诊断要求使用支持该端口的统计及诊断工具。
    - 只识别 QUIC long header Initial，要求 fixed bit 置位，version 为 `0x00000001`，DCID 长度为 1..20。
    - 使用 QUIC v1 Initial salt 派生 client initial secret，并依赖内核 crypto 的 `hmac(sha256)`、`ecb(aes)` header protection 和 `gcm(aes)` payload 解密。
    - 解密 Initial payload 后解析 CRYPTO frame 中的 TLS ClientHello SNI。
@@ -1654,23 +1655,24 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 #### 随附识别库与控制接口
 
-随附识别库版本 7 含 140 个应用和服务、26 个协议条目，对应目录修订号 7。
+随附识别库版本 8 含 142 个应用和服务、26 个协议条目，对应目录修订号 8。
 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
 - 固定 protocol app ID 为 1..26，品牌应用使用分组稳定编号。修订号 4 加入 ChatGPT（`0x6001`，类别 15）。修订号 5 增加 28 个应用和 74 条域名规则，新增云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。[应用 ID 对照表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出所有分组。已发布 ID 不改号、不复用。
-- `natflow_dpi_app_catalog` 的 166 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。模块初始化时校验两项约束。域名命中、直接负载应用和快照类别查询按 ID 二分查找元数据。域名记录只能引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
+- `natflow_dpi_app_catalog` 的 168 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。模块初始化时校验两项约束。域名命中、直接负载应用和快照类别查询按 ID 二分查找元数据。域名记录只能引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
 - 识别库版本 2 为 `clients4.google.com` 和 `publicassets.cdn-apple.com` 增加精确匹配，分别复用 Google 和 Apple 通用服务的应用 ID。应用元数据、目录修订号 5、库 ABI 和连接状态版本不变。
 - 静态域名状态机由 HTTP Host、TLS SNI 和 QUIC v1 Initial SNI 驱动。版本 3 新增 48 个应用、游戏类别（21）和 141 条域名规则。版本 4 新增 44 个应用和服务、137 条域名规则，复用既有类别及连接状态。`api.openai.com` 精确归入 OpenAI API（`0x6010`）。`docs.qq.com`、`weixin.qq.com`、`wx.qq.com`、`mp.weixin.qq.com` 和 `grok.x.com` 的精确项优先于原 QQ 或 X 父域，未单独登记的子域沿用父域分类。
 - 版本 5 在原目录中补充 14 个精确主机名。OneDrive 个人文件端点和微信 HTTPDNS 端点各 1 个，Microsoft、Google、Apple 通用服务分别增加 6、5、1 个。沿用原应用 ID、类别、ABI 和状态版本，未扩大后缀范围。已结束识别的连接保留原结果。[端点依据及边界](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v5)。
 - 版本 6 为 GitHub（`0x700d`）增加 [3 个精确主机名](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v6)。保留 Copilot 的独立分类、目录修订号 7、库 ABI 1 和连接状态版本 1。
 - 版本 7 [新增 QQ SSO 和微信 MMTLS 单包特征](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#im-v7)，并增加 10 个微信精确主机名。保持目录修订号 7、库 ABI 1 和状态版本 1。QQ 业务帧与心跳使用来源 23，微信 MMTLS 使用通用来源 37，应用 ID 分别为 `0x2003` 和 `0x2002`。仅在原有 TCP 检测预算内核对结构，不记录标识符或报文内容。
-- 模块初始化时检查 476 条域名规则的顺序、重复项和应用引用。表内 193 条精确主机名在前，283 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
+- [版本 8](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v8) 增加 13 条精确规则，Google 相册 7 条、Google 通用服务 3 条、Cloudflare Tunnel 3 条。新增应用 ID `0x702d`（云服务）和 `0x702e`（VPN 与隧道），库 ABI 和连接状态版本保持 1。旧主模块只换库时不会增加 UDP/7844 入口。
+- 模块初始化时检查 489 条域名规则的顺序、重复项和应用引用。表内 206 条精确主机名在前，283 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
 - TEXT discovery class 下的 App step 对当前单包最多 512 字节解析 HTTP request/response start line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和可见 body。请求 Host 已命中时优先提交。未命中时仅在 `POST /mmtls/…` 与可见的 MMTLS 恢复握手结构同时匹配时提交微信，未满足条件仍保留 HTTP 未命中来源。parser 不执行 TCP 重组、chunked 解码、压缩解压或跨包 body 拼接。
-- 库初始化时取规范化主机名最右两个标签计算 `jhash`，用 256 个桶和从 1 开始的 u16 下标反向头插，桶内顺序与规则表一致。后缀规则必须至少有两个标签，完全相等的主机名不得重复。索引占 `2 × (256 + 476) = 1464` 字节，在注册回调前建好，随库卸载。每次查找只访问同一桶，仍检查完整精确项或后缀及标签边界。桶键不代表可注册域名，哈希相同不能直接判定应用。
+- 库初始化时取规范化主机名最右两个标签计算 `jhash`，用 256 个桶和从 1 开始的 u16 下标反向头插，桶内顺序与规则表一致。后缀规则必须至少有两个标签，完全相等的主机名不得重复。索引占 `2 × (256 + 489) = 1490` 字节，在注册回调前建好，随库卸载。每次查找只访问同一桶，仍检查完整精确项或后缀及标签边界。桶键不代表可注册域名，哈希相同不能直接判定应用。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。
 - FORWARD 和 DNS-only LOCAL_IN 按 conntrack original tuple 的 TCP/UDP 目的端口 53 选择候选。标准查询的第一问必须含完整 QNAME、QTYPE 和 QCLASS。压缩指针最多跳转 16 次并记录已访问偏移，拒绝环、越界、非法标签长度和展开后超长名称。结构通过后 `natflow_l7_dns_parse()` 返回 1，根域和含下划线等无法规范化为主机名的 QNAME 同样提供 DNS 协议证据。仅在设置 `NATFLOW_L7_FEATURE_HOST` 时查询静态域名表，命中只记录 `dns_app_intents`，连接仍归为 DNS。
-- QUIC Initial producer 的 UDP 443 candidate，以及所有把端口作为逻辑服务/应用端点约束的 DPI 状态机，都消费 conntrack original tuple 的 client/server ports；双向证据使用同一对稳定端口，当前 packet `sport/dport` 不再传给 DNS、NTP、SNMP、RADIUS、TFTP、LDAP、CoAP、Spotify 或 Zoom 的端口判断。事件 ABI 原本就是 original tuple，不发生变化。
+- QUIC Initial producer 的 UDP/443 和 UDP/7844 候选，以及所有把端口作为逻辑服务/应用端点约束的 DPI 状态机，都消费 conntrack original tuple 的 client/server ports；双向证据使用同一对稳定端口，当前 packet `sport/dport` 不再传给 DNS、NTP、SNMP、RADIUS、TFTP、LDAP、CoAP、Spotify 或 Zoom 的端口判断。事件 ABI 原本就是 original tuple，不发生变化。
 - 端口只选择有界解析候选和 payload pull budget，不直接写入 `app_id`；当前 TCP/UDP 53 用作 DNS 候选，TCP 22 和 UDP 51820 不再单独构成 SSH/WireGuard 分类证据。
 - 有界 payload 原生机器在 original/reply 任一方向识别 SSH banner、WireGuard、STUN/TURN 和 BitTorrent TCP/UDP 子集；uTP 子集校验 version/type 和最多 4 段的有界 extension chain，并拒绝 connection ID 为 0 的 DATA packet，避免与 WireGuard type 1 重叠。DPI enabled 后全部固定机器可用，但每包只运行当前 L4、方向、discovery machine-class mask 和预算允许的 parser。IPv6 只处理固定 IPv6 header 后的 TCP/UDP，不解析 extension header；其他 `nexthdr` fail-open。
 - B 级协议仍为 audit-only，并复用文本、数据库、二进制三个 discovery machine-class bit。新增 NTP、SNMP、RADIUS、LDAP 和 CoAP 以任一端点端口加结构/长度证据单包终态；TFTP RRQ/WRQ 需要端点 69，完整 OACK 可在动态 TID 的 related flow 中终态；NFS 按 RPC record、message type、program 和 version 识别，不限制端口。共享 BER length helper 拒绝 indefinite、超过 4 字节、非最短编码和越界。SOCKS 是第二台协议 claimed machine，只接受 original SOCKS4/5 negotiation 和对应 reply；RDP、SOCKS、WhatsApp claimed 后只运行所属 machine。强结构 network/NFS parser 先于 WireGuard/uTP，避免合法 RPC 和基础协议被弱 uTP 头抢先分类；通用原生 parser 仍受 96 字节、每方向 4 payload packet 的既有预算约束。
@@ -1901,7 +1903,7 @@ path notifier：
 - TLS SNI parser 只覆盖普通 ClientHello SNI extension，不保证支持所有 TLS 变体、ECH 或分片异常。
 - hostname 统一入口会做严格 DNS hostname 校验；因此非标准但现实存在的 Host/SNI 值，例如 `foo_bar.example`、`[2001:db8::1]`、非 ASCII U-label，当前会被丢弃而不是记录或匹配 ACL。
 - TLS ClientHello 跨多个 TLS record 的场景当前不能完整支持，恶意客户端可利用异常分片降低识别率。
-- QUIC 只覆盖 UDP/443 QUIC v1 Initial 中常见的 CRYPTO/ClientHello SNI；不覆盖 QUIC v2、version negotiation、Retry 后复杂路径、coalesced datagram 后续 packet、稀疏 CRYPTO fragment、HTTP/3 `:authority` 或 ECH 内层域名。
+- QUIC 只覆盖 UDP/443 和 UDP/7844 上常见的 v1 Initial CRYPTO/ClientHello SNI，7844 仅供 DPI 使用；不覆盖 QUIC v2、version negotiation、Retry 后复杂路径、coalesced datagram 后续 packet、稀疏 CRYPTO fragment、HTTP/3 `:authority` 或 ECH 内层域名。
 - URL logger 输出版本化二进制事件，payload 是未 NUL 结尾的 `host + uri`；单次 `read()` 可能返回多条按 `record_len` 拼接的完整记录，用户态必须循环按 `record_len/header_len/host_len` 解析，并处理小 buffer 返回 `-EINVAL` 等限制。
 
 ### 20.3 行为限制
@@ -1973,7 +1975,7 @@ path notifier：
 - MUST 在 URL store 关闭时完全旁路。
 - MUST 解析 HTTP GET/POST/HEAD 的 Host 和 URI。
 - MUST 解析 TLS ClientHello SNI，并支持短时间跨包缓存。
-- MUST 解析常见 UDP/443 QUIC v1 Initial 中 CRYPTO frame 的 TLS ClientHello SNI；如果目标内核缺少所需 crypto 算法，必须明确降级为无 QUIC hostname 识别。
+- MUST 解析 UDP/443 上常见 QUIC v1 Initial 的 TLS ClientHello SNI。DPI 还对 UDP/7844 应用相同的解析逻辑。如果目标内核缺少所需 crypto 算法，必须明确降级为无 QUIC hostname 识别。
 - MUST 合并时间窗口内重复 URL。默认忽略源端口，启用 `merge_by_sport` 后按记录的源端口区分，事件格式与老化时间不变。
 - MUST 执行 host ACL 的 accept/drop 语义，并在 TCP 路径实现 reset/RST 语义。
 - MUST 输出指定的版本化二进制 URL event 格式。

@@ -641,6 +641,12 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_XWRT_SERVICES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
 		0, "XWRT_SERVICES"
 	},
+	{	NATFLOW_DPI_APP_GOOGLE_PHOTOS, NATFLOW_DPI_CATEGORY_CLOUD,
+		0, "GOOGLE_PHOTOS"
+	},
+	{	NATFLOW_DPI_APP_CLOUDFLARE_TUNNEL, NATFLOW_DPI_CATEGORY_VPN_TUNNEL,
+		0, "CLOUDFLARE_TUNNEL"
+	},
 	{	NATFLOW_DPI_APP_ALIPAY, NATFLOW_DPI_CATEGORY_PAYMENT,
 		0, "ALIPAY"
 	},
@@ -761,6 +767,13 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("update.googleapis.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("optimizationguide-pa.googleapis.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("www.gstatic.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("ap2.googleusercontent.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("connectivitycheck.android.com",
 	                          NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_SERVICES),
@@ -777,6 +790,22 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
 	NATFLOW_DPI_STATIC_DOMAIN("wustat.windows.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
+	NATFLOW_DPI_STATIC_DOMAIN("photos.google.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PHOTOS),
+	NATFLOW_DPI_STATIC_DOMAIN("photos.googleapis.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PHOTOS),
+	NATFLOW_DPI_STATIC_DOMAIN("photosdata-pa.googleapis.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PHOTOS),
+	NATFLOW_DPI_STATIC_DOMAIN("photosfirstparty-pa.googleapis.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PHOTOS),
+	NATFLOW_DPI_STATIC_DOMAIN("photos.fife.usercontent.google.com",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PHOTOS),
+	NATFLOW_DPI_STATIC_DOMAIN("photoslibrary.googleapis.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PHOTOS),
+	NATFLOW_DPI_STATIC_DOMAIN("photospicker.googleapis.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_PHOTOS),
 	NATFLOW_DPI_STATIC_DOMAIN("drive.google.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_DRIVE),
 	NATFLOW_DPI_STATIC_DOMAIN("drive-thirdparty.googleusercontent.com",
@@ -1018,6 +1047,12 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_OOKLA_SPEEDTEST),
 	NATFLOW_DPI_STATIC_DOMAIN("speed.cloudflare.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_CLOUDFLARE_SPEED),
+	NATFLOW_DPI_STATIC_DOMAIN("quic.cftunnel.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_CLOUDFLARE_TUNNEL),
+	NATFLOW_DPI_STATIC_DOMAIN("h2.cftunnel.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_CLOUDFLARE_TUNNEL),
+	NATFLOW_DPI_STATIC_DOMAIN("cftunnel.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_CLOUDFLARE_TUNNEL),
 	NATFLOW_DPI_STATIC_DOMAIN("x-wrt.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_XWRT_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("www.x-wrt.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -3599,7 +3634,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 7
+#define NATFLOW_DPI_LIBRARY_VERSION 8
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {

@@ -102,7 +102,7 @@ typedef struct natflow_route_t {
 #define NF_FF_L7_DPI_PACKET_DONE_BIT 24
 #define NF_FF_L7_DPI_PACKET_DONE (1 << NF_FF_L7_DPI_PACKET_DONE_BIT)
 
-/* UDP/443 parser progress. Older cores ignore these bits. */
+/* QUIC parser progress. Older cores ignore these bits. */
 #define NF_FF_QUIC_DIAG_SHIFT 25
 #define NF_FF_QUIC_DIAG_MASK (7U << NF_FF_QUIC_DIAG_SHIFT)
 

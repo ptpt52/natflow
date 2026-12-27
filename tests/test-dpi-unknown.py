@@ -195,6 +195,9 @@ with tempfile.TemporaryDirectory() as directory:
              "mobile.events.data.microsoft.com": "MICROSOFT_SERVICES",
              "other.events.data.microsoft.com": None,
              "update.googleapis.com": "GOOGLE_SERVICES", "www.googleapis.com": None,
+             "ap2.googleusercontent.com": "GOOGLE_SERVICES", "ap1.googleusercontent.com": None,
+             "photos.googleapis.com": "GOOGLE_PHOTOS", "child.photos.googleapis.com": None,
+             "quic.cftunnel.com": "CLOUDFLARE_TUNNEL", "other.cftunnel.com": None,
              "ocsp2.apple.com": "APPLE_SERVICES", "sub.ocsp2.apple.com": None,
              "example.github.io": None, "notdouyin.com": None}
     raw.write_text(json.dumps({"connections": [live(i) for i in range(100, 100 + len(hosts))]}))
@@ -271,6 +274,23 @@ with tempfile.TemporaryDirectory() as directory:
     assert run("--min-bytes", "65537")["meta"]["by_quic"] == {}
     text = subprocess.check_output([sys.executable, tool, "--snapshot", raw], text=True)
     assert "udp443=no_initial connections=1 total_bytes=65536" in text
+    tunnel = udp(12, dpi_quic="no_initial")
+    tunnel["original"]["dport"] = 7844
+    raw.write_text(json.dumps({"connections": [udp(1, dpi_quic="no_initial"), tunnel]}))
+    closed.write_text(header + second + fragment.replace("dport=443", "dport=7844"))
+    mixed = run("--closed", closed, "--top", "1")["meta"]
+    assert mixed["quic_ports"] == [443, 7844]
+    assert mixed["by_quic"]["no_initial"] == {"connections": 2, "total_bytes": "131072"}
+    filtered = run("--closed", closed, "--service", "udp/7844")["meta"]
+    assert filtered["quic_ports"] == [7844] and filtered["by_quic"]["incomplete"]["connections"] == 1
+    assert filtered["by_quic"]["no_initial"]["connections"] == 1
+    text = subprocess.check_output([sys.executable, tool, "--snapshot", raw], text=True)
+    assert "quic=no_initial connections=2" in text and "udp443=" not in text
+    text = subprocess.check_output([sys.executable, tool, "--snapshot", raw, "--service", "udp/7844"], text=True)
+    assert "udp7844=no_initial connections=1" in text
+    tunnel["original"]["dport"] = 7845
+    raw.write_text(json.dumps({"connections": [tunnel]}))
+    run(valid=False)
     for bad in (udp(1, dpi_quic="invalid"), udp(2, dpi_quic="incomplete", protocol=6),
                 udp(3, dpi_quic="no_initial", dpi_reason="no_sni")):
         raw.write_text(json.dumps({"connections": [bad]}))

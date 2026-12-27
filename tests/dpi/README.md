@@ -105,6 +105,8 @@ server_name should report `dpi_reason=no_sni`, an unlisted SNI should report
 The UDP/443 checks send eight datagrams per tuple. Short headers and version
 negotiation yield `no_initial`, a v2 long header yields `unsupported_version`,
 and a truncated v1 Initial yields `parse_failed`. All retain `app_id=0`.
+UDP/7844 repeats the short-header and truncated Initial checks. The port
+alone must never result in a Cloudflare Tunnel match.
 To check late activation, keep the test flow in the slow path with the URL
 logger off. Enable DPI after TCP connect, first before sending the known
 ClientHello, then on a fresh tuple after the peer acknowledges its payload.
@@ -201,7 +203,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 786 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 817 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -231,6 +233,22 @@ traffic, SSO 13 heartbeats, WeChat MMTLS records, HTTP short links and ten
 exact WeChat hosts. The 26 positives check source IDs, directions and host
 priority. The 40 negatives cover truncation, inconsistent lengths, unrelated
 TLS, bare markers and neighboring hostnames. No client captures are required.
+Library version 8 (catalog revision 8) adds [31 cases](cases/service-v8.cases)
+for Google Photos, shared Google services and Cloudflare Tunnel. They include
+13 exact TLS names, a mixed-case HTTP Host, 14 negative TLS checks and three
+QUIC cases. The synthetic QUIC v1 Initials use aioquic 1.3.0 with ALPN
+`argotunnel` and a 1200-byte datagram. The installed test needs no Python
+QUIC library. With the updated core, check that `quic.cftunnel.com` matches
+on UDP/7844, an unlisted SNI on that port does not match, and the same
+positive datagram sent to UDP/7845 does not match.
+
+To check consumer isolation, open the URL queue, set a positive cache limit
+and enable URL logging. Replay the positive datagram on fresh tuples to
+UDP/443 and UDP/7844. Both should yield app 28718 with DPI enabled. Only
+UDP/443 should produce a URL event. Disable DPI and repeat on fresh tuples.
+Neither flow should match an application and only UDP/443 should log.
+An older core with library v8 can match the new names on UDP/443 and TCP,
+but it does not inspect QUIC on UDP/7844.
 
 <a id="quic-cpu"></a>
 
@@ -248,7 +266,7 @@ order. Finally, send in order with the first send on CPU 0 and the second
 on CPU 1. Check both packets arrived.
 Sender affinity is only a proxy for the receive CPU on this veth setup.
 
-| CPU placement | Domain lookups | Expected QUIC matches in catalog 7 |
+| CPU placement | Domain lookups | Expected QUIC matches in catalog 8 |
 | --- | ---: | ---: |
 | Same CPU, in order | 4 | 3 |
 | Same CPU, reversed within the 4 KiB window | 4 | 3 |

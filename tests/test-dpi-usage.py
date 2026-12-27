@@ -330,14 +330,16 @@ with tempfile.TemporaryDirectory() as tmp:
     data(udp * 5)
     assert run("--apps") == totals
     q = no_evidence + "dpi_quic=incomplete "
-    for bad in (hinted(443, q), hinted(444, q, udp), hinted(443, "dpi_quic=incomplete ", udp),
+    data(hinted(7844, q, udp) + hinted(443, q, udp))
+    assert [r["dpi_quic"] for r in run("--raw")["connections"]] == ["incomplete", "incomplete"]
+    for bad in (hinted(443, q), hinted(7844, q), hinted(444, q, udp), hinted(443, "dpi_quic=incomplete ", udp),
                 hinted(443, q.replace("incomplete", "bad"), udp),
                 hinted(443, q + "dpi_quic=no_initial ", udp),
                 hinted(443, q.replace("no_evidence", "no_sni"), udp),
                 hinted(443, q.replace("none dpi_reason=no_evidence", "quic dpi_reason=domain_miss"), udp)):
         data(bad)
         run("--raw", code=1)
-    print("PASS UDP/443 diagnostics, optional fields and unchanged application totals")
+    print("PASS UDP/443 and UDP/7844 diagnostics, optional fields and unchanged application totals")
 
     hello = "dpi_end=budget dpi_miss=none dpi_reason=no_sni "
     missed = "dpi_end=transport dpi_miss=tls dpi_reason=domain_miss "
@@ -382,7 +384,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     names = catalog("natflow_dpi.h", "APP")
     categories = catalog("natflow_dpi.h", "CATEGORY")
-    assert len(names) == 166 and names == catalog("tools/natflow-dpi-event.h", "APP")
+    assert len(names) == 168 and names == catalog("tools/natflow-dpi-event.h", "APP")
     assert len(categories) == 21 and categories == catalog("tools/natflow-dpi-event.h", "CATEGORY")
     # Without a kernel catalog the CLI only knows the original 74 labels.
     legacy_ids = {i for last in (26, 0x1006, 0x200d, 0x4004, 0x5005, 0x6006, 0x700c, 0x8001, 0x9001)
@@ -406,12 +408,14 @@ with tempfile.TemporaryDirectory() as tmp:
     labels = "".join(f"app_id={i} category_id={category_id[c]} name={label}\n"
                      for i, (_, c, label) in zip(names, entries))
     (work / "catalog").write_text(labels)
-    control = ctl.replace("catalog_revision=5", "catalog_revision=7") + (
-        "library_generation=1\nlibrary_loaded=1\nlibrary_version=7\n"
-        "library_abi=1\nstate_version=1\ncatalog_apps=166\ncatalog_entries=166\n")
+    control = ctl.replace("catalog_revision=5", "catalog_revision=8") + (
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=8\n"
+        "library_abi=1\nstate_version=1\ncatalog_apps=168\ncatalog_entries=168\n")
     data(connections, historical, control)
     raw = run("--raw", mode="catalog")
-    assert raw["meta"]["catalog_revision"] == 7 and raw["meta"]["library_version"] == 7
+    assert raw["meta"]["catalog_revision"] == 8 and raw["meta"]["library_version"] == 8
+    assert run("--app", "0x702d", mode="catalog")["apps"][0]["app_name"] == "GOOGLE_PHOTOS"
+    assert run("--app", "0x702e", mode="catalog")["apps"][0]["app_name"] == "CLOUDFLARE_TUNNEL"
     for rows in (raw["connections"], raw["history"]):
         assert {r["app_id"]: r["app_name"] for r in rows} == names
     assert run("--app", "0x3001", mode="catalog")["apps"][0]["app_name"] == "STEAM"

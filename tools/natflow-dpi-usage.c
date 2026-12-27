@@ -583,7 +583,8 @@ static int traffic_line(char *line, struct report *report, bool live)
 				}
 				if (quic) {
 					conn.quic = label_index(quic, quic_labels, ARRAY_SIZE(quic_labels));
-					if (!conn.quic || conn.protocol != IPPROTO_UDP || conn.tuple[0].dport != 443 ||
+					if (!conn.quic || conn.protocol != IPPROTO_UDP ||
+					        (conn.tuple[0].dport != 443 && conn.tuple[0].dport != 7844) ||
 					        !reason || strcmp(reason, "no_evidence"))
 						return -EPROTO;
 				}

@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 7，包含 26 个协议、140 个应用和服务。476 条域名特征与 8 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 8，包含 26 个协议、142 个应用和服务。489 条域名特征与 8 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -230,6 +230,7 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x701d`–`0x7022` | WPS、Microsoft 365、腾讯文档、Notion、Adobe 服务、Canva |
 | `0x7023`–`0x7029` | 迅雷、Internet Download Manager、Docker Hub、npm、PyPI、Gitee、Hugging Face |
 | `0x702a`–`0x702c` | Ookla Speedtest、Cloudflare 测速、X-WRT 服务 |
+| `0x702d`–`0x702e` | Google 相册、Cloudflare Tunnel |
 | `0x8001` | 支付宝 |
 | `0x9001` | 百度搜索 |
 
@@ -315,6 +316,31 @@ QQ 的三条 TCP 长连接有相同的心跳和业务帧结构，微信长连接
 HTTP Host 优先和共享域边界。只检查可见的协议字段，不解密、不保留账号或票据，
 不增加 TCP 重组、连接状态或检测预算。已经结束检测的连接不会因换库重新判定。
 
+<a id="service-v8"></a>
+
+识别库 v8 对应目录修订号 8。[新增用例](tests/dpi/cases/service-v8.cases)
+覆盖以下 13 条精确规则及其匹配边界。
+
+- **Google 相册**（`0x702d`，云服务）覆盖 [Google Photos Library](https://developers.google.com/photos/library/reference/rest)
+  和 [Picker](https://developers.google.com/photos/picker/reference/rest) 的
+  `photoslibrary.googleapis.com`、`photospicker.googleapis.com`，以及
+  [Netify 的相册端点清单](https://www.netify.ai/resources/applications/google-photos)
+  中的 `photos.google.com`、`photos.googleapis.com`、`photosdata-pa.googleapis.com`、
+  `photosfirstparty-pa.googleapis.com` 和 `photos.fife.usercontent.google.com`。
+- **Google 通用服务**（`0x7006`）增加 `ap2.googleusercontent.com`、
+  `www.gstatic.com` 和 `optimizationguide-pa.googleapis.com`。
+  访问共享端点无法证明用户在使用相册。其父域和其他未列出的主机保持原分类。
+- **Cloudflare Tunnel**（`0x702e`，VPN 与隧道）采用
+  [Cloudflare 的 SNI 清单](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/)
+  和 [cloudflared 的协议配置](https://github.com/cloudflare/cloudflared/blob/master/connection/protocol.go)
+  中的 `quic.cftunnel.com`、`h2.cftunnel.com` 与 `cftunnel.com`。
+  不依赖固定 IP、端口或 ALPN 单独判断应用，不覆盖整个 `argotunnel.com`。
+
+新主模块在原方向 UDP/7844 上复用 QUIC v1 Initial 解析，仅交给 DPI，
+不扩大 URL 记录或 Host ACL 的范围。UDP/443 保持共享，TCP 继续沿用原有
+TLS 入口。应用由主机名确定，DNS 查询仍只记录访问意图。单独换库无法使旧主模块
+检查 UDP/7844，也无法追溯握手已结束的连接。参见[升级说明](README.md#dpi-library)。
+
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
 exact，不把父域名整体归类。YouTube 的 `youtu.be` 也只做 exact。Netflix Open
 Connect 与 Telegram 官方 FAQ 是原首批域名选择的官方依据：
@@ -337,13 +363,13 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 193 条精确项排在 283 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 206 条精确项排在 283 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
 注册前按这两个标签的哈希值分入 256 个桶，逆序头插以保留原表优先级。
 查找时只遍历对应桶，仍校验长度、标签边界及完整规则字符串。哈希碰撞不产生应用命中。
-桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,464 字节，
+桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,490 字节，
 随库一起加载和释放，运行中只读，不增加连接状态。
 
 DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作另一个连接的证据。
@@ -407,7 +433,7 @@ natflow_dpi_tls_app_step(struct natflow_dpi_flow *flow,
 | 6..7 | `ff_fail_second` | 快表失败时间，独立于 DPI。清理上下文时必须保留 |
 | 8..11 | `dpi_automaton` | 低 16 位为识别库状态，位 16..22 为首次域名未命中来源，位 23 为完整 ClientHello 无 SNI 标志，位 24..31 为结束原因 |
 
-[UDP/443 解析进度](README.md#dpi-quic)单独使用 `natflow_t.status` 位 25..27，不参与等待和转发判断。
+[UDP/443 和 UDP/7844 解析进度](README.md#dpi-quic)单独使用 `natflow_t.status` 位 25..27，不参与等待和转发判断。
 
 概念编码：
 
