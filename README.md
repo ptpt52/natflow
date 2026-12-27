@@ -1058,6 +1058,8 @@ modinfo .dpi-lib/natflow_dpi_lib.ko
 
 **从 v8、v9 或 v10 升级到 v11 只需更换匹配目标内核的 `natflow_dpi_lib.ko`。** 库接口和连接状态版本均为 1。更换后用新建连接检查分类，已结束检测的连接保留原结果。
 
+域名匹配索引随 `natflow_dpi_lib.ko` 更新。应用 ID 到类别的查询索引由 `natflow.ko` 在识别库注册时构建。旧主模块可继续使用兼容的识别库，启用这项类别查询优化需要更新主模块。
+
 **从 v8 之前的版本升级时请区分识别库和主模块。** 只换库就能在原有 HTTP、TLS、UDP/443 和 DNS 查询入口使用新域名。要在 UDP/7844 上识别 QUIC，需同时更新 `natflow.ko`。请先更新路由器上的 `natflow-dpi-usage` 和管理端的 `natflow-dpi-unknown.py`。旧版 `natflow-dpi-usage --raw` 如果只接受 UDP/443 的 `dpi_quic`，遇到带该字段的 UDP/7844 未知连接就会报 `Protocol error`，导致整次导出失败。升级后用新建连接验证。
 
 目标内核需支持卸载模块。准备好上一个可用的库，并按目标系统的模块签名要求处理新文件。X-WRT 使用[配套服务](#dpi-xwrt)。其他系统可按下面的顺序替换运行中的库，示例假设当前目录保留旧库。

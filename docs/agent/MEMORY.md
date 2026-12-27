@@ -243,6 +243,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 
 - [独立识别库](../../README.md#dpi-library)采用 [ADR-0010](DECISIONS.md#adr-0010)。启用 `CONFIG_NATFLOW_DPI` 生成两个模块。`make dpi-lib` 使用目标主模块的符号表单独构建库。运行时 `enable=1` 且 `library_loaded=1` 才激活 DPI。接口和状态版本均为 1，变更编码时须同步检查兼容性。
 - 主模块用 RCU 保护回调，注销等待在途读者。连接不保存库指针。缺库期间来包结束已有 DPI 等待，保留 URL/ACL 独立等待。空窗无包的连接保留状态。保留首个 `app_id`、队列及历史。只读 `/dev/natflow_dpi_catalog` 跨换库保留 ID、名称、类别，最多 4096 项，旧 ID 不得复用。`library_generation` 表示装卸代次，事件 `generation` 仍取目录修订号。
+- 主模块的[应用 ID 索引](../../natflow_dpi_provider.c)随目录注册构建。新识别只查当前库，连接快照查保留旧 ID 的累计目录。分组起点只用于预测下标，必须核对完整 ID，失败回退到对应表的二分查找。保留稀疏和 32 位 ID 支持，改动后运行 [test-dpi-index.py](../../tests/test-dpi-index.py)。
 
 - `CONFIG_NATFLOW_URLLOGGER` 控制 URL logger、Host ACL 和相关 sysctl。
 - L7 shared hook 固定注册 IPv4、IPv6 和 bridge `NF_INET_FORWARD`；URLLogger 和 DPI 共享该完整 FORWARD pipeline，由 active consumer mask 独立启停。`CONFIG_NATFLOW_DPI` 另注册 IPv4/IPv6 `NF_INET_LOCAL_IN` DNS-only 入口，只处理 conntrack original tuple 为 TCP/UDP 目的端口 53 的 original query，不运行 URL/Host ACL、HTTP/TLS/QUIC、其他 packet machine 或 LOCAL_OUT。

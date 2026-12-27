@@ -15,6 +15,7 @@ sh tests/qos/run.sh
 python3 tests/test-ct-final.py
 python3 tests/test-ct-scan.py
 python3 tests/test-dpi-domain.py
+python3 tests/test-dpi-index.py
 python3 tests/test-dpi-tls.py
 python3 tests/test-dpi-usage.py
 python3 tests/test-dpi-unknown.py
@@ -39,6 +40,7 @@ tests/dpi/run-corpus.sh --check tests/dpi/cases/*.cases
 | [ct-final](test-ct-final.py) | 缺少摘链接口、版本不匹配、注册冲突和注销顺序。覆盖快照与结算共享的双栈归属、方向歧义、两级 master、DYING、锁内读取分类、64 位流量和跳过原因 |
 | [ct-scan](test-ct-scan.py) | 模拟单锁、分桶锁和内核锁函数，验证全局表与桶数同步取样、旧表桶头复制及缩容边界。覆盖两种引用计数 API、确认与超时检查顺序、零引用、未确认、反向和过期项的引用平衡 |
 | [dpi-domain](test-dpi-domain.py) | 用线性查找核对全部精确项、后缀和子域，检查非对齐输入、短名称、哈希碰撞及两类规则间的重复项 |
+| [dpi-index](test-dpi-index.py) | 与二分查找逐项对照，验证固定目录直接命中、回滚后当前与累计目录分离、稀疏及 32 位 ID 和目录容量边界 |
 | [dpi-usage](test-dpi-usage.py) | GNU ld `--wrap` 模拟三个设备，运行真实 CLI。验证短读写、正常时每表一次扫描、换表重试、无补丁、双栈、DNAT、旧版名称回退和动态应用目录、64 位计数、分组扩容、排行、原始及汇总 JSON。验证四种 TLS 协议提示只看原始目的端口与握手证据，汇总不变。使用 ASan 和 UBSan。安装 Node.js 时还核对前端本地筛选和两级排行 |
 | [dpi-tls](test-dpi-tls.py) | 对实际 ClientHello 解析函数逐字节截断，区分完整无 SNI、不可用扩展、结构异常和可提前提取的域名。验证 QUIC 同包和跨包乱序、重叠、区间及窗口上限、分配失败和无 CRYPTO 帧 |
 | [dpi-unknown](test-dpi-unknown.py) | 验证按原因及协议提示汇总先于明细截取，覆盖在线与摘链、DNAT、IPv6、旧版字段、五元组复用、域名冲突、日志晚于摘链、精确和后缀规则、残缺快照，以及按服务过滤、限时 TCP 长度观察和错误处理 |

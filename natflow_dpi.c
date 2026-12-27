@@ -412,7 +412,7 @@ static bool natflow_dpi_resolve(const struct natflow_dpi_ops *ops, u32 id,
                                 struct natflow_dpi_hit *hit)
 {
 	const struct natflow_dpi_app_meta *app =
-	    natflow_dpi_find(ops->apps, ops->app_count, id);
+	    natflow_dpi_active_app_rcu(ops, id);
 	if (!app)
 		return false;
 

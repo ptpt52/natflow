@@ -1660,7 +1660,9 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
 - 固定 protocol app ID 为 1..26，品牌应用使用分组稳定编号。修订号 4 加入 ChatGPT（`0x6001`，类别 15）。修订号 5 增加 28 个应用和 74 条域名规则，新增云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。[应用 ID 对照表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出所有分组。已发布 ID 不改号、不复用。
-- `natflow_dpi_app_catalog` 的 333 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。模块初始化时校验两项约束。域名命中、直接负载应用和快照类别查询按 ID 二分查找元数据。域名记录只能引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
+- `natflow_dpi_app_catalog` 的 333 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。识别库初始化时校验两项约束，并用二分查找检查域名记录只引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
+- 主模块合并目录时为当前库 `ops->apps` 和累计目录 `c->apps` 分别记录各组的起始下标。两组 `u16[16]` 随不可变目录一起发布，每份快照增加 64 字节。域名和报文识别只在当前库校验 ID，连接快照从累计目录查询类别。回滚时两张表中同一 ID 的位置可能不同。
+- 当前固定 ID 在每组内从 1 连续编号。若 `app_id >> 12` 小于 16，按该组起点和低 12 位序号预测位置。只有下标在界内且完整 ID 相等时才返回，否则在对应表中二分查找。组号只用于定位，类别取自元数据。仍支持稀疏编号和完整的非零 32 位 ID，连接不保存索引或库指针。
 - 识别库版本 2 为 `clients4.google.com` 和 `publicassets.cdn-apple.com` 增加精确匹配，分别复用 Google 和 Apple 通用服务的应用 ID。应用元数据、目录修订号 5、库 ABI 和连接状态版本不变。
 - 静态域名状态机由 HTTP Host、TLS SNI 和 QUIC v1 Initial SNI 驱动。版本 3 新增 48 个应用、游戏类别（21）和 141 条域名规则。版本 4 新增 44 个应用和服务、137 条域名规则，复用既有类别及连接状态。`api.openai.com` 精确归入 OpenAI API（`0x6010`）。`docs.qq.com`、`weixin.qq.com`、`wx.qq.com`、`mp.weixin.qq.com` 和 `grok.x.com` 的精确项优先于原 QQ 或 X 父域，未单独登记的子域沿用父域分类。
 - 版本 5 在原目录中补充 14 个精确主机名。OneDrive 个人文件端点和微信 HTTPDNS 端点各 1 个，Microsoft、Google、Apple 通用服务分别增加 6、5、1 个。沿用原应用 ID、类别、ABI 和状态版本，未扩大后缀范围。已结束识别的连接保留原结果。[端点依据及边界](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v5)。

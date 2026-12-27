@@ -8,10 +8,20 @@
 #include "natflow_dpi.h"
 #include "natflow_dpi_provider.h"
 
+/* The built-in catalog uses dense runs starting at 0x0001, 0x1001, ... */
+#define DPI_APP_GROUP_SHIFT 12
+#define DPI_APP_GROUP_MASK ((1U << DPI_APP_GROUP_SHIFT) - 1)
+
+struct dpi_app_index {
+	u16 first[16];
+};
+
 struct dpi_catalog {
 	struct kref refs;
 	unsigned int count;
 	unsigned int revision;
+	struct dpi_app_index active;   /* Positions in ops->apps. */
+	struct dpi_app_index retained; /* Positions in apps, including retired IDs. */
 	struct natflow_dpi_app_meta apps[];
 };
 
@@ -29,6 +39,38 @@ static void catalog_put(struct dpi_catalog *c)
 {
 	if (c)
 		kref_put(&c->refs, catalog_free);
+}
+
+static void index_app(struct dpi_app_index *index, u32 id, unsigned int pos)
+{
+	u32 group = id >> DPI_APP_GROUP_SHIFT;
+
+	if (group < ARRAY_SIZE(index->first) && (id & DPI_APP_GROUP_MASK) == 1)
+		index->first[group] = pos;
+}
+
+static const struct natflow_dpi_app_meta *
+indexed_find(const struct dpi_app_index *index, const struct natflow_dpi_app_meta *apps,
+             unsigned int count, u32 id)
+{
+	u32 group = id >> DPI_APP_GROUP_SHIFT;
+
+	/* The offset is one-based. Sparse and full-width IDs remain valid. */
+	if (index && group < ARRAY_SIZE(index->first)) {
+		unsigned int pos = index->first[group] + (id & DPI_APP_GROUP_MASK);
+
+		if (pos && pos <= count && apps[pos - 1].app_id == id)
+			return &apps[pos - 1];
+	}
+	return natflow_dpi_find(apps, count, id);
+}
+
+const struct natflow_dpi_app_meta *
+natflow_dpi_active_app_rcu(const struct natflow_dpi_ops *ops, u32 id)
+{
+	const struct dpi_catalog *c = rcu_dereference(catalog);
+
+	return indexed_find(c ? &c->active : NULL, ops->apps, ops->app_count, id);
 }
 
 static bool valid_app(const struct natflow_dpi_app_meta *app)
@@ -76,6 +118,7 @@ static struct dpi_catalog *catalog_merge(const struct dpi_catalog *old,
 			app = &ops->apps[j++];
 			if (!valid_app(app))
 				goto invalid;
+			index_app(&c->active, app->app_id, j - 1);
 			if (i < n && old->apps[i].app_id == app->app_id) {
 				if (old->apps[i].category_id != app->category_id ||
 				        strcmp(old->apps[i].name, app->name))
@@ -85,6 +128,7 @@ static struct dpi_catalog *catalog_merge(const struct dpi_catalog *old,
 		}
 		if (c->count && c->apps[c->count - 1].app_id >= app->app_id)
 			goto invalid;
+		index_app(&c->retained, app->app_id, c->count);
 		c->apps[c->count++] = *app;
 	}
 	return c;
@@ -178,7 +222,7 @@ unsigned int natflow_dpi_category_by_id(unsigned int app_id)
 		return 0;
 	rcu_read_lock();
 	c = rcu_dereference(catalog);
-	app = c ? natflow_dpi_find(c->apps, c->count, app_id) : NULL;
+	app = c ? indexed_find(&c->retained, c->apps, c->count, app_id) : NULL;
 	if (app)
 		category = app->category_id;
 	rcu_read_unlock();
