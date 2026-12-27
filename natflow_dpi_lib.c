@@ -1030,6 +1030,26 @@ static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
 	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("mp.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("long.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("short.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("extshort.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shlong.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shshort.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shextshort.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szlong.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szshort.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szextshort.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("cube.weixinbridge.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("dns.weixin.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("mmbiz.qpic.cn", NATFLOW_DPI_DOMAIN_EXACT,
@@ -1920,10 +1940,45 @@ static bool natflow_dpi_http_message_parse(const unsigned char *data,
 	return false;
 }
 
+static unsigned int natflow_dpi_read_be16(const unsigned char *data)
+{
+	return ((unsigned int)data[0] << 8) | data[1];
+}
+
+static unsigned int natflow_dpi_read_be32(const unsigned char *data)
+{
+	return ((unsigned int)data[0] << 24) |
+	       ((unsigned int)data[1] << 16) |
+	       ((unsigned int)data[2] << 8) | data[3];
+}
+
+/* MMTLS 0xf104. Only the first record header and the clear Hello prefix
+ * need to be linear. A Hello may be followed by more records. */
+static bool natflow_dpi_wechat_mmtls(const unsigned char *data,
+                                     unsigned int payload_len, unsigned int inspect_len,
+                                     unsigned char direction, bool shortlink)
+{
+	unsigned int len;
+
+	if (inspect_len < 5 || natflow_dpi_read_be16(data + 1) != 0xf104)
+		return false;
+	len = natflow_dpi_read_be16(data + 3);
+	if (!shortlink && data[0] == 0x17)
+		return len >= 32 && len + 5 == payload_len;
+	if (data[0] != (shortlink ? 0x19 : 0x16) || inspect_len < 12 ||
+	        len < 40 || len + 5 > payload_len ||
+	        natflow_dpi_read_be32(data + 5) != len - 4)
+		return false;
+	return data[9] == (direction == NATFLOW_L7_DIR_ORIGINAL ? 1 : 2) &&
+	       (data[10] == 3 || data[10] == 4) && data[11] == 0xf1;
+}
+
 static noinline struct natflow_dpi_payload_app_result
 natflow_dpi_http_app_machine_step(const unsigned char *data,
+                                  unsigned int payload_len,
                                   unsigned int inspect_len, unsigned char direction)
 {
+	static const char shortlink[] = "POST /mmtls/";
 	struct natflow_dpi_http_message_view message;
 	struct natflow_dpi_payload_app_result result = { };
 	unsigned char normalized[NATFLOW_DPI_HOST_MAX_LEN + 1];
@@ -1941,19 +1996,16 @@ natflow_dpi_http_app_machine_step(const unsigned char *data,
 	/* Distinguish an unlisted Host from a request we couldn't parse. */
 	result.source = NATFLOW_DPI_EVENT_SOURCE_HTTP;
 	result.app_id = natflow_dpi_match_host(normalized, normalized_len);
+	/* Shortlink requests can use a literal IP as Host. Never override a
+	 * classified service or infer WeChat from the path alone. */
+	if (!result.app_id && message.start_line.len > sizeof(shortlink) - 1 + 9 &&
+	        !memcmp(data, shortlink, sizeof(shortlink) - 1) &&
+	        natflow_dpi_wechat_mmtls(message.body.data,
+	                                 payload_len - (message.body.data - data),
+	                                 message.body.len, direction, true))
+		return natflow_dpi_payload_app_terminal(
+		           NATFLOW_DPI_APP_WECHAT, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
 	return result;
-}
-
-static unsigned int natflow_dpi_read_be16(const unsigned char *data)
-{
-	return ((unsigned int)data[0] << 8) | data[1];
-}
-
-static unsigned int natflow_dpi_read_be32(const unsigned char *data)
-{
-	return ((unsigned int)data[0] << 24) |
-	       ((unsigned int)data[1] << 16) |
-	       ((unsigned int)data[2] << 8) | data[3];
 }
 
 static bool natflow_dpi_whatsapp_byte_matches(unsigned int offset,
@@ -2089,8 +2141,8 @@ static bool natflow_dpi_dingtalk_payload(const unsigned char *data,
 	       natflow_dpi_read_be16(data + 14) == 0x0020;
 }
 
-static bool natflow_dpi_qq_payload(const unsigned char *data,
-                                   unsigned int payload_len, unsigned int inspect_len)
+static bool natflow_dpi_qq_udp_payload(const unsigned char *data,
+                                       unsigned int payload_len, unsigned int inspect_len)
 {
 	unsigned int prefix;
 
@@ -2113,6 +2165,78 @@ static bool natflow_dpi_qq_payload(const unsigned char *data,
 		       command == 0x03f7;
 	}
 	return false;
+}
+
+/* QQ SSO 13 heartbeat. Requests carry a sequence and an empty identifier.
+ * Replies carry the placeholder "0" and put the sequence in the SSO head. */
+static bool natflow_dpi_qq_heartbeat(const unsigned char *data,
+                                     unsigned int len, unsigned char direction)
+{
+	static const char command[] = "Heartbeat.Alive";
+	unsigned int head, cmd;
+
+	if (len < 31 || data[8] != 0)
+		return false;
+	if (direction == NATFLOW_L7_DIR_ORIGINAL) {
+		if (data[13] || natflow_dpi_read_be32(data + 14) != 4)
+			return false;
+		head = 18;
+		cmd = head + 4;
+	} else {
+		if (data[9] || natflow_dpi_read_be32(data + 10) != 5 ||
+		        data[14] != '0' || natflow_dpi_read_be32(data + 27) != 4)
+			return false;
+		head = 15;
+		cmd = head + 16;
+	}
+	return len >= cmd + 4 + sizeof(command) - 1 + 8 &&
+	       natflow_dpi_read_be32(data + head) == len - head - 8 &&
+	       natflow_dpi_read_be32(data + cmd) == 4 + sizeof(command) - 1 &&
+	       memcmp(data + cmd + 4, command, sizeof(command) - 1) == 0 &&
+	       natflow_dpi_read_be32(data + len - 8) == 8 &&
+	       natflow_dpi_read_be32(data + len - 4) == 4;
+}
+
+static bool natflow_dpi_qq_tcp_payload(const unsigned char *data,
+                                       unsigned int payload_len, unsigned int inspect_len,
+                                       unsigned char direction)
+{
+	unsigned int off = 9, len, i;
+
+	if (inspect_len < 14 || natflow_dpi_read_be32(data) != payload_len)
+		return false;
+	switch (natflow_dpi_read_be32(data + 4)) {
+	case 13:
+		return inspect_len == payload_len &&
+		       natflow_dpi_qq_heartbeat(data, payload_len, direction);
+	case 12:
+		break;
+	default:
+		return false;
+	}
+
+	/* SSO 12, flag 1. Lengths include the length word. Skip the
+	 * request-only ticket without copying it or retaining the UIN. */
+	if (data[8] != 1)
+		return false;
+	if (direction == NATFLOW_L7_DIR_ORIGINAL) {
+		len = natflow_dpi_read_be32(data + off);
+		if (len < 12 || (len & 7) != 4 || len > inspect_len - 14)
+			return false;
+		off += len;
+	}
+	if (data[off++] != 0)
+		return false;
+	len = natflow_dpi_read_be32(data + off);
+	if (len < 9 || len > 14 || off + len > inspect_len ||
+	        payload_len < off + len + 16 || ((payload_len - off - len) & 7))
+		return false;
+	if (data[off + 4] == '0')
+		return false;
+	for (i = 4; i < len; i++)
+		if (data[off + i] < '0' || data[off + i] > '9')
+			return false;
+	return true;
 }
 
 static bool natflow_dpi_iqiyi_payload(const unsigned char *data,
@@ -2149,7 +2273,15 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 	if (l4proto == IPPROTO_TCP) {
 		struct natflow_dpi_payload_app_result http;
 
-		http = natflow_dpi_http_app_machine_step(data, inspect_len, direction);
+		if (data[0] == 0 && natflow_dpi_qq_tcp_payload(data, payload_len,
+		        inspect_len, direction))
+			return natflow_dpi_payload_app_terminal(
+			           NATFLOW_DPI_APP_QQ, NATFLOW_DPI_EVENT_SOURCE_QQ);
+		if ((data[0] == 0x16 || data[0] == 0x17) &&
+		        natflow_dpi_wechat_mmtls(data, payload_len, inspect_len, direction, false))
+			return natflow_dpi_payload_app_terminal(
+			           NATFLOW_DPI_APP_WECHAT, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
+		http = natflow_dpi_http_app_machine_step(data, payload_len, inspect_len, direction);
 		if (http.app_id)
 			return http;
 		if (natflow_dpi_dingtalk_payload(data, payload_len, inspect_len))
@@ -2182,7 +2314,7 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 			return natflow_dpi_payload_app_terminal(
 			           NATFLOW_DPI_APP_ZOOM,
 			           NATFLOW_DPI_EVENT_SOURCE_ZOOM);
-		if (natflow_dpi_qq_payload(data, payload_len, inspect_len))
+		if (natflow_dpi_qq_udp_payload(data, payload_len, inspect_len))
 			return natflow_dpi_payload_app_terminal(
 			           NATFLOW_DPI_APP_QQ, NATFLOW_DPI_EVENT_SOURCE_QQ);
 		if (natflow_dpi_iqiyi_payload(data, payload_len, inspect_len))
@@ -3467,7 +3599,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 6
+#define NATFLOW_DPI_LIBRARY_VERSION 7
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {

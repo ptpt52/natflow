@@ -999,7 +999,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogge
 
 要查一条现有连接识别出了什么应用，可直接读取[带 DPI 字段的连接快照](#conntrack)。要订阅后续命中事件，使用 `/dev/natflow_dpi_queue`。
 
-需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 140 个固定应用和服务、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ/OICQ、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 还可通过来自 nDPI 的载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
+需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 140 个固定应用和服务、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ、微信、爱奇艺、WhatsApp、Discord、Spotify 和 Zoom 也支持载荷特征识别。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
 
 `/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI domain 未命中时，DPI packet 仍可继续识别。DPI packet 命中或结束等待时，DPI domain 也随之结束。若 URL Logger 已启用，URL 和 Host ACL 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
 
@@ -1054,7 +1054,7 @@ make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers
 modinfo .dpi-lib/natflow_dpi_lib.ko
 ```
 
-输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v6 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=6`、`catalog_revision=7` 和 `catalog_apps=166`。
+输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v7 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=7`、`catalog_revision=7` 和 `catalog_apps=166`。
 
 目标内核需支持卸载模块。准备好上一个可用的库，并按目标系统的模块签名要求处理新文件。X-WRT 使用[配套服务](#dpi-xwrt)。其他系统可按下面的顺序替换运行中的库，示例假设当前目录保留旧库。
 
@@ -1110,11 +1110,13 @@ cat /dev/natflow_dpi_ctl
 - `docs.qq.com` 归入腾讯文档，`weixin.qq.com`、`wx.qq.com`、`mp.weixin.qq.com` 归入微信，`grok.x.com` 归入 Grok。五个主机均为精确匹配，例如 `child.docs.qq.com` 仍归入 QQ。
 - 识别库版本 5 沿用目录修订号 7，增加 14 个精确主机名。`my.microsoftpersonalcontent.com` 计入 OneDrive（`0x7018`），`dns.weixin.qq.com.cn` 计入微信。微软诊断、Google 账号及浏览器服务、Apple 证书状态查询等端点分别计入各厂商的通用服务。命中表示访问了相应服务，无法据此判断发起请求的客户端。普通 DNS 查询仍计入 DNS。
 - 识别库版本 6 将 `avatars.githubusercontent.com`、`viewscreen.githubusercontent.com` 和 `collector.github.com` 精确归入 GitHub（`0x700d`）。`copilot-proxy.githubusercontent.com` 仍归入 GitHub Copilot（`0x6008`）。未登记的 `githubusercontent.com` 子域保持未命中。
-- 静态域名表有 183 条精确规则和 283 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
+- 识别库版本 7 增加 [QQ 和微信 TCP 特征](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#im-v7)。QQ 可凭 SSO 业务帧或心跳命中，微信可凭 MMTLS 握手、数据记录或带有相应握手的 HTTP 短连接命中。无需配置服务器 IP。单独的端口、心跳字符串或 URL 路径都不足以分类。
+- 微信新增 10 个精确主机名，包括 `szextshort.weixin.qq.com` 和 `cube.weixinbridge.com`。例如前者从 QQ 改归微信，`other.weixin.qq.com` 仍按父域归入 QQ。
+- 静态域名表有 193 条精确规则和 283 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
 - `y.qq.com` 和 `mail.qq.com` 分别优先归入 QQ 音乐和 QQ 邮箱，`pan.baidu.com` 归入百度网盘。`github.io` 和 `gitlab.io` 上的用户站点保持未命中。
 - `GOOGLE_AI_CODE`（`0x6009`）汇总 Google AI 编程服务的共用端点。Apple 软件更新和 iCloud 邮件单独计数。Google 公共 DNS、Cloudflare DNS 只表明访问了对应服务，无法从域名区分网页浏览和加密查询。
 - 应用名表示连接访问的服务。浏览器、系统组件和多个客户端都可能访问同一个服务。Apple 推送等共享连接的流量只归入推送服务，无法据此判断是哪款客户端发起了通知。
-- App HTTP step 可在 original request 或 reply response 的当前有界 payload 中解析 request/status line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和 header 后可见 body。第一批 nDPI 规则只使用 request Host；没有可追溯来源的 header/body 关键字不会单独终态。当前不做 TCP stream reassembly、chunked 解码、gzip/br 解压或跨包 body 拼接。
+- App HTTP step 可在 original request 或 reply response 的当前有界 payload 中解析 request/status line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和 header 后可见 body。优先使用请求 Host。Host 未命中时，微信短连接还会检查 POST 路径和正文开头的 MMTLS 记录。当前不做 TCP stream reassembly、chunked 解码、gzip/br 解压或跨包 body 拼接。
 - FORWARD 和本机 LOCAL_IN 都按连接原始目的端口 TCP/UDP 53 选择 DNS 候选，支持 DNAT/REDIRECT。标准查询通过报头和第一问结构校验后即可识别为 DNS，包括根域和 `_sip._tcp.example.com` 等服务查询。仅当查询名符合主机名规则时才查应用域名表，命中只增加 `dns_app_intents`。压缩指针最多跳转 16 次，拒绝环、越界和展开后超长名称。转发应答只提供协议证据，本机应答不挂 LOCAL_OUT。
 - 端口只用于选择有界解析候选和 payload pull budget，不直接写入 `app_id`；当前只有 TCP/UDP 53 会触发 DNS 候选解析，TCP 22 和 UDP 51820 不再作为 SSH/WireGuard 的独立分类证据。
 - 有界 payload 机器：TCP 任一方向的 SSH banner 识别 `SSH-<version>-` identification string；WireGuard、STUN/TURN 和 BitTorrent 机器也在任一方向匹配直接 payload 证据。uTP 会校验 version/type、最多 4 段的有界 extension chain；为避免与 WireGuard type 1 重叠，DATA packet 的 connection ID 为 0 时不分类。DPI 启用后执行全部内置机器，但每包仍只运行当前 L4、方向和 discovery machine-class mask 允许且预算未耗尽的 parser。
@@ -1162,7 +1164,7 @@ struct natflow_dpi_event_hdr {
 - `generation` 为目录修订号，当前为 7。事件格式仍为 v3。
 - 所有事件的 `app_id` 和 `category_id` 来自静态 metadata，`rule_id=0`。
 - `category_id=0` 预留。
-- `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。37=`payload` 留给没有专用来源编号的新增载荷识别，具体应用看 `app_id`。
+- `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。QQ 的 TCP 和 UDP 特征都使用 23。微信 MMTLS 使用 37=`payload`，以 `app_id=8194` 区分应用。域名命中仍使用 HTTP、TLS 或 QUIC 来源。
 - `timestamp` 是基于系统 uptime 的秒数，不是 Unix epoch，与 URL logger 事件语义一致。
 - `family` 是 original tuple 的 L3 family，当前为 `AF_INET` 或 `AF_INET6`；`l4proto` 是 original tuple 的 L4 protocol；`tuple_dir=0` 表示 tuple 固定取 `IP_CT_DIR_ORIGINAL`。
 - `evidence_dir=0/1` 分别表示命中证据来自 `IP_CT_DIR_ORIGINAL/IP_CT_DIR_REPLY`；domain host event 固定为 original，protocol-only event 记录实际命中 packet 的方向。`reserved` 当前必须忽略。
@@ -1592,7 +1594,7 @@ grep '^quic_' /dev/natflow_dpi_ctl
 
 **升级后用新连接核对诊断。** 旧主模块已经结束检测的连接会保留原有状态。若旧版记录了结束原因和 `dpi_miss=none`，却没有记录无 SNI 标志，新主模块读取时会显示 `no_evidence`，后续摘链样本也沿用该结果。升级不会回放握手。评估新版时应排除升级前已存在的连接。
 
-识别库 v3 至 v6 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
+识别库 v3 至 v7 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
 
 **排查 TLS 时看 ClientHello 到达的时机。** 对仍在慢路径、有可用 Natflow 会话且域名检测未结束的连接，在 TCP 三次握手后、首个 ClientHello 前启用 DPI，仍有机会识别 SNI。若在 ClientHello 通过后才启用，先前的握手不会回放。新建连接也可能不携带 SNI。TCP/995 等端口不能单独证明应用身份。
 

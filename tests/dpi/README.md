@@ -201,7 +201,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 720 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 786 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -226,6 +226,11 @@ Library version 5 keeps catalog revision 7. Its [34 cases](cases/service-v5.case
 cover 14 exact TLS names, two mixed-case HTTP hosts and 18 negative controls.
 Library version 6 adds [10 cases](cases/service-v6.cases) for three exact
 GitHub hosts, one mixed-case HTTP Host and six negative controls.
+Library version 7 adds [66 synthetic cases](cases/im-v7.cases) for QQ SSO 12
+traffic, SSO 13 heartbeats, WeChat MMTLS records, HTTP short links and ten
+exact WeChat hosts. The 26 positives check source IDs, directions and host
+priority. The 40 negatives cover truncation, inconsistent lengths, unrelated
+TLS, bare markers and neighboring hostnames. No client captures are required.
 
 <a id="quic-cpu"></a>
 

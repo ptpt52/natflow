@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 7，包含 26 个协议、140 个应用和服务。466 条域名特征与 7 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 7，包含 26 个协议、140 个应用和服务。476 条域名特征与 8 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -283,6 +283,38 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 `copilot-proxy.githubusercontent.com` 保留 GitHub Copilot（`0x6008`）分类。
 [回归用例](tests/dpi/cases/service-v6.cases)覆盖 TLS SNI、HTTP Host 规范化和未登记的相邻域名。
 
+<a id="im-v7"></a>
+
+识别库 v7 继续使用目录修订号 7。微信增加九个 `weixin.qq.com` 下的精确主机名，
+分别为 `long`、`short`、`extshort` 以及它们带 `sh`、`sz` 前缀的形式。
+实机可见 `szextshort.weixin.qq.com`，DNS 别名指向 `szshort.weixin.qq.com`。
+第十个主机名为 [`cube.weixinbridge.com`](https://www.netify.ai/resources/hostnames/cube.weixinbridge.com)。
+不扩大父域。DNS QNAME 命中仍只记查询意图。
+
+在 Windows 上按本地端口关联进程，在路由器上核对相同连接的方向、长度和固定字段。
+QQ 的三条 TCP 长连接有相同的心跳和业务帧结构，微信长连接可见 MMTLS 数据记录。
+另有一条微信短连接使用 IP 字面量作为 Host，761 字节的 TCP 载荷中，HTTP 头占
+256 字节，正文以 `19 f1 04` 开头。首条记录声明 161 字节，内层长度为 157 字节。
+这些样本长度只用于复核。规则比较报文自身的长度字段，不绑定样本 IP、端口或总长。
+以下规则只判断服务，不能据此确认进程、账号或消息类型。所有判断均在当前 TCP 段内完成。
+
+- **QQ（`0x2003`，来源 23）**。保留原 UDP 规则。TCP 首部的总长度须等于当前载荷长度。
+  [SSO 外层格式](https://github.com/LagrangeDev/Lagrange.Core/blob/5cb9e8ebeed44fbf456453b5de6692b70bebb19a/Lagrange.Core/Internal/Packets/Struct/ServicePacker.cs)区分请求和响应。
+  仅接受 SSO 12 标志 1 的业务帧，请求跳过带长度的票据，响应无此字段。检查分隔字节、
+  带长度的 5 至 10 位十进制字段和按 8 字节对齐的正文。跳过票据时必须留出分隔字节和长度字段。
+  SSO 13 只匹配标志 0 的心跳，校验[内层头](https://github.com/LagrangeDev/Lagrange.Core/blob/5cb9e8ebeed44fbf456453b5de6692b70bebb19a/Lagrange.Core/Internal/Packets/Struct/SsoPacker.cs)、
+  方向对应的标识占位、命令长度、`Heartbeat.Alive` 及固定尾部。分段或粘连不按完整帧识别。
+- **微信（`0x2002`，来源 37）**。根据 [MMTLS 记录类型](https://citizenlab.ca/research/should-we-chat-too-security-analysis-of-wechats-mmtls-encryption-protocol/)
+  和[短连接报文格式，附录 A](https://crysp.petsymposium.org/popets/2025/popets-2025-0163.pdf#page=15)，检查记录版本 `f1 04` 和大端长度。
+  长连接握手 `16` 校验内外长度及方向对应的 Hello 类型，首条握手记录可跟随其他记录。
+  数据记录 `17` 要求至少 32 字节且恰好占满当前 TCP 载荷。HTTP 请求必须有有效 Host，
+  且仅在域名未命中时检查 `POST /mmtls/…` 和正文开头的 `19` 恢复握手。
+  仅有普通 TLS 记录、路径或 User-Agent 均不匹配。
+
+[合成用例](tests/dpi/cases/im-v7.cases)覆盖方向、长度、标识格式、普通 TLS、
+HTTP Host 优先和共享域边界。只检查可见的协议字段，不解密、不保留账号或票据，
+不增加 TCP 重组、连接状态或检测预算。已经结束检测的连接不会因换库重新判定。
+
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
 exact，不把父域名整体归类。YouTube 的 `youtu.be` 也只做 exact。Netflix Open
 Connect 与 Telegram 官方 FAQ 是原首批域名选择的官方依据：
@@ -305,13 +337,13 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 183 条精确项排在 283 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 193 条精确项排在 283 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
 注册前按这两个标签的哈希值分入 256 个桶，逆序头插以保留原表优先级。
 查找时只遍历对应桶，仍校验长度、标签边界及完整规则字符串。哈希碰撞不产生应用命中。
-桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,444 字节，
+桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,464 字节，
 随库一起加载和释放，运行中只读，不增加连接状态。
 
 DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作另一个连接的证据。
