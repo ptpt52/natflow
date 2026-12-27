@@ -232,6 +232,13 @@ with tempfile.TemporaryDirectory() as directory:
              "launches.appsflyersdk.com": "APPSFLYER", "logs.ads.vungle.com": "VUNGLE",
              "other.alibaba.com": None, "other.tgalileo.com": None, "other.mi.com": None,
              "ocsp2.apple.com": "APPLE_SERVICES", "sub.ocsp2.apple.com": None,
+             "datacollect.foxmail.com.cn": "FOXMAIL", "service.foxmail.com": "FOXMAIL",
+             "other.foxmail.com": None, "pop.qq.com": "QQ_MAIL", "wx.mail.qq.com": "QQ_MAIL",
+             "exmail.qq.com": "TENCENT_EXMAIL", "pop.exmail.qq.com": "TENCENT_EXMAIL",
+             "other.exmail.qq.com": "QQ",
+             "dis.gree.com": "GREE_SMART_HOME", "grih.gree.com": "GREE_SMART_HOME",
+             "mqtt300.gree.com": "GREE_SMART_HOME", "mqtt303.gree.com": "GREE_SMART_HOME",
+             "gree.com": None, "child.dis.gree.com": None, "mqtt999.gree.com": None,
              "example.github.io": None, "notdouyin.com": None}
     raw.write_text(json.dumps({"connections": [live(i) for i in range(100, 100 + len(hosts))]}))
     log.write_text("".join(url(i, host) for i, host in enumerate(hosts, 100)))
@@ -285,6 +292,26 @@ with tempfile.TemporaryDirectory() as directory:
     assert run("--closed", closed, "--user", v6client)["meta"]["by_hint"] == {"IMAPS": hints["IMAPS"]}
     text = subprocess.check_output([sys.executable, tool, "--snapshot", raw], text=True)
     assert "dpi_hint=POP3S connections=1 total_bytes=65536" in text and " POP3S\n" in text
+
+    def telegram(port, dst, **extra):
+        row = live(port, dpi_end="budget", dpi_miss="none", dpi_reason="no_evidence")
+        row["original"]["dst"] = dst
+        row.update(extra)
+        return row
+
+    raw.write_text(json.dumps({"connections": [
+        telegram(1, "149.154.175.50"), telegram(2, "149.154.176.0"),
+        telegram(3, "149.154.175.50", protocol=17, dpi_hint="TELEGRAM"),
+        telegram(4, "91.108.56.1", dpi_end="aborted"),
+        telegram(5, "91.108.56.1", reply={"bytes": "0"}),
+        telegram(6, "91.108.56.1", dpi_reason="no_sni")]}))
+    tg6 = v6tls.replace(v6server, "2001:b28:f23f::1").replace("993", "5222").replace(
+        "dpi_miss=tls", "dpi_miss=none dpi_reason=no_evidence")
+    closed.write_text(header + tg6 + second)
+    report = run("--closed", closed, "--min-bytes", "0", "--top", "1")
+    assert report["connections"][0]["dpi_hint"] == "TELEGRAM"
+    assert report["meta"]["by_hint"] == {
+        "TELEGRAM": {"connections": 2, "total_bytes": str(2**64 + 65536)}}
 
     def udp(port, **fields):
         return live(port, **dict({"protocol": 17, "dpi_end": "budget", "dpi_miss": "none",

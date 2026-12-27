@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -367,6 +368,34 @@ with tempfile.TemporaryDirectory() as tmp:
     assert first_hint["dpi_hint"] == "IMAPS" and all("dpi_hint" not in c for c in others)
     print("PASS TLS hints, direction, port-only negatives and unchanged accounting")
 
+    # Exercise both sides of every prefix, including adjacent /22 ranges and
+    # the unused 2001:b28:f23e::/48 between two Telegram networks.
+    networks = runpy.run_path(str(root / "tools/natflow-dpi-unknown.py"))["TELEGRAM_NETWORKS"]
+    assert len(networks) == 14
+    rows, expected = [], []
+    for net in networks:
+        for addr in (net.network_address - 1, net.network_address,
+                     net.broadcast_address, net.broadcast_address + 1):
+            row = plain
+            if addr.version == 6:
+                row = (row.replace("ipv4     2", "ipv6    10").replace(ipv4, ipv6)
+                       .replace("198.18.0.2", "2001:db8:18::2"))
+            rows.append(hinted(443, no_evidence, row.replace("198.19.0.2", str(addr))))
+            expected.append("TELEGRAM" if any(addr in n for n in networks) else None)
+    data("".join(rows))
+    assert [c.get("dpi_hint") for c in run("--raw")["connections"]] == expected
+    tg = plain.replace("dst=198.19.0.2", "dst=149.154.175.50")
+    data(hinted(80, no_evidence, tg) + hinted(5222, no_evidence, tg) +
+         hinted(22, no_evidence, tg) + hinted(443, missed, tg) + hinted(443, hello, tg) +
+         hinted(443, no_evidence, tg.replace("bytes=34", "bytes=0")) +
+         hinted(443, no_evidence, plain.replace("src=198.19.0.2", "src=149.154.175.50")) +
+         hinted(443, no_evidence, udp.replace("198.19.0.2", "149.154.175.50")) +
+         hinted(443, no_evidence.replace("budget", "aborted"), tg))
+    snapshot = run("--raw")["connections"]
+    assert [c.get("dpi_hint") for c in snapshot] == ["TELEGRAM"] * 2 + [None] * 7
+    assert all(c["dpi_state"] == "unknown" and c["app_id"] == 0 for c in snapshot)
+    print("PASS Telegram prefix boundaries, original destination and negative evidence")
+
     data(current(ipv4, 0x6001, 3, 4).replace("category_id=0", "category_id=15"),
          history(ipv4, 0x6001, 10))
     chat = run("--raw")
@@ -384,7 +413,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     names = catalog("natflow_dpi.h", "APP")
     categories = catalog("natflow_dpi.h", "CATEGORY")
-    assert len(names) == 333 and names == catalog("tools/natflow-dpi-event.h", "APP")
+    assert len(names) == 337 and names == catalog("tools/natflow-dpi-event.h", "APP")
     assert len(categories) == 21 and categories == catalog("tools/natflow-dpi-event.h", "CATEGORY")
     # Without a kernel catalog the CLI only knows the original 74 labels.
     legacy_ids = {i for last in (26, 0x1006, 0x200d, 0x4004, 0x5005, 0x6006, 0x700c, 0x8001, 0x9001)
@@ -408,12 +437,16 @@ with tempfile.TemporaryDirectory() as tmp:
     labels = "".join(f"app_id={i} category_id={category_id[c]} name={label}\n"
                      for i, (_, c, label) in zip(names, entries))
     (work / "catalog").write_text(labels)
-    control = ctl.replace("catalog_revision=5", "catalog_revision=11") + (
-        "library_generation=1\nlibrary_loaded=1\nlibrary_version=11\n"
-        "library_abi=1\nstate_version=1\ncatalog_apps=333\ncatalog_entries=333\n")
+    control = ctl.replace("catalog_revision=5", "catalog_revision=12") + (
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=12\n"
+        "library_abi=1\nstate_version=1\ncatalog_apps=337\ncatalog_entries=337\n")
     data(connections, historical, control)
     raw = run("--raw", mode="catalog")
-    assert raw["meta"]["catalog_revision"] == 11 and raw["meta"]["library_version"] == 11
+    assert raw["meta"]["catalog_revision"] == 12 and raw["meta"]["library_version"] == 12
+    assert run("--app", "0x201e", mode="catalog")["apps"][0]["app_name"] == "FOXMAIL"
+    assert run("--app", "0x201f", mode="catalog")["apps"][0]["app_name"] == "POP3S"
+    assert run("--app", "0x2020", mode="catalog")["apps"][0]["app_name"] == "TENCENT_EXMAIL"
+    assert run("--app", "0x7074", mode="catalog")["apps"][0]["app_name"] == "GREE_SMART_HOME"
     assert run("--app", "0x702d", mode="catalog")["apps"][0]["app_name"] == "GOOGLE_PHOTOS"
     assert run("--app", "0x702e", mode="catalog")["apps"][0]["app_name"] == "CLOUDFLARE_TUNNEL"
     assert run("--app", "0x7039", mode="catalog")["apps"][0]["app_name"] == "GITHUB_ACTIONS"

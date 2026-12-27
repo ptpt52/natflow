@@ -76,6 +76,7 @@ enum natflow_dpi_automaton_machine {
 	NATFLOW_DPI_AUTOMATON_MACHINE_RDP,
 	NATFLOW_DPI_AUTOMATON_MACHINE_SOCKS,
 	NATFLOW_DPI_AUTOMATON_MACHINE_WHATSAPP,
+	NATFLOW_DPI_AUTOMATON_MACHINE_POP3S,
 };
 
 enum natflow_dpi_rdp_state {
@@ -90,6 +91,7 @@ enum natflow_dpi_socks_state {
 	NATFLOW_DPI_SOCKS_VERSION_5 = 0x05,
 };
 
+#define NATFLOW_DPI_POP3S_HAVE_CLIENT_HELLO 0x01u
 #define NATFLOW_DPI_WHATSAPP_MATCHED_MASK 0x0fu
 #define NATFLOW_DPI_WHATSAPP_REPLY_STATE 0x10u
 
@@ -451,6 +453,15 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	},
 	{	NATFLOW_DPI_APP_YANDEX_MAIL, NATFLOW_DPI_CATEGORY_EMAIL,
 		0, "YANDEX_MAIL"
+	},
+	{	NATFLOW_DPI_APP_FOXMAIL, NATFLOW_DPI_CATEGORY_EMAIL,
+		0, "FOXMAIL"
+	},
+	{	NATFLOW_DPI_APP_POP3S, NATFLOW_DPI_CATEGORY_EMAIL,
+		0, "POP3S"
+	},
+	{	NATFLOW_DPI_APP_TENCENT_EXMAIL, NATFLOW_DPI_CATEGORY_EMAIL,
+		0, "TENCENT_EXMAIL"
 	},
 	{	NATFLOW_DPI_APP_STEAM, NATFLOW_DPI_CATEGORY_GAMING,
 		0, "STEAM"
@@ -1106,6 +1117,9 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_GOOGLE_ADS, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
 		0, "GOOGLE_ADS"
 	},
+	{	NATFLOW_DPI_APP_GREE_SMART_HOME, NATFLOW_DPI_CATEGORY_IOT,
+		0, "GREE_SMART_HOME"
+	},
 	{	NATFLOW_DPI_APP_ALIPAY, NATFLOW_DPI_CATEGORY_PAYMENT,
 		0, "ALIPAY"
 	},
@@ -1356,6 +1370,32 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_TENCENT_MEETING),
 	NATFLOW_DPI_STATIC_DOMAIN("cdn.meeting.tencent.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_TENCENT_MEETING),
+	NATFLOW_DPI_STATIC_DOMAIN("www.foxmail.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_FOXMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("service.foxmail.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_FOXMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("datacollect.foxmail.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_FOXMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("pop.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("wx.mail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("i.mail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("iwx.mail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("oss.mail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("pop.exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("ex.exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("i.exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("ftn.exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
 	NATFLOW_DPI_STATIC_DOMAIN("mail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_QQ_MAIL),
 	NATFLOW_DPI_STATIC_DOMAIN("jd.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -2237,6 +2277,14 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_XIAOMI_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("cn.mqtt.io.mi.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_XIAOMI_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("grih.gree.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GREE_SMART_HOME),
+	NATFLOW_DPI_STATIC_DOMAIN("dis.gree.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GREE_SMART_HOME),
+	NATFLOW_DPI_STATIC_DOMAIN("mqtt300.gree.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GREE_SMART_HOME),
+	NATFLOW_DPI_STATIC_DOMAIN("mqtt303.gree.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GREE_SMART_HOME),
 	NATFLOW_DPI_STATIC_DOMAIN("get.sogou.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_SOGOU_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("ping.pinyin.sogou.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -4141,6 +4189,117 @@ static bool natflow_dpi_iqiyi_payload(const unsigned char *data,
 	                                     sizeof("PPStream") - 1);
 }
 
+/* POP3S is a service inference, never a mail client or provider ID.
+ * Require both initial handshake messages on TCP/995. Each must occupy
+ * one complete record in the bounded view; subsequent records may follow.
+ */
+static bool natflow_dpi_mail_hello(const unsigned char *data, unsigned int len,
+                                   bool client)
+{
+	unsigned int end, pos, size;
+
+	if (len < 44 || data[0] != 0x16 || data[1] != 3 || data[2] < 1 || data[2] > 3 ||
+	        data[5] != (client ? 1 : 2) || data[6] || data[9] != 3 ||
+	        data[10] < 1 || data[10] > 3 || data[43] > 32)
+		return false;
+	end = 5 + natflow_dpi_read_be16(data + 3);
+	pos = 44 + data[43];
+	if (end > len || end != 9 + natflow_dpi_read_be16(data + 7) || pos + 3 > end)
+		return false;
+
+	if (client) {
+		size = natflow_dpi_read_be16(data + pos);
+		pos += 2;
+		if (size < 2 || (size & 1) || pos + size >= end)
+			return false;
+		pos += size;
+		size = data[pos++];
+		if (!size || pos + size > end)
+			return false;
+		pos += size;
+	} else {
+		/* Selected suite and compression method. */
+		pos += 3;
+	}
+	if (pos == end)
+		return true;
+	if (pos + 2 > end || natflow_dpi_read_be16(data + pos) != end - pos - 2)
+		return false;
+	/* Skip extension values. Each header consumes at least four bytes of
+	 * the bounded record. Reject a partial header or any overrun.
+	 */
+	pos += 2;
+	while (pos + 4 <= end)
+		pos += 4 + natflow_dpi_read_be16(data + pos + 2);
+	return pos == end;
+}
+
+/* Both Gree messages carry a 12-digit hex station address. Validate the
+ * entire field, retaining only the IEEE MA-L prefix for this comparison.
+ */
+static bool natflow_dpi_gree_id(const unsigned char *id)
+{
+	unsigned int i, oui = 0;
+
+	for (i = 0; i < 12; i++) {
+		int nibble = hex_to_bin(id[i]);
+
+		if (nibble < 0)
+			return false;
+		if (i < 6)
+			oui = (oui << 4) | nibble;
+	}
+	switch (oui) {
+	case 0x0447ca:
+	case 0x502cc6:
+	case 0x580d0d:
+	case 0x7cb8e6:
+	case 0x9424b8:
+	case 0xc03937:
+		return true;
+	}
+	return false;
+}
+
+/* Check the compact "key":value shape on either side of the MAC field.
+ * The values are firmware-specific and need not be decoded.
+ */
+static bool natflow_dpi_gree_member(const unsigned char *start, const unsigned char *end)
+{
+	const unsigned char *quote;
+
+	if (end - start < 5 || *start != '"')
+		return false;
+	quote = memchr(start + 1, '"', end - start - 1);
+	return quote && quote > start + 1 && end - quote >= 3 && quote[1] == ':';
+}
+
+static bool natflow_dpi_gree_discovery(const unsigned char *data, unsigned int len)
+{
+	static const char prefix[] = "{\"t\":\"dis\",";
+	static const char field[] = ",\"mac\":\"";
+	const unsigned char *second, *mac;
+
+	if (len < sizeof(prefix) - 1 || len > NATFLOW_DPI_PAYLOAD_INSPECT_MAX ||
+	        memcmp(data, prefix, sizeof(prefix) - 1))
+		return false;
+	if (data[len - 1] == '\n' || data[len - 1] == 0)
+		len--;
+	if (data[len - 1] == '\r')
+		len--;
+	if (len <= sizeof(prefix) - 1 || data[len - 1] != '}')
+		return false;
+	/* The MAC is the third member of the compact discovery request. */
+	second = data + sizeof(prefix) - 1;
+	mac = memchr(second, ',', len - (sizeof(prefix) - 1));
+	if (!mac || data + len - mac < sizeof(field) - 1 + 15 ||
+	        memcmp(mac, field, sizeof(field) - 1) || !natflow_dpi_gree_member(second, mac))
+		return false;
+	mac += sizeof(field) - 1;
+	return mac[12] == '"' && mac[13] == ',' && natflow_dpi_gree_id(mac) &&
+	       natflow_dpi_gree_member(mac + 14, data + len - 1);
+}
+
 static struct natflow_dpi_payload_app_result
 natflow_dpi_payload_app_machine_step(unsigned int *word,
                                      const unsigned char *data,
@@ -4155,6 +4314,15 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 		return natflow_dpi_payload_app_pending();
 	automaton = *word;
 	if (natflow_dpi_automaton_claimed(automaton)) {
+		if (automaton == natflow_dpi_automaton_word(NATFLOW_DPI_AUTOMATON_MACHINE_POP3S,
+		        NATFLOW_DPI_POP3S_HAVE_CLIENT_HELLO)) {
+			if (l4proto == IPPROTO_TCP && server_port == __constant_htons(995) &&
+			        direction == NATFLOW_L7_DIR_REPLY &&
+			        natflow_dpi_mail_hello(data, inspect_len, false))
+				return natflow_dpi_payload_app_terminal(
+				           NATFLOW_DPI_APP_POP3S, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
+			return natflow_dpi_payload_app_pending();
+		}
 		if (natflow_dpi_automaton_machine(automaton) ==
 		        NATFLOW_DPI_AUTOMATON_MACHINE_WHATSAPP)
 			return natflow_dpi_whatsapp_app_machine_step(word, data,
@@ -4165,6 +4333,11 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 		struct natflow_dpi_payload_app_result http = { };
 		unsigned int method_len;
 
+		if (data[0] == '{' && server_port == __constant_htons(1812) &&
+		        direction == NATFLOW_L7_DIR_ORIGINAL && inspect_len == payload_len &&
+		        natflow_dpi_gree_discovery(data, inspect_len))
+			return natflow_dpi_payload_app_terminal(
+			           NATFLOW_DPI_APP_GREE_SMART_HOME, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
 		if (data[0] == 0 && natflow_dpi_qq_tcp_payload(data, payload_len,
 		        inspect_len, direction))
 			return natflow_dpi_payload_app_terminal(
@@ -4173,6 +4346,13 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 		        natflow_dpi_wechat_mmtls(data, payload_len, inspect_len, direction, false))
 			return natflow_dpi_payload_app_terminal(
 			           NATFLOW_DPI_APP_WECHAT, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
+		if (data[0] == 0x16 && server_port == __constant_htons(995) &&
+		        direction == NATFLOW_L7_DIR_ORIGINAL &&
+		        natflow_dpi_mail_hello(data, inspect_len, true)) {
+			*word = natflow_dpi_automaton_word(NATFLOW_DPI_AUTOMATON_MACHINE_POP3S,
+			                                   NATFLOW_DPI_POP3S_HAVE_CLIENT_HELLO);
+			return natflow_dpi_payload_app_pending();
+		}
 		method_len = natflow_dpi_http_method_len(data, inspect_len, direction);
 		if (method_len) {
 			http = natflow_dpi_http_app_machine_step(data, payload_len, inspect_len, method_len);
@@ -5044,12 +5224,36 @@ static unsigned int natflow_dpi_parse_mqtt(const unsigned char *data,
 	if (remaining < 10 || remaining > payload_len - offset ||
 	        offset + 9 > inspect_len)
 		return 0;
+	/* MQTT 3.1 uses a different name and a 1..23 byte Client ID. */
+	if (data[offset] == 0 && data[offset + 1] == 6) {
+		const unsigned char *v = data + offset;
+
+		if (remaining < 15 || offset + 14 > inspect_len ||
+		        memcmp(v + 2, "MQIsdp", 6) || v[8] != 3 || (v[9] & 1) ||
+		        v[12] || !v[13] || v[13] > 23 || v[13] > remaining - 14)
+			return 0;
+		return NATFLOW_DPI_PROTO_MQTT;
+	}
 	if (data[offset] != 0 || data[offset + 1] != 4 ||
 	        memcmp(data + offset + 2, "MQTT", 4) != 0 ||
 	        (data[offset + 6] != 4 && data[offset + 6] != 5) ||
 	        (data[offset + 7] & 0x01))
 		return 0;
 	return NATFLOW_DPI_PROTO_MQTT;
+}
+
+/* Called only after validating an original-direction MQTT CONNECT.
+ * The observed 3.1 profile has a one-byte Remaining Length, flags 0xc2,
+ * a 40-second Keep Alive and a 12-byte Client ID. Stop before credentials.
+ */
+static bool natflow_dpi_gree_mqtt(const struct natflow_dpi_packet *p)
+{
+	const unsigned char *data = p->payload;
+
+	return p->server_port == __constant_htons(1882) && p->inspect_len >= 28 &&
+	       data[1] >= 30 && data[1] < 128 && data[3] == 6 &&
+	       data[11] == 0xc2 && data[12] == 0 && data[13] == 40 &&
+	       data[15] == 12 && natflow_dpi_gree_id(data + 16);
 }
 
 static unsigned int natflow_dpi_parse_smb(const unsigned char *data,
@@ -5243,6 +5447,7 @@ static unsigned int natflow_dpi_automaton_machine_class_mask(
 	case NATFLOW_DPI_AUTOMATON_MACHINE_SOCKS:
 		return NATFLOW_DPI_MACHINE_CLASS_BIT(
 		           NATFLOW_DPI_MACHINE_CLASS_BINARY);
+	case NATFLOW_DPI_AUTOMATON_MACHINE_POP3S:
 	case NATFLOW_DPI_AUTOMATON_MACHINE_WHATSAPP:
 		return NATFLOW_DPI_MACHINE_CLASS_BIT(
 		           NATFLOW_DPI_MACHINE_CLASS_TEXT);
@@ -5332,6 +5537,7 @@ natflow_dpi_native_machine_step(unsigned int *word,
 		case NATFLOW_DPI_AUTOMATON_MACHINE_SOCKS:
 			return natflow_dpi_socks_machine_step(word, data, payload_len,
 			                                      inspect_len, direction);
+		case NATFLOW_DPI_AUTOMATON_MACHINE_POP3S:
 		case NATFLOW_DPI_AUTOMATON_MACHINE_WHATSAPP:
 			return natflow_dpi_native_machine_pending();
 		default:
@@ -5484,6 +5690,11 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 	if (native.status == NATFLOW_DPI_NATIVE_MACHINE_PENDING) {
 		out->state = word;
 	} else if (native.status == NATFLOW_DPI_NATIVE_MACHINE_TERMINAL) {
+		if (native.proto == NATFLOW_DPI_PROTO_MQTT && natflow_dpi_gree_mqtt(p)) {
+			out->app_id = NATFLOW_DPI_APP_GREE_SMART_HOME;
+			out->source = NATFLOW_DPI_EVENT_SOURCE_PAYLOAD;
+			return;
+		}
 		app = natflow_dpi_app_by_proto(native.proto);
 		if (app) {
 			out->app_id = app->app_id;
@@ -5493,7 +5704,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 11
+#define NATFLOW_DPI_LIBRARY_VERSION 12
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {
@@ -5515,7 +5726,7 @@ static int __init natflow_dpi_lib_init(void)
 	BUILD_BUG_ON(NATFLOW_DPI_MACHINE_CLASS_MAX > 8);
 	BUILD_BUG_ON(NATFLOW_DPI_PROTO_COAP > 32);
 	BUILD_BUG_ON(ARRAY_SIZE(natflow_dpi_app_catalog) < NATFLOW_DPI_PROTO_COAP);
-	BUILD_BUG_ON(NATFLOW_DPI_AUTOMATON_MACHINE_WHATSAPP > 0x7f);
+	BUILD_BUG_ON(NATFLOW_DPI_AUTOMATON_MACHINE_POP3S > 0x7f);
 	BUILD_BUG_ON(NATFLOW_DPI_RDP_COMPLETE >
 	             NATFLOW_DPI_AUTOMATON_STATE_MASK);
 	BUILD_BUG_ON(NATFLOW_DPI_PROTO_ALL_MASK !=

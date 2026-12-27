@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 11，包含 26 个协议、307 个应用和服务。1154 条域名特征与 8 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 12，包含 26 个协议、311 个应用和服务。源码维护 1171 条域名规则、9 个品牌应用的载荷特征和 POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -228,6 +228,7 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x2016`–`0x2018` | Viber、Proton Mail、Proton Meet |
 | `0x2019`–`0x201b` | Adobe Connect、GoToMeeting、GoToWebinar |
 | `0x201c`–`0x201d` | Kik、Yandex Mail |
+| `0x201e`–`0x2020` | Foxmail、POP3S、腾讯企业邮箱 |
 | `0x3001`–`0x3007` | Steam、Epic Games、Xbox、PlayStation、战网、Roblox、Nintendo |
 | `0x3008`–`0x300b` | WeGame、米哈游（含 HoYoverse）、网易游戏、Riot Games |
 | `0x300c`–`0x3012` | EA、Supercell、Activision、Rockstar Games、Free Fire、GeForce NOW、Nexon |
@@ -278,6 +279,7 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x7068`–`0x706b` | OCSP 端点、CRL 端点、NVIDIA 服务、字节跳动通用服务 |
 | `0x706c`–`0x706f` | Cursor VM、TGalileo、iroh 中继、威联通服务 |
 | `0x7070`–`0x7073` | Razer 服务、阿里巴巴通用服务、Amazon 通用服务、Google Ads |
+| `0x7074` | 格力智能家居 |
 | `0x8001` | 支付宝 |
 | `0x8002`–`0x8006` | 微信支付、京东支付、京东金融、银联、Proton Wallet |
 | `0x9001` | 百度搜索 |
@@ -483,6 +485,50 @@ Telegram、Signal、Steam 和网易游戏。[双栈用例](tests/dpi/cases/servi
   OCSP 和 [CRL](https://letsencrypt.org/docs/lencr.org/) 只按具体主机名记录端点，无法判断证书状态。
   `www.google.com`、`www.googleapis.com`、`ssl.gstatic.com` 和共享 ECH 外层名称继续保留为未知。
 
+<a id="service-v12"></a>
+
+### 格力智能家居与邮件服务
+
+识别库 v12 对应目录修订号 12。保留原有 333 项，新增 4 项和 17 条精确域名规则。
+库 ABI 和连接状态版本均保持 1。
+
+**格力智能家居**（`GREE_SMART_HOME`，`0x7074`，物联网）登记四个精确主机名，
+包括 `grih.gree.com`、`dis.gree.com`、`mqtt300.gree.com`、`mqtt303.gree.com`。
+DNS 命中只记意图，实际设备连接按当前 TCP 原方向报文独立识别。
+
+- 发现阶段在 TCP/1812 检查不超过 96 字节的紧凑请求，首项为 `"t":"dis"`，
+  第三项为 `"mac"`，前后两项均需具备键和值。只检查紧凑报文结构，不进行通用 JSON 解析。
+- [MQTT 3.1](https://public.dhe.ibm.com/software/dw/webservices/ws-mqtt/mqtt-v3r1.html)
+  使用 `MQIsdp` 与级别 3。通用 MQTT 解析成功后，在 TCP/1882 上进一步检查
+  单字节 Remaining Length、标志 `0xc2`、40 秒 Keep Alive 和 12 字节 Client ID。
+  其他有效 CONNECT 仍按 MQTT 统计。无需读取用户名或密码。
+- 两条路径的标识都必须恰好是 12 个十六进制字符，前 6 位匹配
+  [IEEE MA-L 登记表](https://standards-oui.ieee.org/oui/oui.csv)中格力电器的
+  6 个前缀之一。只比较报文中的字段，不保留设备地址。命中表示符合已验证的
+  格力智能家居通信特征，不能推断设备型号、运行状态或身份真实性。
+- [双栈用例](tests/dpi/cases/gree.cases)使用合成标识，覆盖其他厂商、端口、
+  方向、协议名与级别错配、截断和域名边界。
+
+**邮件服务**按下表登记 13 个精确主机名。只凭连接访问的服务无法判断是哪款客户端发起。
+
+| 应用 | 主机名 |
+| --- | --- |
+| `FOXMAIL`（`0x201e`） | `www.foxmail.com`、`service.foxmail.com`、`datacollect.foxmail.com.cn` |
+| `QQ_MAIL`（沿用 `0x2014`） | `pop.qq.com`、`wx.mail.qq.com`、`i.mail.qq.com`、`iwx.mail.qq.com`、`oss.mail.qq.com` |
+| `TENCENT_EXMAIL`（`0x2020`） | `exmail.qq.com`、`pop.exmail.qq.com`、`ex.exmail.qq.com`、`i.exmail.qq.com`、`ftn.exmail.qq.com` |
+
+[POP3S](https://www.rfc-editor.org/rfc/rfc8314.html#section-3.1)（`0x201f`）表示推断的加密收信服务。
+在 TCP/995 的原方向 ClientHello 没有命中已知邮箱时，以新增机器 4 等待回复方向的 ServerHello。
+两条记录分别在单包的前 512 字节内通过结构检查后才提交 POP3S，证据方向为回复。
+扩展区总长度和各扩展的声明长度都必须符合记录边界。
+该规则不核实加密后的应用内容，使用相同端口的其他 TLS 服务也可能符合。
+[邮件用例](tests/dpi/cases/mail-v12.cases)覆盖具体服务优先、方向、单边握手和长度异常。
+
+**Telegram 地址段提示**由[用户态工具](README.md#dpi-hint)对未知连接生成。
+不占用内核目录编号，也不修改既有 Telegram 域名规则和统计。
+
+### 域名匹配边界
+
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
 exact，不把父域名整体归类。YouTube 的 `youtu.be` 也只做 exact。Netflix Open
 Connect 与 Telegram 官方 FAQ 是原首批域名选择的官方依据：
@@ -505,7 +551,7 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 625 条精确项排在 529 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 642 条精确项排在 529 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
@@ -614,7 +660,7 @@ bit 15 = 1: claimed machine/state
 
 同一连接的两个方向可以在不同 CPU 上处理。`ct->lock` 串行化 packet 状态机、预算、结果提交和终态更新。`natflow_dpi_commit_app_locked()` 通过 `cmpxchg` 从未知值提交结果，首个非零 `app_id` 保留。已有结果也会清理活跃的 packet context 并写入 packet done。终态处理在释放连接锁前完成，事件分配和入队在锁外执行。
 
-RDP、SOCKS 和 WhatsApp 使用认领状态。主模块在连接锁内合并识别库返回的 16 位状态和[诊断字段](SYSTEM_DESIGN_SPEC.md#dpi-unknown)，不能分两次写 machine 和 state。未命中终态保留域名证据和结束原因，命中后清整个字。共享解析与 DPI 等待状态分别由 `NF_FF_L7_USE`、`NF_FF_DPI_USE` 阻止提前加速。软件快表的同方向单 CPU 假设不能代替这里的双向同步。
+RDP、SOCKS、WhatsApp 和 POP3S 使用认领状态。主模块在连接锁内合并识别库返回的 16 位状态和[诊断字段](SYSTEM_DESIGN_SPEC.md#dpi-unknown)，不能分两次写 machine 和 state。未命中终态保留域名证据和结束原因，命中后清整个字。共享解析与 DPI 等待状态分别由 `NF_FF_L7_USE`、`NF_FF_DPI_USE` 阻止提前加速。软件快表的同方向单 CPU 假设不能代替这里的双向同步。
 
 ## 8. 控制面和事件 ABI
 

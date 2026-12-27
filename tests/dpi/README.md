@@ -98,7 +98,8 @@ the packet parser's PUT, OPTIONS and DELETE requests. A valid but unlisted
 Host should yield `domain_miss`. An invalid Host should yield `no_evidence`,
 and a PUT with a known Host should still match Gmail. Library reload checks
 `aborted/none`, and the packet limit test checks `acct_limit/none`.
-On TCP/995, a known SNI should match Gmail. A complete ClientHello without
+For the client-only TCP/995 fixtures, a known SNI should match Gmail.
+A complete ClientHello without
 server_name should report `dpi_reason=no_sni`, an unlisted SNI should report
 `domain_miss`, and a truncated extension or an empty server_name should report
 `no_evidence`. The [host test](../test-dpi-tls.py) also checks every prefix.
@@ -203,7 +204,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 1,791 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 1,878 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -278,6 +279,23 @@ catalog entries. Load only the v11 classifier and check for 333 active entries.
 All previous IDs, labels and categories must be unchanged. Roll back to v10
 and check for 240 active entries and 333 retained names. Restore v11 and
 replay the fixtures with a reader built for catalog revision 11.
+
+Library version 12 adds [51 cases](cases/gree.cases) for MQTT 3.1, Gree
+discovery, MQTT profile selection and exact host matching. All client IDs
+are synthetic. A valid CONNECT outside the Gree profile must still emit
+MQTT. A DNS query must still emit DNS. The [36 mail cases](cases/mail-v12.cases)
+check exact host precedence and the POP3S inference on TCP/995. Only a
+well-framed ClientHello followed by a ServerHello on the same connection
+can emit POP3S. Check both the overall extension size and individual
+extension boundaries in each direction. A client-only handshake cannot
+identify the mail client.
+
+Upgrade v11 to v12 and verify all 333 previous entries plus GREE_SMART_HOME
+(28788, category 9), FOXMAIL, POP3S and TENCENT_EXMAIL (8222–8224, category 7).
+A rollback to v11 must preserve 337 retained names with 333 active entries.
+For Telegram address hints run [the usage test](../test-dpi-usage.py) and
+[the unknown report test](../test-dpi-unknown.py). Check both sides of each
+prefix and confirm the hints leave the application ID and totals unchanged.
 
 <a id="quic-cpu"></a>
 

@@ -884,20 +884,48 @@ static void print_address(int family, const unsigned char *ip)
 		printf("null");
 }
 
-/* Only unknown rows have diagnostics. Use the original service port even
+/* Official prefixes from https://core.telegram.org/resources/cidr.txt.
+ * Compare network-order bytes, including the partial IPv4 octet.
+ */
+static bool telegram_address(const struct connection *conn)
+{
+	const unsigned char *ip = conn->tuple[0].dst;
+
+	if (conn->family == AF_INET) {
+		if (ip[0] == 91 && ip[1] == 108)
+			return (ip[2] >= 4 && ip[2] <= 23) || (ip[2] & 0xfc) == 56;
+		return (ip[0] == 149 && ip[1] == 154 && (ip[2] & 0xf0) == 160) ||
+		       (ip[0] == 91 && ip[1] == 105 && (ip[2] & 0xfe) == 192) ||
+		       (ip[0] == 185 && ip[1] == 76 && ip[2] == 151);
+	}
+	return conn->family == AF_INET6 &&
+	       (!memcmp(ip, "\x2a\x0a\xf2\x80", 4) ||
+	        !memcmp(ip, "\x20\x01\x06\x7c\x04\xe8", 6) ||
+	        (!memcmp(ip, "\x20\x01\x0b\x28\xf2", 5) &&
+	         (ip[5] == 0x3c || ip[5] == 0x3d || ip[5] == 0x3f)));
+}
+
+/* Only unknown rows have diagnostics. Use the original destination even
  * for DNAT. A hint never participates in an application key or accounting.
  */
-static const char *tls_hint(const struct connection *conn)
+static const char *connection_hint(const struct connection *conn)
 {
+	uint16_t port = conn->tuple[0].dport;
+
 	if (conn->protocol != IPPROTO_TCP || !conn->end ||
 	        !strcmp(end_labels[conn->end], "unavailable") ||
 	        !strcmp(end_labels[conn->end], "aborted"))
 		return NULL;
+	if ((port == 80 || port == 443 || port == 5222) &&
+	        conn->accounted && conn->bytes[0] && conn->bytes[1] &&
+	        conn->reason && !strcmp(reason_labels[conn->reason], "no_evidence") &&
+	        telegram_address(conn))
+		return "TELEGRAM";
 	if (strcmp(miss_labels[conn->miss], "tls") &&
 	        (!conn->reason || strcmp(reason_labels[conn->reason], "no_sni")))
 		return NULL;
 
-	switch (conn->tuple[0].dport) {
+	switch (port) {
 	case 465:
 		return "SMTPS";
 	case 990:
@@ -913,7 +941,7 @@ static const char *tls_hint(const struct connection *conn)
 
 static void print_connection(const struct connection *conn)
 {
-	const char *hint = tls_hint(conn);
+	const char *hint = connection_hint(conn);
 	unsigned int i;
 
 	if (conn->end)

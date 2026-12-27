@@ -4,7 +4,7 @@ import argparse
 from collections import Counter
 import csv
 from datetime import datetime, timedelta
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 import json
 from pathlib import Path
 import re
@@ -63,6 +63,13 @@ REASONS = ("no_sni", "domain_miss", "no_evidence", "unavailable")
 QUIC_PORTS = (443, 7844)
 QUIC_DETAILS = ("no_initial", "unsupported_version", "incomplete", "parse_failed")
 TLS_HINTS = {465: "SMTPS", 990: "FTPS", 993: "IMAPS", 995: "POP3S"}
+# Keep in sync with telegram_address() in natflow-dpi-usage.c.
+TELEGRAM_NETWORKS = tuple(map(ip_network, (
+    "91.108.56.0/22", "91.108.4.0/22", "91.108.8.0/22", "91.108.16.0/22",
+    "91.108.12.0/22", "149.154.160.0/20", "91.105.192.0/23", "91.108.20.0/22",
+    "185.76.151.0/24", "2001:b28:f23d::/48", "2001:b28:f23f::/48",
+    "2001:67c:4e8::/48", "2001:b28:f23c::/48", "2a0a:f280::/32",
+)))
 DATE = "%Y-%m-%d %H:%M:%S"
 
 
@@ -130,6 +137,11 @@ def flow(r, key, up, down, ended=None):
     if (key[0] == 6 and key[4] in TLS_HINTS and end not in ("aborted", "unavailable")
             and (miss == "tls" or reason == "no_sni")):
         row["dpi_hint"] = TLS_HINTS[key[4]]
+    elif (key[0] == 6 and key[4] in (80, 443, 5222) and up and down
+          and reason == "no_evidence" and end not in ("aborted", "unavailable")):
+        dst = ip_address(key[3])
+        if any(dst in network for network in TELEGRAM_NETWORKS):
+            row["dpi_hint"] = "TELEGRAM"
     return row
 
 
@@ -370,7 +382,7 @@ def collect(args):
     meta["by_reason"] = {k: {"connections": reason_counts[k], "total_bytes": str(reason_bytes[k])}
                          for k in REASONS}
     meta["by_hint"] = {k: {"connections": hint_counts[k], "total_bytes": str(hint_bytes[k])}
-                       for k in TLS_HINTS.values() if hint_counts[k]}
+                       for k in (*TLS_HINTS.values(), "TELEGRAM") if hint_counts[k]}
     meta["quic_ports"] = sorted(quic_ports)
     meta["by_quic"] = {k: {"connections": quic_counts[k], "total_bytes": str(quic_bytes[k])}
                        for k in QUIC_DETAILS + ("no_sni", "domain_miss", "unavailable") if quic_counts[k]}

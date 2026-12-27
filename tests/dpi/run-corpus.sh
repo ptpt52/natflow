@@ -343,6 +343,13 @@ proto_values()
 	telegram) printf '%s\n' '1 8193 12 0' ;;
 	wechat) printf '%s\n' '1 8194 12 0' ;;
 	wechat-tls) printf '%s\n' '2 8194 12 0' ;;
+	pop3s) printf '%s\n' '37 8223 7 0' ;;
+	foxmail-tls) printf '%s\n' '2 8222 7 0' ;;
+	qq-mail-tls) printf '%s\n' '2 8212 7 0' ;;
+	tencent-exmail-tls) printf '%s\n' '2 8224 7 0' ;;
+	gree-payload) printf '%s\n' '37 28788 9 0' ;;
+	gree-tls) printf '%s\n' '2 28788 9 0' ;;
+	gree-http) printf '%s\n' '1 28788 9 0' ;;
 	wechat-payload) printf '%s\n' '37 8194 12 0' ;;
 	qq-host) printf '%s\n' '1 8195 12 0' ;;
 	dingtalk-host) printf '%s\n' '1 8196 12 0' ;;
@@ -762,9 +769,9 @@ validate_case()
 	rule_id=$4
 	case $l4 in tcp|udp) ;; *) fail "$case_file: invalid L4 in $name" ;; esac
 	case $proto:$l4 in
-		ssh:udp|wireguard:tcp|ftp:udp|smtp:udp|pop3:udp|imap:udp|rtsp:udp|mqtt:udp|resp:udp|mysql:udp|postgresql:udp|rdp:udp|smb:udp|ntp:tcp|snmp:tcp|radius:tcp|tftp:tcp|socks:udp|coap:tcp)
+		ssh:udp|wireguard:tcp|ftp:udp|smtp:udp|pop3:udp|pop3s:udp|imap:udp|rtsp:udp|mqtt:udp|resp:udp|mysql:udp|postgresql:udp|rdp:udp|smb:udp|ntp:tcp|snmp:tcp|radius:tcp|tftp:tcp|socks:udp|coap:tcp)
 			fail "$case_file: invalid protocol/L4 pair in $name" ;;
-		dingtalk:udp|wechat-payload:udp|iqiyi:tcp|whatsapp:udp|discord:tcp|zoom:tcp)
+		dingtalk:udp|gree-payload:udp|wechat-payload:udp|iqiyi:tcp|whatsapp:udp|discord:tcp|zoom:tcp)
 		fail "$case_file: invalid application/L4 pair in $name" ;;
 	esac
 	case $direction in original|reply|either) ;; *) fail "$case_file: invalid direction in $name" ;; esac
