@@ -1131,7 +1131,7 @@ cat /dev/natflow_dpi_ctl
 - `y.qq.com` 和 `mail.qq.com` 分别优先归入 QQ 音乐和 QQ 邮箱，`pan.baidu.com` 归入百度网盘。`github.io` 和 `gitlab.io` 上的用户站点保持未命中。
 - `GOOGLE_AI_CODE`（`0x6009`）汇总 Google AI 编程服务的共用端点。Apple 软件更新和 iCloud 邮件单独计数。Google 公共 DNS、Cloudflare DNS 只表明访问了对应服务，无法从域名区分网页浏览和加密查询。
 - 应用名表示连接访问的服务。浏览器、系统组件和多个客户端都可能访问同一个服务。Apple 推送等共享连接的流量只归入推送服务，无法据此判断是哪款客户端发起了通知。
-- App HTTP step 可在 original request 或 reply response 的当前有界 payload 中解析 request/status line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和 header 后可见 body。优先使用请求 Host。Host 未命中时，微信短连接还会检查 POST 路径和正文开头的 MMTLS 记录。当前不做 TCP stream reassembly、chunked 解码、gzip/br 解压或跨包 body 拼接。
+- 识别库只从 TCP 原方向的 HTTP 请求读取 Host。单包最多检查 512 字节、32 个请求头，要求头部完整且只有一个 `Host`，字段名大小写不敏感。优先采用 Host 命中的应用。未命中时，微信短连接还会检查 POST 路径和正文开头的 MMTLS 记录。其他协议仍可使用回包识别。这里不做 TCP 流重组、分块解码、解压或跨包正文拼接。
 - FORWARD 和本机 LOCAL_IN 都按连接原始目的端口 TCP/UDP 53 选择 DNS 候选，支持 DNAT/REDIRECT。标准查询通过报头和第一问结构校验后即可识别为 DNS，包括根域和 `_sip._tcp.example.com` 等服务查询。仅当查询名符合主机名规则时才查应用域名表，命中只增加 `dns_app_intents`。压缩指针最多跳转 16 次，拒绝环、越界和展开后超长名称。转发应答只提供协议证据，本机应答不挂 LOCAL_OUT。
 - 端口只用于选择有界解析候选和 payload pull budget，不直接写入 `app_id`；当前只有 TCP/UDP 53 会触发 DNS 候选解析，TCP 22 和 UDP 51820 不再作为 SSH/WireGuard 的独立分类证据。
 - 有界 payload 机器：TCP 任一方向的 SSH banner 识别 `SSH-<version>-` identification string；WireGuard、STUN/TURN 和 BitTorrent 机器也在任一方向匹配直接 payload 证据。uTP 会校验 version/type、最多 4 段的有界 extension chain；为避免与 WireGuard type 1 重叠，DATA packet 的 connection ID 为 0 时不分类。DPI 启用后执行全部内置机器，但每包仍只运行当前 L4、方向和 discovery machine-class mask 允许且预算未耗尽的 parser。

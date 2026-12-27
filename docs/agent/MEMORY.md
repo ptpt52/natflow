@@ -255,6 +255,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - URL/DPI 开关不遍历连接。关闭 DPI 或缺库期间，下一包经过 L7 时结束已有 DPI 等待，`events_clear` 的临时暂停不触发此清理。`IPS_NATFLOW_L7_HANDLED` 是全部活跃 consumer 完成后的提示，开关变化不会重新激活这些连接。`NF_FF_L7_USE`、`NF_FF_DPI_USE` 参与 busy mask，三个 done 位分别记录完成状态。DPI packet 终态在连接锁内同时结束 DPI domain，URL 和 Host ACL 独立完成。
 - `app_id` 是唯一常驻分类结果。其后 12 字节包含双向 byte counter（4 字节）、双向 packet counter（2 字节）、快表重试时间（2 字节）和自然对齐的 `dpi_automaton`（4 字节）。低 16 位由识别库解释，位 16..22 保存首次 HTTP/TLS/QUIC 域名未命中来源，位 23 记录完整 ClientHello 无 SNI，位 24..31 保存检测结束原因。命中清整个字，未命中保留高半部。清上下文不得覆盖 `ff_fail_second`。`ppp[2]` 位于 `app_id` 之前。
 - RDP、SOCKS、WhatsApp 使用认领状态。`ct->lock` 串行化同一连接上的 packet 状态机、预算、结果和终态，首个非零 `app_id` 生效，事件在锁外分配。没有 conntrack 销毁事件时，不可由 arm/clear 差值推算活动连接数。
+- [报文分发预筛](../../tests/dpi/cases/dispatch.cases)只影响当前包，不缩减连接候选掩码。HTTP 只解析原方向且满足长度和方法前缀的请求。保留 IMAP 数字和小写开头、SIP/RTSP 回包和后续包检测。新增签名时复核最短可见长度、允许的首字节及方向，防止预筛漏掉新规则。
 - 逻辑端口取 original tuple，reply 只进入 DPI packet consumer。DNS 查询和响应校验首问结构，根域和含下划线的查询也可识别为 DNS。查询仅在 `NATFLOW_L7_FEATURE_HOST` 有效时查域名，命中增加 `dns_app_intents`，不把目标品牌写到 DNS 流。本机 DNS 经 REDIRECT 后仍按原始目的端口 53 判断。
 - TCP SNI 检测依赖可见的 ClientHello，不要求看到 SYN，也不限定 443 端口。TCP/995 已覆盖带与不带 SNI 的对照测试。TCP 和 QUIC 只在完整 ClientHello 无类型 0 扩展时记 `no_sni`。有域名查库未命中时优先 `domain_miss`。截断、空 SNI、错过握手等缺少证据时为 `no_evidence`。旧版 `budget/none` 无法细分，不得单凭端口认定应用。
 - [TLS 协议推断](../../README.md#dpi-hint)限用户态未知连接诊断。保持 `tools/natflow-dpi-usage.c` 和 `tools/natflow-dpi-unknown.py` 的规则一致，仅结合 TCP 的 `no_sni` 或 `dpi_miss=tls` 和原始目的端口，不覆盖已识别应用。`dpi_hint` 不参与历史、排行和策略。快照未提供 ALPN。

@@ -1673,7 +1673,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - [版本 10](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v10) 增加 24 个应用和服务，补充 7 个已有应用，共新增 34 条精确规则和 31 条后缀规则。共享域上的 Apple 私有云计算、Cloudflare 网络错误报告、腾讯资源等端点只按完整主机名区分。原有 216 项的 ID、名称和类别保持不变，沿用原域名入口与检测预算。库 ABI 和状态版本均为 1。
 - [版本 11](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v11) 增加 93 个应用和服务，为 27 个既有应用补充端点。新增 332 条精确规则和 153 条后缀规则。原 240 个 ID、名称和类别不变。微信支付的 `api.mch.weixin.qq.com` 和 `api2.mch.weixin.qq.com` 优先于 QQ 后缀，其他未单列的同域主机仍匹配 QQ。新增地图、支付、广告和统计服务只表示端点归属。库 ABI 和状态版本均为 1，检测入口、预算与连接布局不变。
 - 模块初始化时检查 1154 条域名规则的顺序、重复项和应用引用。表内 625 条精确主机名在前，529 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
-- TEXT discovery class 下的 App step 对当前单包最多 512 字节解析 HTTP request/response start line、最多 32 个完整 header、大小写不敏感的 `Host`/`User-Agent`/`Content-Type` 和可见 body。请求 Host 已命中时优先提交。未命中时仅在 `POST /mmtls/…` 与可见的 MMTLS 恢复握手结构同时匹配时提交微信，未满足条件仍保留 HTTP 未命中来源。parser 不执行 TCP 重组、chunked 解码、压缩解压或跨包 body 拼接。
+- 识别库的 HTTP 分支只检查 TCP 原方向。可见数据至少容纳最短带 Host 请求，且开头为 3 到 8 个大写字母和一个空格时，才扫描请求行。单包最多检查 512 字节、32 个请求头，逐行校验至空行，只提取唯一的非空 `Host`（字段名大小写不敏感）和可见正文。Host 查表命中时优先提交。未命中时仅在 `POST /mmtls/…` 与可见的 MMTLS 恢复握手结构同时匹配时提交微信，未满足条件仍保留 HTTP 未命中来源。解析失败不产生 Host 未命中记录。这里不执行 TCP 重组、分块解码、解压或跨包正文拼接。
 - 识别库注册前分别为精确项和后缀项建立 1024 桶的只读索引。精确项以完整主机名选桶，命中即返回。未命中时才用末两个标签查后缀桶。两类键都取首尾各 4 字节和长度计算 `hash_32`，不足 4 字节按长度选桶。哈希只筛候选，必须校验长度、标签边界和完整规则内容。后缀至少有两个标签，按规则表逆序头插，最长后缀优先。两类规则之间也禁止同名。两个 u16 桶头数组共 4096 字节。主机名最长 253 字节，长度字段收窄为 u8 后，规则内可容纳从 1 开始的 u16 链接下标，0 表示结束。查找不分配内存，不增加连接状态。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。
 - FORWARD 和 DNS-only LOCAL_IN 按 conntrack original tuple 的 TCP/UDP 目的端口 53 选择候选。标准查询的第一问必须含完整 QNAME、QTYPE 和 QCLASS。压缩指针最多跳转 16 次并记录已访问偏移，拒绝环、越界、非法标签长度和展开后超长名称。结构通过后 `natflow_l7_dns_parse()` 返回 1，根域和含下划线等无法规范化为主机名的 QNAME 同样提供 DNS 协议证据。仅在设置 `NATFLOW_L7_FEATURE_HOST` 时查询静态域名表，命中只记录 `dns_app_intents`，连接仍归为 DNS。
@@ -1698,6 +1698,8 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 ### 15.5 DPI 方向与终态
 
+- 识别库按当前包的方向、可见长度和前缀跳过不可能命中的分支。跳过不改变连接的候选掩码、认领状态或检测预算规则。原生文本协议只在前 96 字节内查首个 CRLF。最短有效行是 6 字节的 `PASV\r\n`，仅 IMAP 标签可用小写字母或数字开头。SIP、RTSP 请求先核对首行末尾的版本，再检查方法和 URI。响应仍按状态行识别。对照[分发回归](tests/dpi/cases/dispatch.cases)。
+- `PPStream` 和 BitTorrent DHT 的定长标记搜索只在可容纳完整标记的起点范围内进行。通常查找首字节，当前首字节相同时改查末字节，再从候选起点进行完整比较。失败只前移一个起点，保留重叠候选和最后一个合法位置。
 - packet view 记录 conntrack direction 和当前报文的 `sport/dport`。两个方向的逻辑 client/server port 都由 `natflow_l7_packet_client_port()` 和 `natflow_l7_packet_server_port()` 读取 conntrack original tuple 的源端口和目的端口。DNAT 后 reply 的当前 `sport` 可能与逻辑服务端口不同。
 - 原生协议机器的方向约束直接编码在固定 dispatcher 分支中，不存在运行时或编译期 detector metadata。文本 TCP original 可识别 FTP/SMTP/POP3/IMAP/SIP/RTSP，reply 只识别 SIP/RTSP；UDP 文本只识别 SIP。数据库 original 只识别 RESP/PostgreSQL，reply 只识别 MySQL；二进制 original 识别 RDP/SMB/MQTT，reply 识别 RDP/SMB。
 - DNS QNAME domain、URL logger、Host ACL、HTTP request Host、TLS ClientHello SNI 和 QUIC client Initial SNI 保持 original-only。reply 首期只进入 DPI packet consumer。DNS protocol、SSH、WireGuard、STUN/TURN 和 BitTorrent 原生协议机器允许任一方向的结构证据终态，但一个方向未命中不能关闭另一方向。

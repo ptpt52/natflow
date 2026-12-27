@@ -533,14 +533,21 @@ DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作
 
 ### 6.1 两阶段调度
 
-Discovery 阶段只运行便宜的候选裁剪：
+Discovery 阶段先确定连接允许的机器类别，再用当前包的特征筛选解析分支。
 
 ```text
-L4 + direction + server-port hint + payload prefix
-  -> candidate machine class
+L4 + logical server port + saved mask -> candidate machine classes
+direction + inspect length + prefix -> parsers for this packet
 ```
 
-Claimed 阶段由一个机器接管：
+一次预筛只决定本包要运行的解析器。例如一段二进制数据后仍可能收到 HTTP 请求，
+反方向也可能先发回 SIP 响应。只有原方向 TCP 以 3 到 8 个大写字母和空格开头，
+且能容纳最短带 Host 请求时，才进入 HTTP 解析。仍须校验完整请求头。
+原生文本协议识别保留数字和小写字母开头的 IMAP 标签。SIP 和 RTSP 的请求版本
+必须紧贴第一行的 CRLF，因此可以在遍历方法前先检查行尾。
+见[分发回归](tests/dpi/cases/dispatch.cases)。
+
+Claimed 阶段由一个机器接管。
 
 ```text
 machine_id + state_id + new feature

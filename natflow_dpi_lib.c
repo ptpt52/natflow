@@ -120,14 +120,9 @@ struct natflow_dpi_payload_app_result {
 };
 
 struct natflow_dpi_http_message_view {
-	struct natflow_l7_data_view start_line;
-	struct natflow_l7_data_view headers;
+	unsigned int start_line_len;
 	struct natflow_l7_data_view host;
-	struct natflow_l7_data_view user_agent;
-	struct natflow_l7_data_view content_type;
 	struct natflow_l7_data_view body;
-	bool request;
-	bool response;
 };
 
 enum natflow_dpi_native_machine_status {
@@ -3726,22 +3721,27 @@ static bool natflow_dpi_ascii_equal_nocase(const unsigned char *data,
 	return true;
 }
 
-static bool natflow_dpi_http_request_line_valid(const unsigned char *data,
-        unsigned int len)
+/* Reject non-requests before scanning for a newline or entering the HTTP
+ * stack frame. A usable request needs a method, a target and a nonempty Host.
+ */
+static unsigned int natflow_dpi_http_method_len(const unsigned char *data,
+        unsigned int len, unsigned char direction)
 {
-	unsigned int method_end = 0;
-	unsigned int target_end;
 	unsigned int i;
 
-	while (method_end < len && data[method_end] != ' ')
-		method_end++;
-	if (method_end < 3 || method_end > 8 || method_end >= len)
-		return false;
-	for (i = 0; i < method_end; i++) {
-		if (data[i] < 'A' || data[i] > 'Z')
-			return false;
-	}
-	target_end = method_end + 1;
+	if (direction != NATFLOW_L7_DIR_ORIGINAL ||
+	        len < sizeof("GET / HTTP/1.0\nHost:x\n\n") - 1)
+		return 0;
+	for (i = 0; i < 8 && data[i] >= 'A' && data[i] <= 'Z'; i++)
+		;
+	return i >= 3 && data[i] == ' ' ? i : 0;
+}
+
+static bool natflow_dpi_http_request_line_valid(const unsigned char *data,
+        unsigned int len, unsigned int method_end)
+{
+	unsigned int target_end = method_end + 1;
+
 	while (target_end < len && data[target_end] != ' ')
 		target_end++;
 	if (target_end == method_end + 1 || target_end + 9 != len)
@@ -3750,31 +3750,16 @@ static bool natflow_dpi_http_request_line_valid(const unsigned char *data,
 	       data[target_end + 8] >= '0' && data[target_end + 8] <= '9';
 }
 
-static bool natflow_dpi_http_response_line_valid(const unsigned char *data,
-        unsigned int len)
-{
-	return len >= 12 && memcmp(data, "HTTP/1.", 7) == 0 &&
-	       data[7] >= '0' && data[7] <= '9' && data[8] == ' ' &&
-	       data[9] >= '1' && data[9] <= '5' &&
-	       data[10] >= '0' && data[10] <= '9' &&
-	       data[11] >= '0' && data[11] <= '9';
-}
-
 static bool natflow_dpi_http_message_parse(const unsigned char *data,
-        unsigned int len, unsigned char direction,
+        unsigned int len, unsigned int method_len,
         struct natflow_dpi_http_message_view *message)
 {
 	unsigned int header_count = 0;
-	unsigned int headers_offset;
 	unsigned int line_feed;
 	unsigned int line_end;
 	unsigned int offset;
 
-	if (!data || !message || len == 0)
-		return false;
-	memset(message, 0, sizeof(*message));
-
-	for (line_feed = 0; line_feed < len && data[line_feed] != '\n';
+	for (line_feed = method_len + 1; line_feed < len && data[line_feed] != '\n';
 	        line_feed++)
 		;
 	if (line_feed == len)
@@ -3782,23 +3767,14 @@ static bool natflow_dpi_http_message_parse(const unsigned char *data,
 	line_end = line_feed;
 	if (line_end > 0 && data[line_end - 1] == '\r')
 		line_end--;
-	if (line_end == 0)
+	if (!natflow_dpi_http_request_line_valid(data, line_end, method_len))
 		return false;
 
-	message->start_line.data = data;
-	message->start_line.len = line_end;
-	if (direction == NATFLOW_L7_DIR_ORIGINAL)
-		message->request = natflow_dpi_http_request_line_valid(data, line_end);
-	else if (direction == NATFLOW_L7_DIR_REPLY)
-		message->response = natflow_dpi_http_response_line_valid(data, line_end);
-	if (!message->request && !message->response)
-		return false;
-
-	headers_offset = line_feed + 1;
-	offset = headers_offset;
+	message->start_line_len = line_end;
+	message->host.data = NULL;
+	offset = line_feed + 1;
 	while (offset < len) {
 		unsigned int colon;
-		unsigned int name_len;
 		unsigned int value_end;
 		unsigned int value_offset;
 
@@ -3811,11 +3787,9 @@ static bool natflow_dpi_http_message_parse(const unsigned char *data,
 		if (line_end > offset && data[line_end - 1] == '\r')
 			line_end--;
 		if (line_end == offset) {
-			message->headers.data = data + headers_offset;
-			message->headers.len = offset - headers_offset;
 			message->body.data = data + line_feed + 1;
 			message->body.len = len - line_feed - 1;
-			return true;
+			return message->host.data && message->host.len > 0;
 		}
 		if (header_count++ >= 32)
 			return false;
@@ -3826,30 +3800,20 @@ static bool natflow_dpi_http_message_parse(const unsigned char *data,
 			;
 		if (colon == offset || colon == line_end)
 			return false;
-		name_len = colon - offset;
-		value_offset = colon + 1;
-		while (value_offset < line_end &&
-		        (data[value_offset] == ' ' || data[value_offset] == '\t'))
-			value_offset++;
-		value_end = line_end;
-		while (value_end > value_offset &&
-		        (data[value_end - 1] == ' ' || data[value_end - 1] == '\t'))
-			value_end--;
-
-		if (natflow_dpi_ascii_equal_nocase(data + offset, name_len,
+		if (natflow_dpi_ascii_equal_nocase(data + offset, colon - offset,
 		                                   "host", sizeof("host") - 1)) {
 			if (message->host.data)
 				return false;
+			value_offset = colon + 1;
+			while (value_offset < line_end &&
+			        (data[value_offset] == ' ' || data[value_offset] == '\t'))
+				value_offset++;
+			value_end = line_end;
+			while (value_end > value_offset &&
+			        (data[value_end - 1] == ' ' || data[value_end - 1] == '\t'))
+				value_end--;
 			message->host.data = data + value_offset;
 			message->host.len = value_end - value_offset;
-		} else if (natflow_dpi_ascii_equal_nocase(data + offset, name_len,
-		           "user-agent", sizeof("user-agent") - 1)) {
-			message->user_agent.data = data + value_offset;
-			message->user_agent.len = value_end - value_offset;
-		} else if (natflow_dpi_ascii_equal_nocase(data + offset, name_len,
-		           "content-type", sizeof("content-type") - 1)) {
-			message->content_type.data = data + value_offset;
-			message->content_type.len = value_end - value_offset;
 		}
 		offset = line_feed + 1;
 	}
@@ -3892,7 +3856,7 @@ static bool natflow_dpi_wechat_mmtls(const unsigned char *data,
 static noinline struct natflow_dpi_payload_app_result
 natflow_dpi_http_app_machine_step(const unsigned char *data,
                                   unsigned int payload_len,
-                                  unsigned int inspect_len, unsigned char direction)
+                                  unsigned int inspect_len, unsigned int method_len)
 {
 	static const char shortlink[] = "POST /mmtls/";
 	struct natflow_dpi_http_message_view message;
@@ -3900,8 +3864,7 @@ natflow_dpi_http_app_machine_step(const unsigned char *data,
 	unsigned char normalized[NATFLOW_DPI_HOST_MAX_LEN + 1];
 	ssize_t normalized_len;
 
-	if (!natflow_dpi_http_message_parse(data, inspect_len, direction, &message) ||
-	        !message.request || !message.host.data || message.host.len <= 0)
+	if (!natflow_dpi_http_message_parse(data, inspect_len, method_len, &message))
 		return natflow_dpi_payload_app_pending();
 
 	normalized_len = natflow_l7_copy_host_tolower(normalized,
@@ -3914,11 +3877,11 @@ natflow_dpi_http_app_machine_step(const unsigned char *data,
 	result.app_id = natflow_dpi_match_host(normalized, normalized_len);
 	/* Shortlink requests can use a literal IP as Host. Never override a
 	 * classified service or infer WeChat from the path alone. */
-	if (!result.app_id && message.start_line.len > sizeof(shortlink) - 1 + 9 &&
+	if (!result.app_id && message.start_line_len > sizeof(shortlink) - 1 + 9 &&
 	        !memcmp(data, shortlink, sizeof(shortlink) - 1) &&
 	        natflow_dpi_wechat_mmtls(message.body.data,
 	                                 payload_len - (message.body.data - data),
-	                                 message.body.len, direction, true))
+	                                 message.body.len, NATFLOW_L7_DIR_ORIGINAL, true))
 		return natflow_dpi_payload_app_terminal(
 		           NATFLOW_DPI_APP_WECHAT, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
 	return result;
@@ -4033,16 +3996,28 @@ static bool natflow_dpi_zoom_payload(const unsigned char *data,
 	       (data[2] == 0x02 || data[2] == 0x03);
 }
 
-static bool natflow_dpi_payload_contains(const unsigned char *data,
-        unsigned int data_len, const char *literal, unsigned int literal_len)
+static bool natflow_dpi_payload_has_token(const unsigned char *data,
+        unsigned int data_len, const char *token, unsigned int token_len)
 {
-	unsigned int i;
+	const unsigned char *last;
 
-	if (!data || !literal || literal_len == 0 || data_len < literal_len)
+	if (!token_len || data_len < token_len)
 		return false;
-	for (i = 0; i <= data_len - literal_len; i++) {
-		if (memcmp(data + i, literal, literal_len) == 0)
+	if (token_len == 1)
+		return memchr(data, token[0], data_len) != NULL;
+	last = data + data_len - token_len;
+	while (data <= last) {
+		/* When the first byte repeats, search for the last byte instead.
+		 * Both searches cover the same set of possible token starts. */
+		unsigned int probe = data[0] == token[0] ? token_len - 1 : 0;
+		const unsigned char *hit = memchr(data + probe, token[probe], last - data + 1);
+
+		if (!hit)
+			return false;
+		data = hit - probe;
+		if (!memcmp(data, token, token_len))
 			return true;
+		data++;
 	}
 	return false;
 }
@@ -4162,8 +4137,8 @@ static bool natflow_dpi_iqiyi_payload(const unsigned char *data,
 	        payload_len > NATFLOW_DPI_IQIYI_PAYLOAD_MAX ||
 	        inspect_len < payload_len)
 		return false;
-	return natflow_dpi_payload_contains(data, payload_len, "PPStream",
-	                                    sizeof("PPStream") - 1);
+	return natflow_dpi_payload_has_token(data, payload_len, "PPStream",
+	                                     sizeof("PPStream") - 1);
 }
 
 static struct natflow_dpi_payload_app_result
@@ -4187,7 +4162,8 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 		return natflow_dpi_payload_app_pending();
 	}
 	if (l4proto == IPPROTO_TCP) {
-		struct natflow_dpi_payload_app_result http;
+		struct natflow_dpi_payload_app_result http = { };
+		unsigned int method_len;
 
 		if (data[0] == 0 && natflow_dpi_qq_tcp_payload(data, payload_len,
 		        inspect_len, direction))
@@ -4197,9 +4173,12 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 		        natflow_dpi_wechat_mmtls(data, payload_len, inspect_len, direction, false))
 			return natflow_dpi_payload_app_terminal(
 			           NATFLOW_DPI_APP_WECHAT, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
-		http = natflow_dpi_http_app_machine_step(data, payload_len, inspect_len, direction);
-		if (http.app_id)
-			return http;
+		method_len = natflow_dpi_http_method_len(data, inspect_len, direction);
+		if (method_len) {
+			http = natflow_dpi_http_app_machine_step(data, payload_len, inspect_len, method_len);
+			if (http.app_id)
+				return http;
+		}
 		if (natflow_dpi_dingtalk_payload(data, payload_len, inspect_len))
 			return natflow_dpi_payload_app_terminal(
 			           NATFLOW_DPI_APP_DINGTALK,
@@ -4310,20 +4289,6 @@ static unsigned int natflow_dpi_proto_event_source(unsigned int proto)
 	default:
 		return 0;
 	}
-}
-
-static bool natflow_dpi_payload_has_token(const unsigned char *data,
-        unsigned int data_len, const char *token, unsigned int token_len)
-{
-	unsigned int i;
-
-	if (data_len < token_len)
-		return false;
-	for (i = 0; i <= data_len - token_len; i++) {
-		if (memcmp(data + i, token, token_len) == 0)
-			return true;
-	}
-	return false;
 }
 
 static bool natflow_dpi_ber_length(const unsigned char *data,
@@ -4801,12 +4766,28 @@ static unsigned int natflow_dpi_text_line_len(const unsigned char *data,
 	return 0;
 }
 
+static bool natflow_dpi_imap_tag_char(unsigned char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	       (c >= '0' && c <= '9');
+}
+
 static unsigned int natflow_dpi_parse_text_protocol(const unsigned char *data,
         unsigned int inspect_len, unsigned int proto_mask)
 {
 	unsigned int line_len;
 	unsigned int i;
 
+	/* Only IMAP accepts a lowercase or numeric start. The shortest
+	 * supported line is PASV followed by CRLF. */
+	if (inspect_len < sizeof("PASV\r\n") - 1)
+		return 0;
+	if (proto_mask & NATFLOW_DPI_PROTO_BIT(NATFLOW_DPI_PROTO_IMAP)) {
+		if (!natflow_dpi_imap_tag_char(data[0]))
+			return 0;
+	} else if (data[0] < 'A' || data[0] > 'Z') {
+		return 0;
+	}
 	line_len = natflow_dpi_text_line_len(data, inspect_len);
 	if (line_len == 0)
 		return 0;
@@ -4824,17 +4805,17 @@ static unsigned int natflow_dpi_parse_text_protocol(const unsigned char *data,
 		        data[9] >= '0' && data[9] <= '9' &&
 		        data[10] >= '0' && data[10] <= '9')
 			return NATFLOW_DPI_PROTO_SIP;
-		for (i = 0; i < ARRAY_SIZE(methods); i++) {
-			unsigned int len = strlen(methods[i]);
+		/* The first CRLF terminates the line, so the version can only
+		 * match at the end. Check it before walking the method list. */
+		if (inspect_len >= 10 && !memcmp(data + inspect_len - 10, " SIP/2.0\r\n", 10)) {
+			for (i = 0; i < ARRAY_SIZE(methods); i++) {
+				unsigned int len = strlen(methods[i]);
 
-			if (natflow_dpi_payload_starts(data, inspect_len, methods[i], len) &&
-			        natflow_dpi_payload_has_token(data + len,
-			                                      inspect_len - len, " SIP/2.0\r\n", 10) &&
-			        (natflow_dpi_payload_starts(data + len,
-			                                    inspect_len - len, "sip:", 4) ||
-			         natflow_dpi_payload_starts(data + len,
-			                                    inspect_len - len, "sips:", 5)))
-				return NATFLOW_DPI_PROTO_SIP;
+				if (natflow_dpi_payload_starts(data, inspect_len, methods[i], len) &&
+				        (natflow_dpi_payload_starts(data + len, inspect_len - len, "sip:", 4) ||
+				         natflow_dpi_payload_starts(data + len, inspect_len - len, "sips:", 5)))
+					return NATFLOW_DPI_PROTO_SIP;
+			}
 		}
 	}
 
@@ -4851,17 +4832,16 @@ static unsigned int natflow_dpi_parse_text_protocol(const unsigned char *data,
 		        data[10] >= '0' && data[10] <= '9' &&
 		        data[11] >= '0' && data[11] <= '9')
 			return NATFLOW_DPI_PROTO_RTSP;
-		for (i = 0; i < ARRAY_SIZE(methods); i++) {
-			unsigned int len = strlen(methods[i]);
+		if (inspect_len >= 11 &&
+		        (!memcmp(data + inspect_len - 11, " RTSP/1.0\r\n", 11) ||
+		         !memcmp(data + inspect_len - 11, " RTSP/2.0\r\n", 11))) {
+			for (i = 0; i < ARRAY_SIZE(methods); i++) {
+				unsigned int len = strlen(methods[i]);
 
-			if (natflow_dpi_payload_starts(data, inspect_len, methods[i], len) &&
-			        natflow_dpi_payload_starts(data + len,
-			                                   inspect_len - len, "rtsp://", 7) &&
-			        (natflow_dpi_payload_has_token(data + len,
-			                                       inspect_len - len, " RTSP/1.0\r\n", 11) ||
-			         natflow_dpi_payload_has_token(data + len,
-			                                       inspect_len - len, " RTSP/2.0\r\n", 11)))
-				return NATFLOW_DPI_PROTO_RTSP;
+				if (natflow_dpi_payload_starts(data, inspect_len, methods[i], len) &&
+				        natflow_dpi_payload_starts(data + len, inspect_len - len, "rtsp://", 7))
+					return NATFLOW_DPI_PROTO_RTSP;
+			}
 		}
 	}
 
@@ -4889,9 +4869,7 @@ static unsigned int natflow_dpi_parse_text_protocol(const unsigned char *data,
 
 	if (proto_mask & NATFLOW_DPI_PROTO_BIT(NATFLOW_DPI_PROTO_IMAP)) {
 		for (i = 1; i < inspect_len && i <= 16; i++) {
-			if (!((data[i - 1] >= 'a' && data[i - 1] <= 'z') ||
-			        (data[i - 1] >= 'A' && data[i - 1] <= 'Z') ||
-			        (data[i - 1] >= '0' && data[i - 1] <= '9')))
+			if (!natflow_dpi_imap_tag_char(data[i - 1]))
 				break;
 			if (data[i] != ' ')
 				continue;

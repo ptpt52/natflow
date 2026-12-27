@@ -203,7 +203,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 1,773 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 1,791 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -220,6 +220,9 @@ Library version 3 (catalog revision 6) adds [199 cases](cases/extended-domains.c
 covering all 141 new rules, 48 new applications, unrelated domains, label
 boundaries and fallback to the QQ parent. A separate [HTTP sequence](cases/domain-apps.cases)
 checks that a PUT miss still allows a later GET to match YouTube on the same connection.
+The [18 dispatch cases](cases/dispatch.cases) exercise HTTP method lengths,
+invalid headers, numeric IMAP tags, SIP and RTSP requests and responses,
+overlapping UDP tokens and later matches after a skipped packet.
 Library version 4 (catalog revision 7) adds [203 cases](cases/catalog-v4.cases)
 for 137 new rules, five parent fallbacks and 61 non-matches. The existing
 HTTP check for `api.openai.com` now requires OpenAI API (0x6010), distinct
