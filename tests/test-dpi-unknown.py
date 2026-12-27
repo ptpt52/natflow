@@ -198,6 +198,17 @@ with tempfile.TemporaryDirectory() as directory:
              "ap2.googleusercontent.com": "GOOGLE_SERVICES", "ap1.googleusercontent.com": None,
              "photos.googleapis.com": "GOOGLE_PHOTOS", "child.photos.googleapis.com": None,
              "quic.cftunnel.com": "CLOUDFLARE_TUNNEL", "other.cftunnel.com": None,
+             "api.cloudflareclient.com": "CLOUDFLARE_WARP", "cloudflare-ech.com": None,
+             "relay.net.anydesk.com": "ANYDESK", "notnet.anydesk.com": None,
+             "client.wns.windows.com": "WINDOWS_PUSH", "other.windows.com": None,
+             "updates.cdn-apple.com": "APPLE_UPDATE", "other.cdn-apple.com": None,
+             "android.googleapis.com": "GOOGLE_SERVICES", "child.android.googleapis.com": None,
+             "release-assets.githubusercontent.com": "GITHUB",
+             "runner.actions.githubusercontent.com": "GITHUB_ACTIONS",
+             "npm.pkg.github.com": "GITHUB_PACKAGES", "ghcr.io": "GITHUB_PACKAGES",
+             "mail.proton.me": "PROTON_MAIL", "drive.proton.me": "PROTON_DRIVE",
+             "vpn-api.proton.me": "PROTON_VPN", "proton.me": None,
+             "maps.google.com": "GOOGLE_MAPS", "aws.amazon.com": None,
              "ocsp2.apple.com": "APPLE_SERVICES", "sub.ocsp2.apple.com": None,
              "example.github.io": None, "notdouyin.com": None}
     raw.write_text(json.dumps({"connections": [live(i) for i in range(100, 100 + len(hosts))]}))

@@ -384,7 +384,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     names = catalog("natflow_dpi.h", "APP")
     categories = catalog("natflow_dpi.h", "CATEGORY")
-    assert len(names) == 168 and names == catalog("tools/natflow-dpi-event.h", "APP")
+    assert len(names) == 216 and names == catalog("tools/natflow-dpi-event.h", "APP")
     assert len(categories) == 21 and categories == catalog("tools/natflow-dpi-event.h", "CATEGORY")
     # Without a kernel catalog the CLI only knows the original 74 labels.
     legacy_ids = {i for last in (26, 0x1006, 0x200d, 0x4004, 0x5005, 0x6006, 0x700c, 0x8001, 0x9001)
@@ -408,14 +408,16 @@ with tempfile.TemporaryDirectory() as tmp:
     labels = "".join(f"app_id={i} category_id={category_id[c]} name={label}\n"
                      for i, (_, c, label) in zip(names, entries))
     (work / "catalog").write_text(labels)
-    control = ctl.replace("catalog_revision=5", "catalog_revision=8") + (
-        "library_generation=1\nlibrary_loaded=1\nlibrary_version=8\n"
-        "library_abi=1\nstate_version=1\ncatalog_apps=168\ncatalog_entries=168\n")
+    control = ctl.replace("catalog_revision=5", "catalog_revision=9") + (
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=9\n"
+        "library_abi=1\nstate_version=1\ncatalog_apps=216\ncatalog_entries=216\n")
     data(connections, historical, control)
     raw = run("--raw", mode="catalog")
-    assert raw["meta"]["catalog_revision"] == 8 and raw["meta"]["library_version"] == 8
+    assert raw["meta"]["catalog_revision"] == 9 and raw["meta"]["library_version"] == 9
     assert run("--app", "0x702d", mode="catalog")["apps"][0]["app_name"] == "GOOGLE_PHOTOS"
     assert run("--app", "0x702e", mode="catalog")["apps"][0]["app_name"] == "CLOUDFLARE_TUNNEL"
+    assert run("--app", "0x7039", mode="catalog")["apps"][0]["app_name"] == "GITHUB_ACTIONS"
+    assert run("--app", "0x9003", mode="catalog")["apps"][0]["app_name"] == "GOOGLE_MAPS"
     for rows in (raw["connections"], raw["history"]):
         assert {r["app_id"]: r["app_name"] for r in rows} == names
     assert run("--app", "0x3001", mode="catalog")["apps"][0]["app_name"] == "STEAM"

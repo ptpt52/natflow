@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 8，包含 26 个协议、142 个应用和服务。489 条域名特征与 8 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 9，包含 26 个协议、190 个应用和服务。604 条域名特征与 8 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -208,19 +208,26 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x1007`–`0x100b` | 哔哩哔哩、优酷、网易云音乐、QQ 音乐、Apple Music |
 | `0x100c`–`0x1011` | Twitch、Prime Video、Disney+、Hulu、Vimeo、SoundCloud |
 | `0x1012`–`0x1016` | 芒果 TV、咪咕视频、西瓜视频、虎牙、斗鱼 |
+| `0x1017`–`0x101b` | HBO Max、DAZN、Dailymotion、TIDAL、Deezer |
+| `0x101c`–`0x1020` | TuneIn、Pandora、Paramount+、Peacock、Kick |
 | `0x2001`–`0x2008` | Telegram、微信、QQ、钉钉、WhatsApp、Messenger、Discord、Zoom |
 | `0x2009`–`0x200d` | Google Meet、Google Chat、Microsoft Teams、Gmail、Outlook |
 | `0x200e`–`0x2015` | Signal、LINE、Slack、Webex、飞书、腾讯会议、QQ 邮箱、iCloud 邮件 |
+| `0x2016`–`0x2018` | Viber、Proton Mail、Proton Meet |
 | `0x3001`–`0x3007` | Steam、Epic Games、Xbox、PlayStation、战网、Roblox、Nintendo |
 | `0x3008`–`0x300b` | WeGame、米哈游（含 HoYoverse）、网易游戏、Riot Games |
+| `0x300c`–`0x3012` | EA、Supercell、Activision、Rockstar Games、Free Fire、GeForce NOW、Nexon |
 | `0x4001`–`0x4004` | 淘宝、AliExpress、Temu、SHEIN |
 | `0x4005`–`0x4007` | 京东、拼多多、eBay |
 | `0x4008`–`0x400c` | 美团、饿了么、闲鱼、唯品会、携程 |
+| `0x400d` | Amazon 购物 |
 | `0x5001`–`0x5005` | TikTok、Facebook、Instagram、X/Twitter、微博 |
 | `0x5006`–`0x500c` | 抖音、快手、小红书、知乎、LinkedIn、Reddit、Pinterest |
+| `0x500d`–`0x500f` | Snapchat、Bluesky、Threads |
 | `0x6001`–`0x6006` | ChatGPT、DeepSeek、Gemini、Claude、Perplexity、NotebookLM |
 | `0x6007`–`0x6009` | 豆包、GitHub Copilot、Google AI 编程服务 |
 | `0x600a`–`0x6010` | 千问、Kimi、文心、腾讯元宝、Grok、Cursor、OpenAI API |
+| `0x6011`–`0x6012` | Character.AI、Proton Lumo |
 | `0x7001`–`0x7004` | Apple 推送、iCloud、iCloud 专用代理、Apple App Store |
 | `0x7005`–`0x7009` | Google Play、Google 服务、Windows 更新、Google Drive、Google Docs |
 | `0x700a`–`0x700c` | 华为云、Apple 服务、Microsoft 服务 |
@@ -231,8 +238,13 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x7023`–`0x7029` | 迅雷、Internet Download Manager、Docker Hub、npm、PyPI、Gitee、Hugging Face |
 | `0x702a`–`0x702c` | Ookla Speedtest、Cloudflare 测速、X-WRT 服务 |
 | `0x702d`–`0x702e` | Google 相册、Cloudflare Tunnel |
+| `0x702f`–`0x7033` | TeamViewer、AnyDesk、Syncthing、Tailscale、Cloudflare WARP |
+| `0x7034`–`0x7038` | Proton VPN、Proton Drive、Proton Pass、Proton Calendar、Proton Docs |
+| `0x7039`–`0x703d` | GitHub Actions、GitHub Packages、Windows 推送、小米服务、Mozilla 服务 |
+| `0x703e`–`0x7042` | Ubiquiti、OpenDNS、NordVPN、Surfshark、Mullvad |
 | `0x8001` | 支付宝 |
 | `0x9001` | 百度搜索 |
+| `0x9002`–`0x9003` | DuckDuckGo、Google 地图搜索 |
 
 修订号 4 增加 ChatGPT。修订号 5 增加 28 个应用和服务，并为 YouTube 补充
 3 个主机名。规则参考 [nDPI 的域名和类别表](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/ndpi_content_match.c.inc)
@@ -341,6 +353,41 @@ HTTP Host 优先和共享域边界。只检查可见的协议字段，不解密�
 TLS 入口。应用由主机名确定，DNS 查询仍只记录访问意图。单独换库无法使旧主模块
 检查 UDP/7844，也无法追溯握手已结束的连接。参见[升级说明](README.md#dpi-library)。
 
+<a id="service-v9"></a>
+
+识别库 v9 对应目录修订号 9，新增 48 个应用和服务。新增的 115 条域名规则中，
+99 条用于新 ID，16 条补充原有的 Apple 更新、GitHub、Google 通用服务、
+Telegram、Signal、Steam 和网易游戏。[双栈用例](tests/dpi/cases/service-v9.cases)
+覆盖每条新规则。所有匹配仍使用原有的域名入口，不要求安装 nDPI。
+
+选取服务端点时参考 nDPI 的[主机名表](https://github.com/ntop/nDPI/blob/01c3c3919a693149ca44897f76083f9bbc6c761a/src/lib/ndpi_content_match.c.inc)、
+[GitHub Actions](https://github.com/ntop/nDPI/blob/01c3c3919a693149ca44897f76083f9bbc6c761a/src/lib/inc_generated/ndpi_domains_github_actions_match.c.inc)
+和 [GitHub Packages](https://github.com/ntop/nDPI/blob/01c3c3919a693149ca44897f76083f9bbc6c761a/src/lib/inc_generated/ndpi_domains_github_packages_match.c.inc)
+清单。Natflow 独立分配 ID 和类别，按服务用途确定下列边界。
+
+- **共享平台**。Amazon 购物只匹配 `amazon.com` 和 `www.amazon.com`，
+  避免将 AWS 等子域归为购物。Google 地图只匹配 `maps.google.com` 和 `maps.gstatic.com`。
+  Proton 在 `proton.me` 下分别匹配邮件、网盘、VPN 等专用主机，其他子域保持未知。
+  [Threads](https://about.fb.com/news/2025/04/new-features-threads-web-experience/) 覆盖迁移前后的两个服务域。
+- **GitHub**。[GitHub 官方端点表](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
+  中的 `actions.githubusercontent.com` 及其子域用于 Actions。
+  `pkg.github.com` 及其子域和精确的 `ghcr.io` 归入 Packages。
+  发布附件也可以由普通客户端下载，`release-assets.githubusercontent.com`、
+  `github-releases.githubusercontent.com` 和 `objects-origin.githubusercontent.com` 归入 GitHub。
+  保留 Copilot 的规则，其他未登记的 `githubusercontent.com` 主机保持未知。
+- **系统服务**。根据 [Apple 的用途说明](https://support.apple.com/en-us/101555)，
+  `updates.cdn-apple.com` 计入 Apple 软件更新。根据 [Windows 端点清单](https://learn.microsoft.com/en-us/windows/privacy/manage-windows-11-endpoints)，
+  `wns.windows.com` 及其子域计入 Windows 推送，无法从中确定接收通知的应用。
+  `android.googleapis.com`、`chromesyncpasswords-pa.googleapis.com` 和
+  `passwordsleakcheck-pa.googleapis.com` 仅计入 Google 通用服务。
+- **远程访问和同步**。[AnyDesk](https://support.anydesk.com/firewall) 覆盖
+  `net.anydesk.com` 专用域以及三个引导主机。[Syncthing 默认配置](https://github.com/syncthing/syncthing/blob/main/lib/config/config.go)
+  中的发现查询和 IPv4、IPv6 注册主机与 `discovery.syncthing.net` 分别精确匹配。
+  [Cloudflare 客户端](https://developers.cloudflare.com/cloudflare-one/traffic-controls/global-policies/)
+  使用的 `cloudflareclient.com` 专用域归入 WARP。Tunnel 继续沿用 v8 规则。
+  `cloudflare-ech.com` 是[共享外层名称](https://developers.cloudflare.com/ssl/edge-certificates/ech/)，
+  不能据此确定内层站点。访问服务域名也不能证明用户启动了远程会话或隧道。
+
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
 exact，不把父域名整体归类。YouTube 的 `youtu.be` 也只做 exact。Netflix Open
 Connect 与 Telegram 官方 FAQ 是原首批域名选择的官方依据：
@@ -363,13 +410,13 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 206 条精确项排在 283 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 259 条精确项排在 345 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
 注册前按这两个标签的哈希值分入 256 个桶，逆序头插以保留原表优先级。
 查找时只遍历对应桶，仍校验长度、标签边界及完整规则字符串。哈希碰撞不产生应用命中。
-桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,490 字节，
+桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,720 字节，
 随库一起加载和释放，运行中只读，不增加连接状态。
 
 DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作另一个连接的证据。

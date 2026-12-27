@@ -203,7 +203,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 817 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 989 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -249,6 +249,19 @@ UDP/443 should produce a URL event. Disable DPI and repeat on fresh tuples.
 Neither flow should match an application and only UDP/443 should log.
 An older core with library v8 can match the new names on UDP/443 and TCP,
 but it does not inspect QUIC on UDP/7844.
+
+Library version 9 (catalog revision 9) adds [172 cases](cases/service-v9.cases).
+The suite checks all 115 added entries via TLS SNI, ten hosts below service
+suffixes, three mixed-case HTTP Host headers with ports and 44 exclusions.
+The exclusions cover similar names, siblings on shared platforms, and children
+of exact names. GitHub release downloads, Actions, Packages and Copilot must
+retain separate results. A match identifies the endpoint, not the client process.
+
+To check a live library change on an isolated v8 core, record the 168 catalog
+entries, replace only the classifier with v9 and verify that all 168 entries
+still exist with the same IDs, labels and categories. Expect 216 active entries.
+Reload v8 and check for 168 active entries and 216 retained names. Restore v9
+before replaying the fixtures with a reader built for catalog revision 9.
 
 <a id="quic-cpu"></a>
 
