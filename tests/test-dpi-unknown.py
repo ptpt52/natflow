@@ -219,6 +219,18 @@ with tempfile.TemporaryDirectory() as directory:
              "sub.a.nel.cloudflare.com": None, "other.nel.cloudflare.com": None,
              "alexa.amazon.com": "AMAZON_ALEXA", "sub.alexa.amazon.com": None,
              "cdn.claudeusercontent.com": "CLAUDE", "other.anthropic.com": None,
+             "mars.jd.com": "JD", "ex.m.jd.com": "JD", "img11.360buyimg.com": "JD",
+             "cloud.jd.com": None, "other.360buyimg.com": None, "child.mars.jd.com": None,
+             "jr.jd.com": "JD_FINANCE", "aks.jdpay.com": "JD_PAY", "www.jdl.com": "JD_LOGISTICS",
+             "paydns.wechatpay.cn": "WECHAT_PAY", "api.mch.weixin.qq.com": "WECHAT_PAY",
+             "api2.mch.weixin.qq.com": "WECHAT_PAY", "child.api.mch.weixin.qq.com": "QQ",
+             "other.mch.weixin.qq.com": "QQ", "hotpatch.cup.com.cn": "UNIONPAY",
+             "map.baidu.com": "BAIDU_MAPS", "loc.map.baidu.com": "BAIDU_MAPS",
+             "dispatcher.is.autonavi.com": "AMAP", "other.autonavi.com": None,
+             "www.zoom.com": "ZOOM", "other.zoom.com": None,
+             "worker.example.cursorvm.com": "CURSOR_VM", "example.cursor.com": "CURSOR",
+             "launches.appsflyersdk.com": "APPSFLYER", "logs.ads.vungle.com": "VUNGLE",
+             "other.alibaba.com": None, "other.tgalileo.com": None, "other.mi.com": None,
              "ocsp2.apple.com": "APPLE_SERVICES", "sub.ocsp2.apple.com": None,
              "example.github.io": None, "notdouyin.com": None}
     raw.write_text(json.dumps({"connections": [live(i) for i in range(100, 100 + len(hosts))]}))

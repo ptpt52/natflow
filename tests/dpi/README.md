@@ -203,7 +203,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 1,182 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 1,773 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -263,11 +263,18 @@ and a child of each of the 34 exact names must stay unknown. The other cases
 cover 31 partial labels, 29 unrelated names and three mixed-case HTTP Hosts
 with ports. Check Apple PCC and Cloudflare NEL separately from WARP and Tunnel.
 
-To test a live upgrade on an isolated v8 core with library v9, save the 216
-catalog entries. Load only the v10 classifier and check for 240 active entries.
-All previous IDs, labels and categories must be unchanged. Roll back to v9
-and check for 216 active entries and 240 retained names. Restore v10 and
-replay the fixtures with a reader built for catalog revision 10.
+Library version 11 (catalog revision 11) adds [591 cases](cases/service-v11.cases).
+They cover all 485 new rules with TLS, 29 subdomain and fallback checks,
+eight mixed-case HTTP Hosts with ports and 69 exclusions. Two WeChat Pay
+merchant names take precedence over QQ. Their children still match QQ.
+Three earlier packets now check distinct results for Baidu Maps and Cursor VM.
+The previous exclusions for JD Cloud and shared Google endpoints remain.
+
+To test a live upgrade on an isolated v8 core with library v10, save its 240
+catalog entries. Load only the v11 classifier and check for 333 active entries.
+All previous IDs, labels and categories must be unchanged. Roll back to v10
+and check for 240 active entries and 333 retained names. Restore v11 and
+replay the fixtures with a reader built for catalog revision 11.
 
 <a id="quic-cpu"></a>
 

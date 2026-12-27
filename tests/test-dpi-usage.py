@@ -384,7 +384,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     names = catalog("natflow_dpi.h", "APP")
     categories = catalog("natflow_dpi.h", "CATEGORY")
-    assert len(names) == 240 and names == catalog("tools/natflow-dpi-event.h", "APP")
+    assert len(names) == 333 and names == catalog("tools/natflow-dpi-event.h", "APP")
     assert len(categories) == 21 and categories == catalog("tools/natflow-dpi-event.h", "CATEGORY")
     # Without a kernel catalog the CLI only knows the original 74 labels.
     legacy_ids = {i for last in (26, 0x1006, 0x200d, 0x4004, 0x5005, 0x6006, 0x700c, 0x8001, 0x9001)
@@ -408,12 +408,12 @@ with tempfile.TemporaryDirectory() as tmp:
     labels = "".join(f"app_id={i} category_id={category_id[c]} name={label}\n"
                      for i, (_, c, label) in zip(names, entries))
     (work / "catalog").write_text(labels)
-    control = ctl.replace("catalog_revision=5", "catalog_revision=10") + (
-        "library_generation=1\nlibrary_loaded=1\nlibrary_version=10\n"
-        "library_abi=1\nstate_version=1\ncatalog_apps=240\ncatalog_entries=240\n")
+    control = ctl.replace("catalog_revision=5", "catalog_revision=11") + (
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=11\n"
+        "library_abi=1\nstate_version=1\ncatalog_apps=333\ncatalog_entries=333\n")
     data(connections, historical, control)
     raw = run("--raw", mode="catalog")
-    assert raw["meta"]["catalog_revision"] == 10 and raw["meta"]["library_version"] == 10
+    assert raw["meta"]["catalog_revision"] == 11 and raw["meta"]["library_version"] == 11
     assert run("--app", "0x702d", mode="catalog")["apps"][0]["app_name"] == "GOOGLE_PHOTOS"
     assert run("--app", "0x702e", mode="catalog")["apps"][0]["app_name"] == "CLOUDFLARE_TUNNEL"
     assert run("--app", "0x7039", mode="catalog")["apps"][0]["app_name"] == "GITHUB_ACTIONS"
@@ -421,6 +421,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run("--app", "0x400e", mode="catalog")["apps"][0]["app_name"] == "DIDI_SERVICES"
     assert run("--app", "0x6013", mode="catalog")["apps"][0]["app_name"] == "APPLE_PCC"
     assert run("--app", "0x9004", mode="catalog")["apps"][0]["app_name"] == "WAZE"
+    assert run("--app", "0x4005", mode="catalog")["apps"][0]["app_name"] == "JD"
+    assert run("--app", "0x706c", mode="catalog")["apps"][0]["app_name"] == "CURSOR_VM"
+    assert run("--app", "0x8002", mode="catalog")["apps"][0]["app_name"] == "WECHAT_PAY"
+    assert run("--app", "0x9006", mode="catalog")["apps"][0]["app_name"] == "BAIDU_MAPS"
     for rows in (raw["connections"], raw["history"]):
         assert {r["app_id"]: r["app_name"] for r in rows} == names
     assert run("--app", "0x3001", mode="catalog")["apps"][0]["app_name"] == "STEAM"

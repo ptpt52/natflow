@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 10，包含 26 个协议、214 个应用和服务。669 条域名特征与 8 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 11，包含 26 个协议、307 个应用和服务。1154 条域名特征与 8 个应用的直接负载特征由源码维护。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -211,29 +211,39 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x1017`–`0x101b` | HBO Max、DAZN、Dailymotion、TIDAL、Deezer |
 | `0x101c`–`0x1020` | TuneIn、Pandora、Paramount+、Peacock、Kick |
 | `0x1021`–`0x1022` | Last.fm、ESPN |
+| `0x1023`–`0x1027` | 酷狗音乐、酷我音乐、喜马拉雅、小宇宙、汽水音乐 |
+| `0x1028`–`0x102b` | iHeartRadio、SiriusXM、DIRECTV、RUTUBE |
+| `0x102c`–`0x102e` | Rumble、Plex、Yandex Music |
 | `0x2001`–`0x2008` | Telegram、微信、QQ、钉钉、WhatsApp、Messenger、Discord、Zoom |
 | `0x2009`–`0x200d` | Google Meet、Google Chat、Microsoft Teams、Gmail、Outlook |
 | `0x200e`–`0x2015` | Signal、LINE、Slack、Webex、飞书、腾讯会议、QQ 邮箱、iCloud 邮件 |
 | `0x2016`–`0x2018` | Viber、Proton Mail、Proton Meet |
 | `0x2019`–`0x201b` | Adobe Connect、GoToMeeting、GoToWebinar |
+| `0x201c`–`0x201d` | Kik、Yandex Mail |
 | `0x3001`–`0x3007` | Steam、Epic Games、Xbox、PlayStation、战网、Roblox、Nintendo |
 | `0x3008`–`0x300b` | WeGame、米哈游（含 HoYoverse）、网易游戏、Riot Games |
 | `0x300c`–`0x3012` | EA、Supercell、Activision、Rockstar Games、Free Fire、GeForce NOW、Nexon |
 | `0x3013`–`0x3017` | Dota 2、流放之路、上古卷轴 Online、使命召唤手游、Gaijin |
 | `0x3018`–`0x301b` | LagoFast、GearUP Booster、Blacknut、Boosteroid |
+| `0x301c`–`0x301f` | 哔哩哔哩游戏、魔兽世界、Xbox Game Pass、DOFUS Touch |
 | `0x4001`–`0x4004` | 淘宝、AliExpress、Temu、SHEIN |
 | `0x4005`–`0x4007` | 京东、拼多多、eBay |
 | `0x4008`–`0x400c` | 美团、饿了么、闲鱼、唯品会、携程 |
 | `0x400d` | Amazon 购物 |
 | `0x400e` | 滴滴服务 |
+| `0x400f`–`0x4013` | 大众点评、得物、什么值得买、去哪儿、铁路 12306 |
+| `0x4014`–`0x4018` | 猫眼、1688、京东物流、马蜂窝、Yandex Market |
 | `0x5001`–`0x5005` | TikTok、Facebook、Instagram、X/Twitter、微博 |
 | `0x5006`–`0x500c` | 抖音、快手、小红书、知乎、LinkedIn、Reddit、Pinterest |
 | `0x500d`–`0x500f` | Snapchat、Bluesky、Threads |
+| `0x5010`–`0x5015` | 豆瓣、虎扑、Likee、Tumblr、Badoo、VK |
 | `0x6001`–`0x6006` | ChatGPT、DeepSeek、Gemini、Claude、Perplexity、NotebookLM |
 | `0x6007`–`0x6009` | 豆包、GitHub Copilot、Google AI 编程服务 |
 | `0x600a`–`0x6010` | 千问、Kimi、文心、腾讯元宝、Grok、Cursor、OpenAI API |
 | `0x6011`–`0x6012` | Character.AI、Proton Lumo |
 | `0x6013`–`0x6014` | Apple 私有云计算（PCC）、Siri 与听写 |
+| `0x6015`–`0x6018` | WorkBuddy、OpenCode、CodeBuddy、Grammarly |
+| `0x6019`–`0x601b` | OpenRouter、小爱同学、Janitor AI |
 | `0x7001`–`0x7004` | Apple 推送、iCloud、iCloud 专用代理、Apple App Store |
 | `0x7005`–`0x7009` | Google Play、Google 服务、Windows 更新、Google Drive、Google Docs |
 | `0x700a`–`0x700c` | 华为云、Apple 服务、Microsoft 服务 |
@@ -250,10 +260,22 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x703e`–`0x7042` | Ubiquiti、OpenDNS、NordVPN、Surfshark、Mullvad |
 | `0x7043`–`0x7046` | 腾讯通用服务、联想服务、Intel 驱动与支持助手、Ubuntu 联网检测 |
 | `0x7047`–`0x7048` | Cloudflare 网络错误报告（NEL）、Amazon Alexa |
+| `0x7049`–`0x704b` | vivo 服务、vivo 应用商店、三星服务 |
+| `0x704c`–`0x7050` | 新浪服务、Naver 服务、Kakao 服务、AccuWeather、多邻国 |
+| `0x7051`–`0x7055` | 特斯拉服务、Sonos、Google Nest、群晖服务、Yandex Disk |
+| `0x7056`–`0x7059` | Google 日历、Google 翻译、Microsoft Edge、MSN |
+| `0x705a`–`0x705f` | Firebase、Crashlytics、Google Analytics、Yandex Metrika、AppsFlyer、Adjust |
+| `0x7060`–`0x7063` | Vungle、InMobi、Pangle、PubMatic |
+| `0x7064`–`0x7067` | Amazon Ads、BidMachine、Microsoft Clarity、IP 查询服务 |
+| `0x7068`–`0x706b` | OCSP 端点、CRL 端点、NVIDIA 服务、字节跳动通用服务 |
+| `0x706c`–`0x706f` | Cursor VM、TGalileo、iroh 中继、威联通服务 |
+| `0x7070`–`0x7073` | Razer 服务、阿里巴巴通用服务、Amazon 通用服务、Google Ads |
 | `0x8001` | 支付宝 |
+| `0x8002`–`0x8006` | 微信支付、京东支付、京东金融、银联、Proton Wallet |
 | `0x9001` | 百度搜索 |
 | `0x9002`–`0x9003` | DuckDuckGo、Google 地图搜索 |
 | `0x9004` | Waze |
+| `0x9005`–`0x9008` | 高德地图、百度地图、Bing、维基百科 |
 
 修订号 4 增加 ChatGPT。修订号 5 增加 28 个应用和服务，并为 YouTube 补充
 3 个主机名。规则参考 [nDPI 的域名和类别表](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/ndpi_content_match.c.inc)
@@ -424,6 +446,35 @@ Telegram、Signal、Steam 和网易游戏。[双栈用例](tests/dpi/cases/servi
   `clients2.googleusercontent.com` 计入 Google 通用服务。其他未登记的
   `googleusercontent.com` 主机保持未知。
 
+<a id="service-v11"></a>
+
+识别库 v11 对应目录修订号 11。新增 93 个应用和服务，为 27 个原有应用补充端点。
+485 条新规则中有 332 条精确匹配和 153 条后缀匹配。[双栈用例](tests/dpi/cases/service-v11.cases)
+逐条覆盖新规则，另检查子域回落、相似名称和带端口的 HTTP Host。
+保留原有 240 项的 ID、名称和类别。库接口版本和连接状态版本仍为 1。
+
+选取规则时，先在 Natcap 服务器上按主机名汇总 URL Logger 记录，找出旧目录漏掉的常见服务。
+只按有效主机名记录数回放。重复请求也计数，不能据此换算连接数、字节占比或独立用户数。
+485 条新规则里有 99 个域名在 [nDPI 主机名表](https://github.com/ntop/nDPI/blob/01c3c3919a693149ca44897f76083f9bbc6c761a/src/lib/ndpi_content_match.c.inc)
+或[同版本生成表](https://github.com/ntop/nDPI/tree/01c3c3919a693149ca44897f76083f9bbc6c761a/src/lib/inc_generated)
+中有同名记录，仅列出父域的情况不计入。其余候选结合厂商资料、
+[公开域名清单](https://github.com/v2fly/domain-list-community/tree/2c22408bf551d648cad456c14499ca7a508e8952/data)
+和观测到的端点筛选。域名相同不要求两套分类器的类别或匹配范围相同。
+
+- 京东从 5 个精确名称增至 65 个，覆盖移动接口、账号及[静态资源](https://opendoc.jd.com/jd-jssdk/v4/jm-jdshare.html)。
+  `jd.com` 和 `360buyimg.com` 均不作整域后缀匹配，`cloud.jd.com` 和未确认的 `jra.jd.com` 保持未知。
+  [京东物流](https://www.jdl.com/)、京东支付和[京东金融](https://jr.jd.com/)各有独立 ID。
+- [微信支付商户接口](https://pay.wechatpay.cn/doc/v3/merchant/4013070347)的
+  `api.mch.weixin.qq.com` 和 `api2.mch.weixin.qq.com` 精确匹配优先于 QQ。
+  两者的子域和未单列的同级名称继续回落到 QQ。访问接口不能证明支付成功。
+- 百度地图与百度搜索分开，地图 SDK 可能被其他应用调用。Cursor VM 与 Cursor 分开。
+  TGalileo 仅匹配 `tgalileo.com` 和 `sg.tgalileo.com`，不据此推断调用方。
+  Firebase、AppsFlyer 等 SDK 服务以及广告端点均单独归类。
+- [Edge 服务](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-endpoints)
+  与 Bing 分列。Bing 的静态资源访问不能证明用户发起搜索。
+  OCSP 和 [CRL](https://letsencrypt.org/docs/lencr.org/) 只按具体主机名记录端点，无法判断证书状态。
+  `www.google.com`、`www.googleapis.com`、`ssl.gstatic.com` 和共享 ECH 外层名称继续保留为未知。
+
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
 exact，不把父域名整体归类。YouTube 的 `youtu.be` 也只做 exact。Netflix Open
 Connect 与 Telegram 官方 FAQ 是原首批域名选择的官方依据：
@@ -446,13 +497,13 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 293 条精确项排在 376 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 625 条精确项排在 529 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
 注册前按这两个标签的哈希值分入 256 个桶，逆序头插以保留原表优先级。
 查找时只遍历对应桶，仍校验长度、标签边界及完整规则字符串。哈希碰撞不产生应用命中。
-桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 1,850 字节，
+桶头和下一项下标均为 16 位，从 1 开始，0 表示结束。当前两个数组共 2,820 字节，
 随库一起加载和释放，运行中只读，不增加连接状态。
 
 DNS QNAME 只给 DNS flow 或“查询意图”分类，不能把该结果当作另一个连接的证据。
