@@ -54,7 +54,7 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | `CONFIG_NATFLOW_PATH` | 启用 fast path、vline/relay、硬件 offload 相关控制。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 启用 URL logger、Host ACL 和 `/proc/sys/urllogger_store`。 |
 | `CONFIG_NATFLOW_DPI` | 在主模块启用 DPI 控制、观测和结算接口，另生成识别库 `natflow_dpi_lib.ko`。默认关闭识别，加载库并写入 `enable=1` 后生效 |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 5。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=6` 单独指定非零整数版本 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 8。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=9` 单独指定非零整数版本 |
 | `NATFLOW_OFFLOAD_HWNAT_FAKE` + (`CONFIG_NET_MEDIATEK_SOC` 或 `CONFIG_NET_AIROHA`) | 使用内核补丁提供的 fake HWNAT ABI；Airoha 支持由 AN7563 PPE 驱动提供。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_16K_4WAY` | 由 MT7987 SDK 的 995 内核补丁导出，选择 16384 项、4-way hash 和 14-bit 回注索引；无需包 Makefile 传入。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
@@ -1165,7 +1165,7 @@ struct natflow_dpi_event_hdr {
 
 - `version=3`，`header_len=record_len=sizeof(struct natflow_dpi_event_hdr)=78`。
 - `reason=6` 表示 rule matched。
-- `generation` 为目录修订号，当前为 7。事件格式仍为 v3。
+- `generation` 为目录修订号，当前为 8。事件格式仍为 v3。
 - 所有事件的 `app_id` 和 `category_id` 来自静态 metadata，`rule_id=0`。
 - `category_id=0` 预留。
 - `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。QQ 的 TCP 和 UDP 特征都使用 23。微信 MMTLS 使用 37=`payload`，以 `app_id=8194` 区分应用。域名命中仍使用 HTTP、TLS 或 QUIC 来源。
