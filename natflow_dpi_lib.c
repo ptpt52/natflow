@@ -1,11 +1,15 @@
 /* Replaceable classifier. No Netfilter hooks, device files or connection ownership. */
 #include <linux/module.h>
 #include <linux/in.h>
-#include <linux/jhash.h>
+#include <linux/hash.h>
 #include <linux/string.h>
 #include "natflow_dpi.h"
 #include "natflow_dpi_lib.h"
 #include "natflow_l7.h"
+
+#ifndef __ro_after_init
+#define __ro_after_init
+#endif
 
 enum natflow_dpi_domain_kind {
 	NATFLOW_DPI_DOMAIN_EXACT = 0,
@@ -139,13 +143,14 @@ struct natflow_dpi_native_machine_result {
 
 struct natflow_dpi_static_domain {
 	const char *host;
-	unsigned short host_len;
-	unsigned char kind;
-	unsigned int app_id;
+	u8 host_len;
+	u8 kind;
+	u16 next; /* Fits beside the two byte-sized fields on 32- and 64-bit targets. */
+	u32 app_id;
 };
 
 #define NATFLOW_DPI_STATIC_DOMAIN(_host, _kind, _app_id) \
-	{ (_host), sizeof(_host) - 1, (_kind), (_app_id) }
+	{ (_host), sizeof(_host) - 1, (_kind), 0, (_app_id) }
 
 /* Sorted by published app_id. The protocol prefix is also indexed by proto - 1. */
 static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
@@ -1151,7 +1156,7 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 };
 
 /* Exact entries precede suffix entries; suffix entries are longest first. */
-static const struct natflow_dpi_static_domain natflow_dpi_static_domains[] = {
+static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domains[] = {
 	NATFLOW_DPI_STATIC_DOMAIN("youtu.be", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_YOUTUBE),
 	NATFLOW_DPI_STATIC_DOMAIN("p16-tiktokcdn-com.akamaized.net",
@@ -3559,96 +3564,114 @@ static int natflow_dpi_app_catalog_validate(void)
 	return 0;
 }
 
-static bool natflow_dpi_static_domain_matches(
-    const struct natflow_dpi_static_domain *domain,
-    const unsigned char *host, unsigned int host_len)
-{
-	unsigned int offset;
+/* Exact names spread across buckets even when they share a parent. Only
+ * suffix rules use the last two labels. Both indices are one-based.
+ */
+#define DOMAIN_HASH_BITS 10
+static u16 exact_heads[1U << DOMAIN_HASH_BITS] __ro_after_init;
+static u16 suffix_heads[1U << DOMAIN_HASH_BITS] __ro_after_init;
 
-	if (host_len < domain->host_len)
-		return false;
-	offset = host_len - domain->host_len;
-	if (offset && (domain->kind == NATFLOW_DPI_DOMAIN_EXACT ||
-	               host[offset - 1] != '.'))
-		return false;
-	return memcmp(host + offset, domain->host, domain->host_len) == 0;
+/* Sample the two ends without assuming alignment or a trailing NUL.
+ * A bucket hit still requires comparing the entire rule.
+ */
+static __always_inline unsigned int domain_bucket(const unsigned char *host, unsigned int len)
+{
+	u32 first, last;
+
+	if (len < sizeof(first))
+		return len;
+	memcpy(&first, host, sizeof(first));
+	memcpy(&last, host + len - sizeof(last), sizeof(last));
+	return hash_32(first + 31 * last + len, DOMAIN_HASH_BITS);
 }
 
-/* Every matching suffix shares the last two labels with the query. This
- * index only narrows the search. The full name and label checks still apply.
- * One-based indices keep zero as the end of each immutable chain.
- */
-static u16 domain_heads[256];
-static u16 domain_next[ARRAY_SIZE(natflow_dpi_static_domains)];
-
-static unsigned int domain_bucket(const unsigned char *host, unsigned int len)
+static __always_inline unsigned int suffix_bucket(const unsigned char *host, unsigned int len)
 {
-	unsigned int start = len, dots = 0;
+	unsigned int start = len;
 
-	while (start) {
-		if (host[start - 1] == '.' && ++dots == 2)
-			break;
+	/* Skip the final label, its separator and the preceding label. */
+	while (start && host[start - 1] != '.')
 		start--;
+	if (start)
+		start--;
+	while (start && host[start - 1] != '.')
+		start--;
+	return domain_bucket(host + start, len - start);
+}
+
+static const struct natflow_dpi_static_domain *
+domain_lookup(const unsigned char *host, unsigned int len)
+{
+	const struct natflow_dpi_static_domain *rule;
+	unsigned int i, offset;
+
+	for (i = exact_heads[domain_bucket(host, len)]; i; i = rule->next) {
+		rule = &natflow_dpi_static_domains[i - 1];
+		if (rule->host_len == len && !memcmp(host, rule->host, len))
+			return rule;
 	}
-	return jhash(host + start, len - start, 0) % ARRAY_SIZE(domain_heads);
+
+	for (i = suffix_heads[suffix_bucket(host, len)]; i; i = rule->next) {
+		rule = &natflow_dpi_static_domains[i - 1];
+		if (rule->host_len > len)
+			continue;
+		offset = len - rule->host_len;
+		if (offset && host[offset - 1] != '.')
+			continue;
+		if (!memcmp(host + offset, rule->host, rule->host_len))
+			return rule;
+	}
+	return NULL;
+}
+
+static u32 natflow_dpi_match_host(const unsigned char *host, unsigned int host_len)
+{
+	const struct natflow_dpi_static_domain *rule = domain_lookup(host, host_len);
+
+	return rule ? rule->app_id : 0;
 }
 
 static int __init natflow_dpi_static_domain_catalog_init(void)
 {
-	unsigned int i;
-	unsigned int j;
-	bool suffix_seen = false;
-	unsigned int previous_suffix_len = ~0U;
 	unsigned char normalized[NATFLOW_DPI_HOST_MAX_LEN + 1];
+	unsigned int i, previous_suffix_len = 0;
+	bool exact_seen = false;
 
+	BUILD_BUG_ON(NATFLOW_DPI_HOST_MAX_LEN > U8_MAX);
 	BUILD_BUG_ON(ARRAY_SIZE(natflow_dpi_static_domains) > U16_MAX);
-	for (i = 0; i < ARRAY_SIZE(natflow_dpi_static_domains); i++) {
-		const struct natflow_dpi_static_domain *domain =
-			    &natflow_dpi_static_domains[i];
-		const struct natflow_dpi_app_meta *app = natflow_dpi_app_by_id(domain->app_id);
 
-		if (!domain->host || domain->host_len == 0 ||
-		        domain->host_len > NATFLOW_DPI_HOST_MAX_LEN ||
-		        natflow_l7_copy_host_tolower(normalized, (const unsigned char *)domain->host,
-		                                     domain->host_len, 0) != domain->host_len ||
-		        memcmp(normalized, domain->host, domain->host_len) ||
-		        !app || app->proto)
-			return -EINVAL;
-		if (domain->kind == NATFLOW_DPI_DOMAIN_SUFFIX) {
-			suffix_seen = true;
-			if (domain->host_len > previous_suffix_len ||
-			        !memchr(domain->host, '.', domain->host_len))
-				return -EINVAL;
-			previous_suffix_len = domain->host_len;
-		} else if (domain->kind != NATFLOW_DPI_DOMAIN_EXACT || suffix_seen) {
-			return -EINVAL;
-		}
-	}
-	/* Prepend in reverse to preserve exact and longest-suffix priority. */
+	/* Prepend in reverse so the longest suffix wins in each bucket. */
 	for (i = ARRAY_SIZE(natflow_dpi_static_domains); i; i--) {
-		const struct natflow_dpi_static_domain *domain = &natflow_dpi_static_domains[i - 1];
-		unsigned int bucket = domain_bucket((const unsigned char *)domain->host, domain->host_len);
+		struct natflow_dpi_static_domain *rule = &natflow_dpi_static_domains[i - 1];
+		const struct natflow_dpi_app_meta *app = natflow_dpi_app_by_id(rule->app_id);
+		const unsigned char *host = (const unsigned char *)rule->host;
+		unsigned int len = rule->host_len;
+		const struct natflow_dpi_static_domain *hit;
+		u16 *head;
 
-		for (j = domain_heads[bucket]; j; j = domain_next[j - 1]) {
-			if (!strcmp(domain->host, natflow_dpi_static_domains[j - 1].host))
+		if (!host || !len || len > NATFLOW_DPI_HOST_MAX_LEN ||
+		        natflow_l7_copy_host_tolower(normalized, host, len, 0) != len ||
+		        memcmp(normalized, host, len) || !app || app->proto)
+			return -EINVAL;
+
+		if (rule->kind == NATFLOW_DPI_DOMAIN_SUFFIX) {
+			if (exact_seen || len < previous_suffix_len || !memchr(host, '.', len))
 				return -EINVAL;
+			previous_suffix_len = len;
+			head = &suffix_heads[suffix_bucket(host, len)];
+		} else if (rule->kind == NATFLOW_DPI_DOMAIN_EXACT) {
+			exact_seen = true;
+			head = &exact_heads[domain_bucket(host, len)];
+		} else {
+			return -EINVAL;
 		}
-		domain_next[i - 1] = domain_heads[bucket];
-		domain_heads[bucket] = i;
-	}
-	return 0;
-}
 
-static u32 natflow_dpi_match_host(const unsigned char *host,
-                                  unsigned int host_len)
-{
-	unsigned int i;
-
-	for (i = domain_heads[domain_bucket(host, host_len)]; i; i = domain_next[i - 1]) {
-		const struct natflow_dpi_static_domain *domain = &natflow_dpi_static_domains[i - 1];
-
-		if (natflow_dpi_static_domain_matches(domain, host, host_len))
-			return domain->app_id;
+		/* Reject duplicate names across both kinds, but allow a parent suffix. */
+		hit = domain_lookup(host, len);
+		if (hit && hit->host_len == len)
+			return -EINVAL;
+		rule->next = *head;
+		*head = i;
 	}
 	return 0;
 }
