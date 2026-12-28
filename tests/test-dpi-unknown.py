@@ -111,12 +111,12 @@ with tempfile.TemporaryDirectory() as directory:
 
     # Rows hidden from the report still disqualify a reused original tuple.
     log.write_text(url(5, "new.invalid"))
-    for other in (live(5, dpi_state="matched", app_id=1), live(5, dpi_state="pending"),
+    for other in (live(5, expired=True), live(5, dpi_state="matched", app_id=1), live(5, dpi_state="pending"),
                   live(5, dpi_state="untracked"), live(5, user_ip=None),
                   live(5, upload_dir=None), live(5, reply={"bytes": None})):
         raw.write_text(json.dumps({"connections": [other]}))
         result = run(*opts, "--min-bytes", "1", "--user", client)
-        assert result["meta"]["live_skipped"] == int(other["dpi_state"] == "unknown")
+        assert result["meta"]["live_skipped"] == int(other["dpi_state"] == "unknown" and not other.get("expired"))
         assert result["meta"]["qualifying"] == 1
         sample, = result["connections"]
         assert sample["scope"] == "closed" and sample["log_evidence"] == "ambiguous"

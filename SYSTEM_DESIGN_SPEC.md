@@ -508,7 +508,7 @@ simple QoS 是首个 userinfo hotplug consumer：
 
 - 连接列表、用户列表和 `userinfo_kickall()` 共用 `natflow_ct_scan`。每批在 RCU 读侧临界区内通过桶锁与扩缩容同步。Linux 4.5 起使用 `nf_conntrack_lock()` 协议（`NATFLOW_HAVE_NF_CONNTRACK_LOCK_FN`），更早版本直接取得分桶锁或全局锁。
 - Linux 4.7 起在同一把桶锁下取全局表地址和桶数，扩缩容通过 `synchronize_net()` 延迟释放旧表。4.7 以前的每网络命名空间表可能立即释放，因此逐桶加锁复核范围并复制桶头。两种路径都在释放桶锁后遍历节点。批次间只保存桶号，扩缩容可能导致漏扫或重复，不保证同一时点的全表视图。
-- 三个入口通过 `natflow_ct_scan_get()` 取得非零引用后复核 `IPS_CONFIRMED`，防止 RCU 遍历中槽位复用后访问未确认对象。`refcount_t` 分支补 acquire 屏障，旧 `atomic_inc_not_zero()` 成功时已有序。只处理 original 方向，确认后通过读屏障再访问超时和扩展，内核提供 `nf_ct_is_expired()` 时过滤过期项。过滤分支释放已取引用，成功时交给调用方释放。
+- 三个入口通过 `natflow_ct_scan_get_entry()` 或其 `natflow_ct_scan_get()` 封装 取得非零引用后复核 `IPS_CONFIRMED`，防止 RCU 遍历中槽位复用后访问未确认对象。`refcount_t` 分支补 acquire 屏障，旧 `atomic_inc_not_zero()` 成功时已有序。只处理 original 方向，确认后通过读屏障再访问超时和扩展，内核提供 `nf_ct_is_expired()` 时，默认过滤过期项。仅统计模式传入过期标志指针，由扫描函数一次判断，原方向的过期项继续持有同一引用。过滤分支释放已取引用，成功时交给调用方释放。
 - 连接列表跳过 fakeuser (`IPS_NATFLOW_USER`) 和 NATCAP peer (`IPS_NATCAP_PEER`)。用户列表与用户 `kickall` 只处理 fakeuser。
 - 输出类似 `/proc/net/nf_conntrack` 的文本，包括 l3/l4、超时、tuple、协议私有状态、acct、`[UNREPLIED]`、`[ASSURED]`、mark、use 等。
 - 默认输出不变。开启扩展格式后，在 `use=` 前输出 `user_ip=%s upload_dir=%c app_id=%u category_id=%u dpi_state=%s`。当且仅当状态为 `unknown`，在 `user_ip` 前再输出 [`dpi_end=%s dpi_miss=%s dpi_reason=%s`](#dpi-unknown)，有 UDP/443 或 UDP/7844 细分诊断时紧随 `dpi_quic=%s`。行长上界额外计入最长诊断名称、最长 IP 文本、方向、两个十进制 u32、最长状态名、字段名和分隔符。
@@ -519,7 +519,7 @@ simple QoS 是首个 userinfo hotplug consumer：
 
 写命令：
 
-- `dpi=1` 和 `dpi=0` 选择当前 open 的扩展或默认格式。输入按行解析，值非法返回 `-EINVAL`，未编译 `CONFIG_NATFLOW_DPI` 时开启返回 `-EOPNOTSUPP`。格式与扫描游标共用 `user->lock`。从开始扫描到返回 EOF 期间更改格式返回 `-EBUSY`，重复选择当前格式成功。EOF 重置游标并保留格式，独立 open 互不影响。
+- `dpi=0`、`dpi=1`、`dpi=usage` 分别选择当前 open 的默认、DPI 和流量统计格式。统计格式保留 DPI 常规行，并对 `init_net` 中已超时未摘链的 TCP/UDP 业务连接增加 `expired=1` 行标志。仍跳过 fakeuser 和 NATCAP peer，不主动回收连接。输入按行解析，值非法返回 `-EINVAL`，未编译 `CONFIG_NATFLOW_DPI` 时开启返回 `-EOPNOTSUPP`。格式与扫描游标共用 `user->lock`。从开始扫描到返回 EOF 期间更改格式返回 `-EBUSY`，重复选择当前格式成功。EOF 重置游标并保留格式，独立 open 互不影响。
 - 精确命令 `kickall` 要求调用者在 `init_net` 所属 user namespace
   中具有 `CAP_NET_ADMIN`，否则返回 `-EPERM`。
 - `kickall` 通过 conntrack core cleanup iterator 同步删除 `init_net` 中除
@@ -573,8 +573,7 @@ X-WRT 的 `999-Z-0400-netfilter-conntrack-unlink-callback.patch` 为 6.18 和 7.
 4. 摘链时分别读取双向 64 位包数和字节数，各字段独立原子采样。接受在途包和硬件
    回写在采样后更新计数造成的尾量遗漏，最终释放时不补差。外部清零、超过软件补账窗口
    或提前删除导致未回写的流量也无法恢复。注销本身不触发存活连接的结算。
-5. 连接快照会过滤已超时条目，内核仍可能等到查找或 GC 才实际摘链。此间流量仍在
-   conntrack 内，尚未进入历史。直接相加当前快照和历史不能保证连续或原子一致。
+5. 到期时计数仍在 conntrack 内，查找或 GC 摘链后才进入历史。`dpi=usage` 读取待结算计数，普通查询继续忽略过期项。若读取对应历史桶后、读取连接桶前摘链，本轮仍可能少计。
 
 **诊断接口** 读取 `/dev/natflow_dpi_ctl` 时，原有字段之后追加 `ct_final`。
 编译或运行时无兼容接口为 `unsupported`，回调被占用为 `busy`，注册成功为 `ready`。
@@ -761,11 +760,12 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 [X-WRT 配套包](README.md#dpi-xwrt)把识别库、采集命令与配置服务分开。`kmod-natflow-dpi-lib` 依赖主模块，S95 服务加载并在内存文件系统中保留当前库。`reload` 只替换识别库，失败时尝试恢复旧库并返回失败，磁盘软件包须另行回退。`natflow-auth` 在用户和区域初始化后应用 `natflow.dpi.enabled`、`history_enabled` 和 `history_capacity`。服务根据 `history_available` 判断能否写历史控制命令，关闭识别或停止服务时暂停历史，重载不清表，不调整已分配表的容量。该联动由 init 脚本实现，内核的 `enable` 和 `history_enable` 仍可独立控制。LuCI 的应用识别页面只需在刷新时执行一次 `natflow-dpi-usage --raw`，不占用 DPI 事件队列。
 
 - 控制口提供 `library_generation` 时，工具每轮读取一次只读目录。检查 ID 递增、名称、条目数后，历史和当前连接共用同一名称表。旧版控制口缺少该字段时使用内置名称。JSON 的 `meta` 附带识别库状态。
-- 每轮读取 DPI 控制状态，历史表已分配时读取一次历史（含暂停的表），随后在同一连接 fd 选择 `dpi=1` 并读到首个 EOF，最后重新打开控制口复核识别库代次、目录修订号以及历史可用性、代次、分配和启用状态。变化或 `ESTALE` 导致整轮重采，最多 3 轮。各轮共享约 30 秒的单调时钟预算，在读写系统调用之间检查。
+- 每轮读取 DPI 控制状态，历史表已分配时读取一次历史（含暂停的表），历史启用时在连接 fd 上选择 `dpi=usage`，旧主模块返回 `EINVAL` 时回退 `dpi=1`。历史未启用时直接选择 `dpi=1`。同一 fd 读到首个 EOF，最后重新打开控制口复核识别库代次、目录修订号以及历史可用性、代次、分配和启用状态。变化或 `ESTALE` 导致整轮重采，最多 3 轮。各轮共享约 30 秒的单调时钟预算，在读写系统调用之间检查。
 - 64 KiB 缓冲按换行分割，跨 read 保留未完成行。`EINTR` 和 `EAGAIN` 在同一 fd 重试，写操作遇到 `EAGAIN` 重发完整命令。缺失必需字段、只有一组计数、记录截断或数值越界使本轮失败。输出从采集、复核和所需汇总全部成功后开始。
-- 汇总模式的用户应用表按 16 字节二进制地址、地址族、u32 应用 ID、分类状态索引，按需扩容。每个值分别保存历史和当前连接的五项 u64 统计。新连接行贡献一个当前连接，历史行取 `connections`，累计溢出报错。跳过 `untracked`、无用户、无方向、无计数的连接。保留 ID 为 0 的 `unknown` 和 `pending` 两组。全局结算和历史溢出计数不参与分组。
+- 汇总模式的用户应用表按 16 字节二进制地址、地址族、u32 应用 ID、分类状态索引，按需扩容。每个值分别保存历史、当前、待结算的五项 u64 统计。`expired=1` 行贡献一条 `settling`，其余连接行贡献一条 `live`，历史行取 `connections`，累计溢出报错。跳过 `untracked`、无用户、无方向、无计数的连接。保留 ID 为 0 的 `unknown` 和 `pending` 两组。全局结算和历史溢出计数不参与分组。
 - 汇总时先按可选的地址和应用筛选，再从所有命中分组按应用及状态生成合计。两表各自按双向总字节数降序，同值按应用 ID、状态、地址族、地址升序。`--top` 仅限制输出。内存随分组数增长，不保存整张连接表。
 - [`--raw`](README.md#dpi-raw) 共用采集和重试流程，跳过分组和排序。按扫描顺序每 128 行分配一块，暂存筛选后的二进制记录。内存随输出行数增长。复核通过后一次输出 `meta/history/connections`，重试时释放本轮全部记录。历史沿用已结算的用户应用行，连接保留原始和应答两个方向、计数和上传方向，未纳入汇总的连接仍可查，缺失值用 `null`。未知连接只透传内核提供的诊断字段，兼容无字段、仅 `dpi_end/dpi_miss`、追加 `dpi_reason` 和可选 `dpi_quic` 的格式。其他状态、旧内核格式和汇总输出保持不变。原始输出不支持 `--top` 或 `--apps`。
+- 原始 `connections` 中待结算行带 `expired:true`，`meta.expired_rows` 单列过期数。缺失标记按未过期处理，禁止按剩余秒数推断。CLI 与 JS 汇总将可归属的待结算行按原方向规则计入 `total`，仅有待结算量时输出 `settling` 分项。前端连接索引及在线未知诊断排除过期行，关联日志时仍保留同元组冲突检查。
 - [前端示例](docs/examples/dpi-usage.mjs)每次刷新只解析一份全量响应。按用户建立连接引用索引，用 `BigInt` 计算各用户和全网的应用排行。后续按用户、应用、状态、协议筛选和分页均在本地完成。回归入口为 [test-dpi-usage.py](tests/test-dpi-usage.py)。
 
 <a id="sysctl"></a>

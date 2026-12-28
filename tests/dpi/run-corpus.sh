@@ -1062,10 +1062,17 @@ check_conntrack()
 	printf 'dpi=1\n' >&3
 	expect_plain_conntrack <"$CONNTRACK_CTL"
 	dd bs=1 count=1 <&3 >"$TMP_DIR/first" 2>/dev/null
+	if printf 'dpi=usage\n' >&3 2>/dev/null; then
+		fail "usage mode accepted during a short read"
+	fi
 	if printf 'dpi=0\n' >&3 2>/dev/null; then
 		fail "format changed during a short read"
 	fi
 	cat <&3 >>"$TMP_DIR/first"
+	printf 'dpi=usage\n' >&3
+	cat <&3 >"$TMP_DIR/usage-scan"
+	grep -q 'dpi_state=matched ' "$TMP_DIR/usage-scan" || fail "missing DPI usage rows"
+	printf 'dpi=1\n' >&3
 	awk '!/^ipv[46] .* user_ip=[^ ]+ upload_dir=[01-] app_id=[0-9]+ category_id=[0-9]+ dpi_state=[a-z]+ use=[0-9]+$/ { bad++ }
 		END { exit (NR < 4 || bad) }' "$TMP_DIR/first" ||
 		fail "incomplete extended conntrack rows after a short read"

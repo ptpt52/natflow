@@ -1262,8 +1262,7 @@ X-WRT 在 `target/linux/generic/` 下的 `hack-6.18/` 和 `hack-7.3/` 提供
 包括识别前已经记入该连接的流量。其他引用无需先释放。回调采样后才计入的在途包和
 软硬件回写量不再补录，已被外部清零的流量无法恢复。`untracked` 不参与结算。
 
-连接超时与摘链可能相隔一段时间。[连接快照](#conntrack)会跳过已超时的连接，
-内核在后续查找或垃圾回收时才可能将其摘链。期间直接相加快照与历史会暂时少算。
+连接超时与内核摘链之间可能相隔一段时间。普通[连接快照](#conntrack)会跳过已超时的连接。历史开启时，新版[汇总工具](#dpi-aggregate)会把已超时但仍挂在哈希表上的业务连接计入待结算流量。内核摘链后由历史表接续。
 
 关闭 DPI 后，已有分类状态的连接仍可结算。`events_clear` 和单独重载识别库均保留这些统计，重新加载 `natflow.ko` 后
 从零累计。各字段独立读取，并发结算时可能短暂不一致。
@@ -1379,6 +1378,8 @@ user_ip=198.18.0.2 upload_dir=1 app_id=4 category_id=4 dpi_state=matched
 
 `dpi=1` 只选择当前打开实例的显示格式，不会开启[全局 DPI 识别](#dpi)或消费事件。清空事件或关闭识别后，存活连接上已提交的结果仍可查到。快照反映逐条读取时的状态，快转发的包数和字节数可能延迟回写。
 
+`dpi=usage` 是流量统计专用格式。在 `dpi=1` 基础上额外返回已超时、仍在跟踪表中的 TCP/UDP 业务连接，并在这些行标记 `expired=1`。扫描不触发回收、续期或结算。`timeout` 按秒向下取整，有效连接的值也可能为 0，不能用它推断是否过期。
+
 独立打开的 fd 默认保持原格式。读到 EOF 后可继续使用同一格式，或写入 `dpi=0` 恢复默认格式。扫描途中切换格式返回 `EBUSY`，无效的 `dpi=` 值返回 `EINVAL`。未编译 DPI 时，`dpi=1` 返回 `EOPNOTSUPP`。
 
 <a id="dpi-xwrt"></a>
@@ -1459,19 +1460,19 @@ cc -std=c11 -O2 tools/natflow-dpi-usage.c -o /tmp/natflow-dpi-usage
 }
 ```
 
-- `history` 表示历史累计，`live` 表示当前可见连接，`total` 为两者之和。64 位计数使用十进制字符串。`app_id` 为数字，应用 ID 为 0 或找不到名称时，`app_name` 为 `null`。
+- `history` 表示历史累计，`live` 表示未超时连接。存在待结算数据时另有 `settling`，计数结构相同。`total` 汇总三部分，缺少 `settling` 时按零处理。文本输出保持原列，字节数与包数包含待结算量，`LIVE_CONN` 和 `HISTORY_CONN` 不含待结算条数。64 位计数使用十进制字符串。`app_id` 为数字，应用 ID 为 0 或找不到名称时，`app_name` 为 `null`。
 - `meta.history_mode` 为 `active` 时历史正在累计，`paused` 表示包含暂停前保留的数据，`disabled` 表示历史表未分配，`unavailable` 表示内核没有提供历史查询。后两种模式只合计当前连接。`meta` 也包含 DPI 的 `enable`、`catalog_revision` 和[历史表状态及溢出量](#dpi-history)。历史代次、插入失败次数、冲突链满次数和溢出计数均为十进制字符串。溢出量单列，无法分摊给具体用户或应用。
-- `meta.history_rows` 和 `meta.live_rows` 是原始输入行数。`meta.skipped` 按 `untracked`、`no_user`、`no_direction`、`no_acct` 的优先级记录跳过的当前连接，每条最多计一次。这些值均在筛选前统计。`user_app_groups` 和 `app_groups` 是筛选后、截取前的分组数，位于 `meta` 中。
+- `meta.history_rows` 和 `meta.live_rows` 分别为历史行数和未超时连接数。存在已超时行时，`meta.expired_rows` 单列其数量。`meta.skipped` 按 `untracked`、`no_user`、`no_direction`、`no_acct` 的优先级记录跳过的当前连接，每条最多计一次。这些值均在筛选前统计。`user_app_groups` 和 `app_groups` 是筛选后、截取前的分组数，位于 `meta` 中。
 
 **采集规则**
 
 每次刷新只需读取两张表。无摘链补丁的内核仍支持连接明细，此时只能汇总当前可见的连接。
 
 1. 先读完 `/dev/natflow_dpi_history`，按地址族、`ip`、`app_id`、`state` 建表。遇到 `ESTALE` 丢弃本轮结果并重新读取。
-2. 再通过 `dpi=1` 全量读一次连接表。用 `user_ip` 对应 `ip`，`dpi_state` 对应 `state`，按 `upload_dir` 将双向包数和字节数加到相同分组。为与历史口径一致，跳过 `untracked`、方向为 `-` 或缺少计数的连接。保留 `app_id=0` 的 `pending` 和 `unknown` 两组。
+2. 历史正在累计时用 `dpi=usage`，其余情况用 `dpi=1`，全量读一次连接表。旧主模块拒绝新命令并返回 `EINVAL` 时，在同一 fd 上回退到 `dpi=1`。用 `user_ip` 对应 `ip`，`dpi_state` 对应 `state`，按 `upload_dir` 将双向包数和字节数加到相同分组。为与历史口径一致，跳过 `untracked`、方向为 `-` 或缺少计数的连接。保留 `app_id=0` 的 `pending` 和 `unknown` 两组。
 3. 按用户查看各应用，或按应用和状态合计所有用户。每轮从空表重算，避免将上轮累计值再次相加。
 
-新版内核上，每轮额外读取一次小型应用目录，历史表和连接表各读至多一次。JSON 的 `meta` 同时包含识别库和目录字段。旧内核没有 `library_generation` 时，工具沿用内置名称。工具在采集前后复核历史代次、历史启用状态、识别库代次和目录修订号。遇到 `ESTALE` 或这些字段变化时丢弃本轮并重新采集，最多尝试 3 轮。两次读取之间摘链的连接、已超时但尚未摘链的连接可能暂时漏计。历史暂停、表满或快转发计数未及时回写也会影响结果。IP 被复用时历史会合并。该方式适合流量概览。
+新版内核上，每轮额外读取一次小型应用目录，历史表和连接表各读至多一次。JSON 的 `meta` 同时包含识别库和目录字段。旧内核没有 `library_generation` 时，工具沿用内置名称。工具在采集前后复核历史代次、历史启用状态、识别库代次和目录修订号。遇到 `ESTALE` 或这些字段变化时丢弃本轮并重新采集，最多尝试 3 轮。两张表并非同一时刻的快照。读过历史桶后、扫描到对应连接前发生摘链，本轮仍可能漏计，下次刷新可恢复。旧主模块回退时，超时到摘链期间仍可能少算。历史暂停、表满或快转发计数未及时回写也会影响结果。IP 被复用时历史会合并。该方式适合流量概览。
 
 大表可使用[读取工具](tools/natflow-conntrack-dump.c)，它会在同一 fd 上处理短读和 `EAGAIN`，读到首次 EOF 即结束。加 `--bench N` 可[测量完整读取耗时](tests/README.md#conntrack-export)。
 
@@ -1504,9 +1505,12 @@ const firstPage = rows.slice(0, 20);
 | `history` | 已结束连接的历史累计。每行含 `ip`、`app_id`、`app_name`、`state`、`connections` 及上传下载的字节数和包数。历史不可用或未分配时为空数组 |
 | `connections` | 每行是一条当前连接，含 `user_ip`、`app_id`、`app_name`、`category_id`、`dpi_state`、`upload_dir`、`family`（4 或 6）、`protocol`（IP 协议号）、`timeout`（剩余秒数）、`transport_state`（如 TCP 状态）、`assured`、`unreplied`、`mark` 以及 `original` 和 `reply` 两个方向 |
 | `connections[].original` 和 `connections[].reply` | 各含 `src`、`dst`、`sport`、`dport`、`packets`、`bytes`。`upload_dir=0` 表示原方向上传，`1` 表示应答方向上传。DNAT 场景下需按 `user_ip` 筛选用户 |
+| `connections[].expired` | 仅已超时待摘链时输出 `true`。保留在原始连接数组中，用于累计流量。当前连接数、明细筛选和在线未知连接诊断排除这些行 |
 | `connections[].dpi_quic` | 可选的 [UDP/443 和 UDP/7844 解析诊断](#dpi-quic)，仅细分 `unknown` 且 `dpi_reason=no_evidence` 的连接 |
 | `connections[].dpi_hint` | 可选的[协议或服务提示](#dpi-hint)。仅在未知连接满足条件时出现，保留原有 `app_id=0`、`dpi_state=unknown` 和诊断字段 |
 | `meta` | 同上文的历史状态和筛选前行数，省略 `skipped`、`user_app_groups` 和 `app_groups` |
+
+部署时同步更新 `natflow.ko`、`natflow-dpi-usage` 和前端 `dpi-usage.js`。只更新识别库不会改变连接导出。新前端兼容缺少 `expired` 的旧数据。
 
 原始数据保留未跟踪、缺少用户、方向或计数的连接。缺失值为 `null`，64 位计数为十进制字符串，零值为 `"0"`。[示例代码](docs/examples/dpi-usage.mjs)用 `BigInt` 累加，沿用 `--json` 的统计口径，按上传加下载的总字节数降序排列。明细仍可查看未纳入排行的连接，例如 `view.selectConnections({ ip: null })` 可列出未关联用户的连接。`state` 可区分 `app_id=0` 的不同状态。
 

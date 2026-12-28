@@ -167,7 +167,8 @@ def read_closed(text, meta):
 def read_live(data, meta, include_all=False):
     meta["live_skipped"] = 0
     for r in data["connections"]:
-        unknown = r["dpi_state"] == "unknown"
+        # Expired tuples can still make URL attribution ambiguous, but are no longer live.
+        unknown = not r.get("expired") and r["dpi_state"] == "unknown"
         if not unknown and not include_all:
             continue
         if unknown and r["app_id"] != 0:

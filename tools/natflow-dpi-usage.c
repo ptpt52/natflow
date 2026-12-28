@@ -76,7 +76,7 @@ struct connection {
 	uint16_t family;
 	uint8_t protocol, addresses, end, miss, reason, quic;
 	int8_t upload;
-	bool accounted, ports, has_mark, assured, unreplied;
+	bool accounted, ports, has_mark, assured, unreplied, expired;
 };
 
 /* Keep binary rows in scan order until the generation check succeeds. */
@@ -98,9 +98,11 @@ struct raw_table {
 	struct raw_block *head, *tail;
 };
 
+enum usage_source { USAGE_HISTORY, USAGE_LIVE, USAGE_SETTLING };
+
 struct row {
 	struct key key;
-	struct counters history, live;
+	struct counters history, live, settling;
 };
 
 struct table {
@@ -131,7 +133,7 @@ struct report {
 	struct table users, apps;
 	struct raw_table history, connections;
 	struct control ctl;
-	size_t history_rows, live_rows;
+	size_t history_rows, live_rows, expired_rows;
 	size_t untracked, no_user, no_direction, no_acct;
 };
 
@@ -284,9 +286,11 @@ static int grow(struct table *table)
 	return 0;
 }
 
-static int add(struct table *table, const struct key *key, const struct counters *counts, bool live)
+static int add(struct table *table, const struct key *key, const struct counters *counts,
+               enum usage_source source)
 {
 	struct row *r;
+	struct counters *dst;
 	unsigned int i;
 
 	if (table->used >= table->size - table->size / 4 && grow(table))
@@ -296,10 +300,11 @@ static int add(struct table *table, const struct key *key, const struct counters
 		r->key = *key;
 		table->used++;
 	}
+	dst = source == USAGE_HISTORY ? &r->history : source == USAGE_LIVE ? &r->live : &r->settling;
 	for (i = 0; i < METRICS; i++) {
-		if (counts->v[i] > UINT64_MAX - r->history.v[i] - r->live.v[i])
+		if (counts->v[i] > UINT64_MAX - r->history.v[i] - r->live.v[i] - r->settling.v[i])
 			return -EOVERFLOW;
-		(live ? &r->live : &r->history)->v[i] += counts->v[i];
+		dst->v[i] += counts->v[i];
 	}
 	return 0;
 }
@@ -315,9 +320,11 @@ static int aggregate(struct report *report)
 
 		if (!key.state)
 			continue;
-		ret = add(&report->apps, &key, &r->history, false);
+		ret = add(&report->apps, &key, &r->history, USAGE_HISTORY);
 		if (!ret)
-			ret = add(&report->apps, &key, &r->live, true);
+			ret = add(&report->apps, &key, &r->live, USAGE_LIVE);
+		if (!ret && r->settling.v[CONNECTIONS])
+			ret = add(&report->apps, &key, &r->settling, USAGE_SETTLING);
 		if (ret)
 			return ret;
 	}
@@ -490,7 +497,11 @@ static int traffic_line(char *line, struct report *report, bool live)
 		else if (!strcmp(token, live ? "dpi_state" : "state"))
 			field = &state;
 		else if (live) {
-			if (!strcmp(token, "upload_dir")) {
+			if (!strcmp(token, "expired")) {
+				if (conn.expired || strcmp(value, "1"))
+					return -EPROTO;
+				conn.expired = true;
+			} else if (!strcmp(token, "upload_dir")) {
 				field = &dir;
 			} else if (!strcmp(token, "packets")) {
 				if (np == 2 || np != nb || !number(value, &conn.packets[np], 10))
@@ -555,7 +566,10 @@ static int traffic_line(char *line, struct report *report, bool live)
 	if (live) {
 		unsigned int up;
 
-		report->live_rows++;
+		if (conn.expired)
+			report->expired_rows++;
+		else
+			report->live_rows++;
 		if (!dir || (strcmp(dir, "0") && strcmp(dir, "1") && strcmp(dir, "-")) ||
 		        np != nb || (np && np != 2))
 			return -EPROTO;
@@ -621,7 +635,8 @@ static int traffic_line(char *line, struct report *report, bool live)
 	if (opt.raw)
 		return live ? append_raw(&report->connections, &key, NULL, &conn) :
 		       append_raw(&report->history, &key, &c, NULL);
-	return add(&report->users, &key, &c, live);
+	return add(&report->users, &key, &c, !live ? USAGE_HISTORY :
+	           conn.expired ? USAGE_SETTLING : USAGE_LIVE);
 }
 
 static time_t deadline;
@@ -637,18 +652,18 @@ static int check_time(void)
 	return now.tv_sec >= deadline ? -ETIMEDOUT : 0;
 }
 
-static int select_dpi(int fd)
+static int select_dpi(int fd, bool usage)
 {
-	static const char cmd[] = "dpi=1\n";
-	size_t off = 0;
+	const char *cmd = usage ? "dpi=usage\n" : "dpi=1\n";
+	size_t off = 0, len = strlen(cmd);
 
-	while (off < sizeof(cmd) - 1) {
+	while (off < len) {
 		ssize_t n;
 		int ret = check_time();
 
 		if (ret)
 			return ret;
-		n = write(fd, cmd + off, sizeof(cmd) - 1 - off);
+		n = write(fd, cmd + off, len - off);
 		if (n > 0)
 			off += n;
 		else if (n < 0 && errno == EAGAIN)
@@ -669,7 +684,10 @@ static int read_table(enum device which, struct report *report)
 	fd = open(paths[which], (current ? O_RDWR : O_RDONLY) | O_CLOEXEC);
 	if (fd < 0)
 		return -errno;
-	ret = current ? select_dpi(fd) : 0;
+	/* Older drivers discard the rejected command before returning EINVAL. */
+	ret = current ? select_dpi(fd, report->ctl.v[ACTIVE]) : 0;
+	if (current && ret == -EINVAL && report->ctl.v[ACTIVE])
+		ret = select_dpi(fd, false);
 	while (!ret) {
 		char *p = buf, *end, *nl;
 		ssize_t n;
@@ -795,7 +813,7 @@ static int collect(struct report *report, const char **source)
 
 static uint64_t total(const struct row *r, unsigned int i)
 {
-	return r->history.v[i] + r->live.v[i];
+	return r->history.v[i] + r->live.v[i] + r->settling.v[i];
 }
 
 /* Compare up + down as a 65-bit value. Break ties independent of hash order. */
@@ -853,6 +871,8 @@ static void print_meta(const struct report *r)
 			printf(",\"%s\":%" PRIu64, fields[i], v[i]);
 	}
 	printf(",\"history_rows\":%zu,\"live_rows\":%zu", r->history_rows, r->live_rows);
+	if (r->expired_rows)
+		printf(",\"expired_rows\":%zu", r->expired_rows);
 	if (opt.raw) {
 		putchar('}');
 		return;
@@ -944,6 +964,8 @@ static void print_connection(const struct connection *conn)
 	const char *hint = connection_hint(conn);
 	unsigned int i;
 
+	if (conn->expired)
+		printf(",\"expired\":true");
 	if (conn->end)
 		printf(",\"dpi_end\":\"%s\",\"dpi_miss\":\"%s\"",
 		       end_labels[conn->end], miss_labels[conn->miss]);
@@ -1055,6 +1077,8 @@ static void print_row(const struct row *r)
 	printf(",\"state\":\"%s\"", state);
 	print_counters("history", r, &r->history);
 	print_counters("live", r, &r->live);
+	if (r->settling.v[CONNECTIONS])
+		print_counters("settling", r, &r->settling);
 	print_counters("total", r, NULL);
 	putchar('}');
 }

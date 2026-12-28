@@ -27,7 +27,7 @@ ssize_t __real_read(int, void *, size_t);
 int __real_close(int);
 static int current = -1, history = -1, at_eof;
 static unsigned catalogs, controls, histories, scans, written, reads;
-static const char select_dpi[] = "dpi=1\n";
+static const char *select_dpi;
 
 static int mode(const char *s) { return !strcmp(getenv("MODE"), s); }
 
@@ -56,6 +56,7 @@ int __wrap_open(const char *path, int flags, ...)
         assert((flags & O_ACCMODE) == O_RDWR);
         scans++;
         assert(scans <= histories || mode("nohistory"));
+        select_dpi = mode("nohistory") || mode("paused") ? "dpi=1\n" : "dpi=usage\n";
         file = "current";
     }
     fd = __real_open(file, O_RDONLY);
@@ -68,8 +69,13 @@ int __wrap_open(const char *path, int flags, ...)
 ssize_t __wrap_write(int fd, const void *buf, size_t n)
 {
     static int writes;
-    assert(fd == current && n == sizeof(select_dpi) - 1 - written);
+    assert(fd == current && n == strlen(select_dpi) - written);
     assert(!memcmp(select_dpi + written, buf, n));
+    if (mode("legacy") && !strcmp(select_dpi, "dpi=usage\n")) {
+        select_dpi = "dpi=1\n";
+        errno = EINVAL;
+        return -1;
+    }
     if (mode("unsupported")) { errno = EOPNOTSUPP; return -1; }
     if (mode("short")) {
         writes++;
@@ -85,7 +91,7 @@ ssize_t __wrap_read(int fd, void *buf, size_t n)
 {
     ssize_t ret;
     assert(!at_eof);
-    if (fd == current) assert(written == sizeof(select_dpi) - 1);
+    if (fd == current) assert(written == strlen(select_dpi));
     reads++;
     if (fd == current && mode("timeout")) { errno = EAGAIN; return -1; }
     if (fd == history && reads == 2 && mode("stale") && histories == 1) {
@@ -528,7 +534,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run("--raw", mode="nohistory")["history"] == []
     paused = ctl.replace("history_enable=1", "history_enable=0")
     data("", h, paused)
-    assert run()["meta"]["history_mode"] == "paused" and run()["apps"][0]["total"]["connections"] == "5"
+    paused_report = run(mode="paused")
+    assert paused_report["meta"]["history_mode"] == "paused" and paused_report["apps"][0]["total"]["connections"] == "5"
     data("", h, paused.replace("allocated=1", "allocated=0"))
     out = run(mode="nohistory")
     assert out["meta"]["history_mode"] == "disabled" and out["apps"] == out["user_apps"] == []
@@ -543,6 +550,52 @@ with tempfile.TemporaryDirectory() as tmp:
         run(mode=mode, code=1)
         run("--raw", mode=mode, code=1)
     print("PASS history modes, stale reads, generation switch, bounded retries and errors")
+
+    # A sub-second live timeout also prints 0. Only an explicit marker means expired.
+    last = live.replace("6 30 ", "6 0 ")
+    expired = last.replace("user_ip=", "expired=1 user_ip=")
+    data(last, h)
+    initial = run()
+    assert run(mode="legacy") == initial
+    assert "expired" not in run("--raw", mode="legacy")["connections"][0]
+    data(expired, h)
+    waiting = run(mode="short")
+    row = waiting["apps"][0]
+    assert row["total"] == initial["apps"][0]["total"]
+    assert row["settling"] == initial["apps"][0]["live"]
+    assert row["live"]["connections"] == "0" and row["history"]["connections"] == "5"
+    assert waiting["meta"]["expired_rows"] == 1 and waiting["meta"]["live_rows"] == 0
+    data("", h.replace("connections=5", "connections=6").replace("upload_bytes=100", "upload_bytes=150")
+         .replace("download_bytes=70", "download_bytes=110").replace("upload_packets=7", "upload_packets=19")
+         .replace("download_packets=8", "download_packets=19"))
+    assert run()["apps"][0]["total"] == row["total"]
+    data(last + expired, h)
+    mixed = run()
+    raw = run("--raw", mode="short")
+    assert len(raw["connections"]) == 2 and raw["connections"][1]["expired"] is True
+    assert raw["meta"]["live_rows"] == 1 and raw["meta"]["expired_rows"] == 1
+    if shutil.which("node"):
+        script = f"""
+            import {{ createUsageViews }} from {json.dumps(example)};
+            import assert from 'node:assert/strict';
+            import {{ readFileSync }} from 'node:fs';
+            const raw = JSON.parse(readFileSync(0, 'utf8'));
+            const view = createUsageViews(raw);
+            assert.deepEqual(view.connections, [raw.connections[0]]);
+            assert.deepEqual(view.selectConnections({{ip: "{ipv4}"}}), view.connections);
+            assert.equal(view.selectConnections({{protocol: 6}}).length, 1);
+            console.log(JSON.stringify([view.apps, view.userApps.get("{ipv4}")]));
+        """
+        grouped = json.loads(subprocess.check_output(["node", "--input-type=module", "-e", script],
+                                                    input=json.dumps(raw), text=True))
+        assert grouped == [mixed["apps"], mixed["user_apps"]]
+    for marker in ("expired=0", "expired=1 expired=1"):
+        data(expired.replace("expired=1", marker))
+        run(code=1)
+        run("--raw", code=1)
+    data(last + expired, history(ipv4, 4097, 2**64 - 80))
+    run(code=1)
+    print("PASS usage-only expiry, fallback, settlement totals and active connection filters")
 
     max64 = 2**64 - 1
     data(current(ipv4, 4294967295, max64, max64) + current(ipv6, 1, max64, 0))

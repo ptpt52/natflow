@@ -1,6 +1,7 @@
 // Call once per --raw response. Every view uses the same local snapshot.
-export function createUsageViews({ meta, history, connections }) {
+export function createUsageViews({ meta, history, connections: scanned }) {
 	const metrics = ['connections', 'upload_bytes', 'download_bytes', 'upload_packets', 'download_packets'];
+	const connections = [];
 	const users = new Map(), apps = new Map();
 	const userApps = new Map(), userConnections = new Map();
 	const zero = () => Object.fromEntries(metrics.map(k => [k, 0n]));
@@ -18,6 +19,8 @@ export function createUsageViews({ meta, history, connections }) {
 			row = { ip, app_id: app.app_id, app_name: app.app_name, state, history: zero(), live: zero() };
 			users.set(key, row);
 		}
+		if (!row[source])
+			row[source] = zero();
 		for (const k of metrics)
 			row[source][k] += BigInt(counters[k]);
 	}
@@ -25,15 +28,18 @@ export function createUsageViews({ meta, history, connections }) {
 	for (const row of history)
 		add(row.ip, row, row.state, 'history', row);
 
-	for (const c of connections) {
-		append(userConnections, c.user_ip, c);
+	for (const c of scanned) {
+		if (!c.expired) {
+			connections.push(c);
+			append(userConnections, c.user_ip, c);
+		}
 		if (c.dpi_state === 'untracked' || c.user_ip == null || c.upload_dir == null)
 			continue;
 		const up = c.upload_dir === 0 ? c.original : c.reply;
 		const down = c.upload_dir === 0 ? c.reply : c.original;
 		if (up.bytes == null || down.bytes == null || up.packets == null || down.packets == null)
 			continue;
-		add(c.user_ip, c, c.dpi_state, 'live', {
+		add(c.user_ip, c, c.dpi_state, c.expired ? 'settling' : 'live', {
 			connections: 1, upload_bytes: up.bytes, download_bytes: down.bytes,
 			upload_packets: up.packets, download_packets: down.packets
 		});
@@ -46,16 +52,22 @@ export function createUsageViews({ meta, history, connections }) {
 		if (!apps.has(key))
 			apps.set(key, { app_id, app_name, state, history: zero(), live: zero() });
 		const app = apps.get(key);
+		if (row.settling && !app.settling)
+			app.settling = zero();
 		for (const k of metrics) {
 			app.history[k] += row.history[k];
 			app.live[k] += row.live[k];
+			if (row.settling)
+				app.settling[k] += row.settling[k];
 		}
 	}
 
 	function finish(row) {
 		row.total = {};
 		for (const k of metrics) {
-			row.total[k] = String(row.history[k] + row.live[k]);
+			row.total[k] = String(row.history[k] + row.live[k] + (row.settling?.[k] ?? 0n));
+			if (row.settling)
+				row.settling[k] = String(row.settling[k]);
 			row.history[k] = String(row.history[k]);
 			row.live[k] = String(row.live[k]);
 		}

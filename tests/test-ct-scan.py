@@ -118,8 +118,13 @@ int main(void)
     h.dir = 0;
 #if NATFLOW_HAVE_NF_CT_IS_EXPIRED
     ct.expired = true;
+    bool expired = false;
+    assert(natflow_ct_scan_get_entry(&h, &expired) == &ct && expired);
+    nf_ct_put(&ct);
     assert(!natflow_ct_scan_get(&h) && ct.ct_general.use == 1);
     ct.expired = false;
+    assert(natflow_ct_scan_get_entry(&h, &expired) == &ct && !expired);
+    nf_ct_put(&ct);
 #endif
     assert(natflow_ct_scan_get(&h) == &ct && published && ct.ct_general.use == 2);
     nf_ct_put(&ct);

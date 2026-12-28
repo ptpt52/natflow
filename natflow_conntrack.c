@@ -60,10 +60,16 @@ struct conntrackinfo {
 #define CONNTRACKINFO_MEMSIZE ALIGN(sizeof(struct conntrackinfo), 4096)
 #define CONNTRACKINFO_DATALEN (CONNTRACKINFO_MEMSIZE - sizeof(struct conntrackinfo))
 #define CONNTRACKINFO_LINE_MAX 448
-#define CONNTRACKINFO_DPI_EXTRA sizeof("dpi_end=no_candidate dpi_miss=http dpi_reason=no_evidence " \
+#define CONNTRACKINFO_DPI_EXTRA sizeof("expired=1 dpi_end=no_candidate dpi_miss=http dpi_reason=no_evidence " \
                                        "dpi_quic=unsupported_version " \
                                        "user_ip=ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255 upload_dir=0 " \
                                        "app_id=4294967295 category_id=4294967295 dpi_state=untracked ")
+
+enum conntrackinfo_mode {
+	CONNTRACKINFO_PLAIN,
+	CONNTRACKINFO_DPI,
+	CONNTRACKINFO_USAGE,
+};
 
 struct conntrackinfo_user {
 	struct natflow_ctl_input input;
@@ -72,7 +78,7 @@ struct conntrackinfo_user {
 	unsigned int next_bucket;
 	unsigned int count;
 	unsigned int status;
-	bool show_dpi;
+	enum conntrackinfo_mode mode;
 };
 
 static int conntrackinfo_kickall_match(struct nf_conn *ct, void *data)
@@ -107,21 +113,27 @@ static int conntrackinfo_apply_line(struct file *file, char *data)
 
 	if (strncmp(data, "dpi=", 4) == 0) {
 		struct conntrackinfo_user *user = file->private_data;
-		bool enable = strcmp(data, "dpi=1") == 0;
+		enum conntrackinfo_mode mode;
 
-		if (!enable && strcmp(data, "dpi=0") != 0)
+		if (!strcmp(data, "dpi=0"))
+			mode = CONNTRACKINFO_PLAIN;
+		else if (!strcmp(data, "dpi=1"))
+			mode = CONNTRACKINFO_DPI;
+		else if (!strcmp(data, "dpi=usage"))
+			mode = CONNTRACKINFO_USAGE;
+		else
 			return -EINVAL;
 #ifndef CONFIG_NATFLOW_DPI
-		if (enable)
+		if (mode != CONNTRACKINFO_PLAIN)
 			return -EOPNOTSUPP;
 #endif
 		/* Never mix two formats in a partially consumed scan. */
 		mutex_lock(&user->lock);
-		if (enable != user->show_dpi &&
+		if (mode != user->mode &&
 		        (user->status || user->next_bucket || !list_empty(&user->head)))
 			err = -EBUSY;
 		else
-			user->show_dpi = enable;
+			user->mode = mode;
 		mutex_unlock(&user->lock);
 		return err;
 	}
@@ -506,7 +518,7 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 		struct nf_conn_counter *counter;
 		unsigned int line_max = CONNTRACKINFO_LINE_MAX;
 
-		if (user->show_dpi)
+		if (user->mode != CONNTRACKINFO_PLAIN)
 			line_max += CONNTRACKINFO_DPI_EXTRA;
 		user->status = 1;
 		rcu_read_lock();
@@ -514,9 +526,17 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 		natflow_ct_scan_init(&scan);
 		for (i = user->next_bucket; i < scan.size; i++) {
 			hlist_nulls_for_each_entry_rcu(h, n, natflow_ct_scan_bucket(&scan, i), hnnode) {
-				ct = natflow_ct_scan_get(h);
+				bool expired = false;
+
+				ct = natflow_ct_scan_get_entry(h, user->mode == CONNTRACKINFO_USAGE ? &expired : NULL);
 				if (!ct)
 					continue;
+#ifdef CONFIG_NATFLOW_DPI
+				if (expired && !natflow_ct_business(ct)) {
+					nf_ct_put(ct);
+					continue;
+				}
+#endif
 				if ((IPS_NATFLOW_USER & ct->status) || (IPS_NATCAP_PEER & ct->status)) {
 					nf_ct_put(ct);
 					continue;
@@ -779,7 +799,9 @@ static ssize_t conntrackinfo_read(struct file *file, char __user *buf,
 #endif
 
 #ifdef CONFIG_NATFLOW_DPI
-				if (user->show_dpi)
+				if (expired)
+					ct_i->len += sprintf(ct_i->data + ct_i->len, "expired=1 ");
+				if (user->mode != CONNTRACKINFO_PLAIN)
 					ct_i->len += conntrackinfo_print_dpi(ct_i->data + ct_i->len, ct);
 #endif
 				ct_i->len += sprintf(ct_i->data + ct_i->len, "use=%u\n", REFCOUNT_read(&ct->ct_general.use));
@@ -848,7 +870,7 @@ static int conntrackinfo_open(struct inode *inode, struct file *file)
 	user->next_bucket = 0;
 	user->count = 0;
 	user->status = 0;
-	user->show_dpi = false;
+	user->mode = CONNTRACKINFO_PLAIN;
 	INIT_LIST_HEAD(&user->head);
 
 	file->private_data = user;
