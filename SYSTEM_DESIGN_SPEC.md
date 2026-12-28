@@ -1656,12 +1656,12 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 #### 随附识别库与控制接口
 
-随附识别库版本 16 含 322 个应用和服务、26 个协议条目，对应目录修订号 15。
+随附识别库版本 17 含 327 个应用和服务、26 个协议条目，对应目录修订号 16。
 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
 - 固定 protocol app ID 为 1..26，品牌应用使用分组稳定编号。修订号 4 加入 ChatGPT（`0x6001`，类别 15）。修订号 5 增加 28 个应用和 74 条域名规则，新增云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。[应用 ID 对照表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出所有分组。已发布 ID 不改号、不复用。
-- `natflow_dpi_app_catalog` 的 348 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。识别库初始化时校验两项约束，并用二分查找检查域名记录只引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
+- `natflow_dpi_app_catalog` 的 353 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。识别库初始化时校验两项约束，并用二分查找检查域名记录只引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
 - 主模块合并目录时为当前库 `ops->apps` 和累计目录 `c->apps` 分别记录各组的起始下标。两组 `u16[16]` 随不可变目录一起发布，每份快照增加 64 字节。域名和报文识别只在当前库校验 ID，连接快照从累计目录查询类别。回滚时两张表中同一 ID 的位置可能不同。
 - 当前固定 ID 在每组内从 1 连续编号。若 `app_id >> 12` 小于 16，按该组起点和低 12 位序号预测位置。只有下标在界内且完整 ID 相等时才返回，否则在对应表中二分查找。组号只用于定位，类别取自元数据。仍支持稀疏编号和完整的非零 32 位 ID，连接不保存索引或库指针。
 - 识别库版本 2 为 `clients4.google.com` 和 `publicassets.cdn-apple.com` 增加精确匹配，分别复用 Google 和 Apple 通用服务的应用 ID。应用元数据、目录修订号 5、库 ABI 和连接状态版本不变。
@@ -1679,7 +1679,8 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - [版本 14](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v14) 为 Google Cloud Storage（`0x7075`，类别 16）和腾达服务（`0x7076`，类别 1）各新增一个 ID，Apple 和 vivo 通用服务复用原 ID。四项均按完整主机名匹配。目录修订号为 13，库 ABI 和连接状态版本仍为 1。
 - [版本 15](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v15) 将联想的四个精确项合并为两个后缀，为招商银行增加两个后缀，另补六个精确主机名。新增 Intel 通用服务、vivo 浏览器、OpenAI 软件下载和招商银行四个 ID。保留原有 339 项及其类别，库接口和状态版本仍为 1。
 - [版本 16](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v16) 新增 Google 下载、企业微信、支付宝静态资源、华泰证券和 IMAPS 五个 ID。增加 `gvt1.com` 后缀和 13 条精确规则，含 Apple 服务与邮箱端点。旧目录的 343 个 ID 和类别保持不变，回滚 v15 后仍可解析 v16 留下的名称。
-- 模块初始化时检查 1220 条域名规则的顺序、重复项和应用引用。表内 686 条精确主机名在前，534 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
+- [版本 17](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#apps-v17) 新增红果短剧、剪映、微信输入法、今日头条和番茄小说，使用新增的资讯阅读（22）及工具（23）类别和已有流媒体（11）类别。`0xa001` 起为资讯阅读应用，使用既有分组索引。新增 18 个精确主机和 6 个后缀，涵盖腾讯视频、QQ 音乐和微信的细分端点。保留全部 348 个旧 ID 及类别，ABI 和状态版本仍为 1。
+- 模块初始化时检查 1244 条域名规则的顺序、重复项和应用引用。表内 704 条精确主机名在前，540 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
 - 识别库的 HTTP 分支只检查 TCP 原方向。可见数据至少容纳最短带 Host 请求，且开头为 3 到 8 个大写字母和一个空格时，才扫描请求行。单包最多检查 512 字节、32 个请求头，逐行校验至空行，只提取唯一的非空 `Host`（字段名大小写不敏感）和可见正文。Host 查表命中时优先提交。未命中时仅在 `POST /mmtls/…` 与可见的 MMTLS 恢复握手结构同时匹配时提交微信，未满足条件仍保留 HTTP 未命中来源。解析失败不产生 Host 未命中记录。这里不执行 TCP 重组、分块解码、解压或跨包正文拼接。
 - 识别库注册前分别为精确项和后缀项建立 1024 桶的只读索引。精确项以完整主机名选桶，命中即返回。未命中时才用末两个标签查后缀桶。两类键都取首尾各 4 字节和长度计算 `hash_32`，不足 4 字节按长度选桶。哈希只筛候选，必须校验长度、标签边界和完整规则内容。后缀至少有两个标签，按规则表逆序头插，最长后缀优先。两类规则之间也禁止同名。两个 u16 桶头数组共 4096 字节。主机名最长 253 字节，长度字段收窄为 u8 后，规则内可容纳从 1 开始的 u16 链接下标，0 表示结束。查找不分配内存，不增加连接状态。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。

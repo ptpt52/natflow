@@ -337,6 +337,15 @@ the shared wait state. Load v16 over v15, compare all 343 previous catalog
 rows and expect revision 15 with 348 entries. On rollback to v15, expect
 343 active entries and 348 retained names.
 
+Library version 17 adds [63 app cases](cases/apps-v17.cases). Exercise every
+new domain, including QQ Music streams, Tencent Video media hosts and the
+WeChat Channels host. Check QQ fallback on unlisted siblings and avoid
+assigning shared reading and video infrastructure to a single app.
+Test mixed-case HTTP Hosts with ports and preserve DNS query semantics.
+Load v17 over v16 and verify revision 16, 353 catalog entries, categories
+22 and 23 and the first two IDs in group 0xa. On rollback to v16, expect
+348 active entries and all 353 names to remain readable.
+
 For X-WRT, test the sampling threshold with history disabled and DPI enabled.
 With `unknown_available=1`, set `natflow.dpi.unknown_min_bytes=65536`, commit
 and reload `natflow-dpi`. After a qualifying flow ends, reload again and check

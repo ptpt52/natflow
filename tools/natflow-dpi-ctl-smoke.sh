@@ -74,8 +74,8 @@ original_enable=$(field enable) || fail "missing control field: enable"
 expect_field library_loaded 1
 expect_field library_abi 1
 expect_field state_version 1
-expect_field catalog_revision 15
-expect_field catalog_apps 348
+expect_field catalog_revision 16
+expect_field catalog_apps 353
 ct_final=$(field ct_final) || fail "missing control field: ct_final"
 case "$ct_final" in
 ready)

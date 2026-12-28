@@ -339,6 +339,8 @@ proto_values()
 	youtube) printf '%s\n' '1 4097 11 0' ;;
 	netflix) printf '%s\n' '1 4098 11 0' ;;
 	tencent-video) printf '%s\n' '1 4100 11 0' ;;
+	tencent-video-tls) printf '%s\n' '2 4100 11 0' ;;
+	hongguo-drama-tls) printf '%s\n' '2 4143 11 0' ;;
 	spotify-host) printf '%s\n' '1 4101 11 0' ;;
 	telegram) printf '%s\n' '1 8193 12 0' ;;
 	wechat) printf '%s\n' '1 8194 12 0' ;;
@@ -404,6 +406,7 @@ proto_values()
 	youku) printf '%s\n' '1 4104 11 0' ;;
 	netease-music-tls) printf '%s\n' '2 4105 11 0' ;;
 	qq-music) printf '%s\n' '1 4106 11 0' ;;
+	qq-music-tls) printf '%s\n' '2 4106 11 0' ;;
 	apple-music-tls) printf '%s\n' '2 4107 11 0' ;;
 	twitch) printf '%s\n' '1 4108 11 0' ;;
 	prime-video-tls) printf '%s\n' '2 4109 11 0' ;;
@@ -696,6 +699,10 @@ proto_values()
 	microsoft-365-tls) printf '%s\n' '2 28702 18 0' ;;
 	google-play-tls) printf '%s\n' '2 28677 17 0' ;;
 	qq-tls) printf '%s\n' '2 8195 12 0' ;;
+	wetype-tls) printf '%s\n' '2 28797 23 0' ;;
+	jianying-tls) printf '%s\n' '2 28796 23 0' ;;
+	toutiao-tls) printf '%s\n' '2 40961 22 0' ;;
+	fanqie-novel-tls) printf '%s\n' '2 40962 22 0' ;;
 	wechat-pay) printf '%s\n' '1 32770 19 0' ;;
 	baidu-maps) printf '%s\n' '1 36870 20 0' ;;
 	cursor-vm) printf '%s\n' '1 28780 16 0' ;;

@@ -367,6 +367,9 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_YANDEX_MUSIC, NATFLOW_DPI_CATEGORY_STREAMING,
 		0, "YANDEX_MUSIC"
 	},
+	{	NATFLOW_DPI_APP_HONGGUO_DRAMA, NATFLOW_DPI_CATEGORY_STREAMING,
+		0, "HONGGUO_DRAMA"
+	},
 	{	NATFLOW_DPI_APP_TELEGRAM, NATFLOW_DPI_CATEGORY_COMMUNICATION,
 		0, "TELEGRAM"
 	},
@@ -1147,6 +1150,12 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_ALIPAY_RESOURCES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
 		0, "ALIPAY_RESOURCES"
 	},
+	{	NATFLOW_DPI_APP_JIANYING, NATFLOW_DPI_CATEGORY_TOOLS,
+		0, "JIANYING"
+	},
+	{	NATFLOW_DPI_APP_WETYPE, NATFLOW_DPI_CATEGORY_TOOLS,
+		0, "WETYPE"
+	},
 	{	NATFLOW_DPI_APP_ALIPAY, NATFLOW_DPI_CATEGORY_PAYMENT,
 		0, "ALIPAY"
 	},
@@ -1194,6 +1203,12 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	},
 	{	NATFLOW_DPI_APP_WIKIPEDIA, NATFLOW_DPI_CATEGORY_SEARCH,
 		0, "WIKIPEDIA"
+	},
+	{	NATFLOW_DPI_APP_TOUTIAO, NATFLOW_DPI_CATEGORY_NEWS_READING,
+		0, "TOUTIAO"
+	},
+	{	NATFLOW_DPI_APP_FANQIE_NOVEL, NATFLOW_DPI_CATEGORY_NEWS_READING,
+		0, "FANQIE_NOVEL"
 	},
 };
 
@@ -1397,6 +1412,42 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_QQ_MUSIC),
 	NATFLOW_DPI_STATIC_DOMAIN("u.y.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_QQ_MUSIC),
+	NATFLOW_DPI_STATIC_DOMAIN("c.y.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MUSIC),
+	NATFLOW_DPI_STATIC_DOMAIN("c6.y.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MUSIC),
+	NATFLOW_DPI_STATIC_DOMAIN("i.y.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MUSIC),
+	NATFLOW_DPI_STATIC_DOMAIN("m.y.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MUSIC),
+	NATFLOW_DPI_STATIC_DOMAIN("ltsbsy.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("ltscsy.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("ltssjy.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("ltsws.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("vv.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("vv6.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("v.streaming.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("vcover-vt-pic.puui.qpic.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("vcover-hz-pic.puui.qpic.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("vpic-cover.puui.qpic.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("tv.puui.qpic.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_VIDEO),
+	NATFLOW_DPI_STATIC_DOMAIN("finder.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wetype.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WETYPE),
+	NATFLOW_DPI_STATIC_DOMAIN("novelquickapp.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HONGGUO_DRAMA),
 	NATFLOW_DPI_STATIC_DOMAIN("music.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_APPLE_MUSIC),
 	NATFLOW_DPI_STATIC_DOMAIN("amp-api.music.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -2667,6 +2718,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_MS_TEAMS),
 	NATFLOW_DPI_STATIC_DOMAIN("claudeusercontent.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_CLAUDE),
+	NATFLOW_DPI_STATIC_DOMAIN("stream.qqmusic.qq.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_QQ_MUSIC),
 	NATFLOW_DPI_STATIC_DOMAIN("youtube-nocookie.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_YOUTUBE),
 	NATFLOW_DPI_STATIC_DOMAIN("aliexpress-media.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -2721,6 +2774,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_ROCKSTAR_GAMES),
 	NATFLOW_DPI_STATIC_DOMAIN("iheartradio.co.nz", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_IHEARTRADIO),
+	NATFLOW_DPI_STATIC_DOMAIN("hongguoduanju.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_HONGGUO_DRAMA),
 	NATFLOW_DPI_STATIC_DOMAIN("cdninstagram.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_INSTAGRAM),
 	NATFLOW_DPI_STATIC_DOMAIN("tiktokcdn-eu.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -2829,6 +2884,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_CRASHLYTICS),
 	NATFLOW_DPI_STATIC_DOMAIN("ltwebstatic.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_SHEIN),
+	NATFLOW_DPI_STATIC_DOMAIN("fanqienovel.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_FANQIE_NOVEL),
 	NATFLOW_DPI_STATIC_DOMAIN("discordapp.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_DISCORD),
 	NATFLOW_DPI_STATIC_DOMAIN("discordapp.net", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -2921,6 +2978,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_TESLA_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("rednotecdn.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_XIAOHONGSHU),
+	NATFLOW_DPI_STATIC_DOMAIN("toutiaoapi.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_TOUTIAO),
 	NATFLOW_DPI_STATIC_DOMAIN("discord.media", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_DISCORD),
 	NATFLOW_DPI_STATIC_DOMAIN("instagram.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -3285,6 +3344,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_XIAOHONGSHU),
 	NATFLOW_DPI_STATIC_DOMAIN("qiyipic.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_IQIYI),
+	NATFLOW_DPI_STATIC_DOMAIN("toutiao.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_TOUTIAO),
 	NATFLOW_DPI_STATIC_DOMAIN("bytecdn.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("discord.gg", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -3559,6 +3620,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_PINDUODUO),
 	NATFLOW_DPI_STATIC_DOMAIN("kwcdn.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TEMU),
+	NATFLOW_DPI_STATIC_DOMAIN("capcut.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_JIANYING),
 	NATFLOW_DPI_STATIC_DOMAIN("fbwat.ch", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_FACEBOOK),
 	NATFLOW_DPI_STATIC_DOMAIN("pscdn.co", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -5849,7 +5912,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 16
+#define NATFLOW_DPI_LIBRARY_VERSION 17
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {

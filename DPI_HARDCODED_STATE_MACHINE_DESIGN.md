@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 15，包含 26 个协议、322 个应用和服务。源码维护 1220 条域名规则、9 个品牌应用的载荷特征和 IMAPS、POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 16，包含 26 个协议、327 个应用和服务。源码维护 1244 条域名规则、9 个品牌应用的载荷特征和 IMAPS、POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -222,6 +222,7 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x1023`–`0x1027` | 酷狗音乐、酷我音乐、喜马拉雅、小宇宙、汽水音乐 |
 | `0x1028`–`0x102b` | iHeartRadio、SiriusXM、DIRECTV、RUTUBE |
 | `0x102c`–`0x102e` | Rumble、Plex、Yandex Music |
+| `0x102f` | 红果短剧 |
 | `0x2001`–`0x2008` | Telegram、微信、QQ、钉钉、WhatsApp、Messenger、Discord、Zoom |
 | `0x2009`–`0x200d` | Google Meet、Google Chat、Microsoft Teams、Gmail、Outlook |
 | `0x200e`–`0x2015` | Signal、LINE、Slack、Webex、飞书、腾讯会议、QQ 邮箱、iCloud 邮件 |
@@ -285,6 +286,7 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x7076` | 腾达服务 |
 | `0x7077`–`0x7079` | Intel 通用服务、vivo 浏览器服务、OpenAI 软件下载 |
 | `0x707a`–`0x707b` | Google 下载、支付宝静态资源 |
+| `0x707c`–`0x707d` | 剪映、微信输入法 |
 | `0x8001` | 支付宝 |
 | `0x8002`–`0x8006` | 微信支付、京东支付、京东金融、银联、Proton Wallet |
 | `0x8007` | 招商银行 |
@@ -293,6 +295,7 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x9002`–`0x9003` | DuckDuckGo、Google 地图搜索 |
 | `0x9004` | Waze |
 | `0x9005`–`0x9008` | 高德地图、百度地图、Bing、维基百科 |
+| `0xa001`–`0xa002` | 今日头条、番茄小说 |
 
 修订号 4 增加 ChatGPT。修订号 5 增加 28 个应用和服务，并为 YouTube 补充
 3 个主机名。规则参考 [nDPI 的域名和类别表](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/ndpi_content_match.c.inc)
@@ -618,6 +621,27 @@ Apple、腾达和 vivo 也只归属到厂商服务。域名本身不能证明执
 - [IMAPS](https://www.rfc-editor.org/rfc/rfc8314.html#section-3.2) 与 POP3S 复用机器 4 的等待状态 1。用连接原始目的端口区分两者。两个 Hello 各自必须在单包前 512 字节内通过完整记录和扩展边界检查。仅凭端口、单向握手或加密数据不能提交。握手只能推断服务，无法证明具体客户端或加密后的命令内容。
 - [域名用例](tests/dpi/cases/service-v16.cases)检查标签边界、共享主机、HTTP Host 和 DNS 查询。[邮件用例](tests/dpi/cases/mail-v16.cases)检查双向顺序和长度，确保 QQ 邮箱、腾讯企业邮箱、iCloud 邮件的 SNI 命中优先于 IMAPS。
 
+<a id="apps-v17"></a>
+
+### 热门 App 与腾讯系媒体流量
+
+v17 的目录修订号为 16。增加 5 个 App，补充 3 个已有 App 的端点，共 18 个精确主机名、6 个后缀。后缀匹配主域及以点分隔的子域。匹配域名只说明访问了相应服务，无法区分原生 App、网页或内嵌组件。
+
+| 应用 | 目录名称与 ID | 类别 | 后缀 | 精确主机名 |
+| --- | --- | --- | --- | --- |
+| [今日头条](https://www.toutiao.com/about/) | `TOUTIAO` · `0xa001` | 资讯阅读（22） | `toutiao.com`、[`toutiaoapi.com`](https://www.netify.ai/resources/domains/toutiaoapi.com) | 无 |
+| [番茄小说](https://fanqienovel.com/) | `FANQIE_NOVEL` · `0xa002` | 资讯阅读（22） | `fanqienovel.com` | 无 |
+| [红果短剧](https://hongguoduanju.com/) | `HONGGUO_DRAMA` · `0x102f` | 流媒体（11） | `hongguoduanju.com` | [`novelquickapp.com`](https://hongguoduanju.com/community/post/7712076266052272665) |
+| [剪映](https://www.capcut.cn/mobile_portal) | `JIANYING` · `0x707c` | 工具（23） | `capcut.cn` | 无 |
+| [微信输入法](https://apps.apple.com/cn/app/id1618175312) | `WETYPE` · `0x707d` | 工具（23） | 无 | `wetype.weixin.qq.com` |
+
+- 短剧和阅读应用可能共享接口。当前保留 `fqnovel.com`、`fqnovelvod.com`、`snssdk.com`、`byteimg.com` 等域名的原有判定。剪映的国内域名不扩展到 `capcut.com` 或 `jianying.com`，避免把其他产品一并归入剪映。
+- 腾讯视频沿用 `0x1004`。按[长视频端点资料](https://patents.google.com/patent/CN112203136B/zh)精确匹配 `ltsbsy.qq.com`、`ltscsy.qq.com`、`ltssjy.qq.com`、`ltsws.qq.com`。在[视频服务域名](https://github.com/blackmatrix7/ios_rule_script/blob/master/rule/Clash/TencentVideo/TencentVideo.list)中只补 `vv.video.qq.com`、`vv6.video.qq.com`、`v.streaming.qq.com`。`finder.video.qq.com` 计入微信（`0x2002`），其余未登记的 `video.qq.com` 子域沿用旧规则。
+- 腾讯视频的封面与资源只补 `vcover-vt-pic.puui.qpic.cn`、`vcover-hz-pic.puui.qpic.cn`、`vpic-cover.puui.qpic.cn`、`tv.puui.qpic.cn`。仅有封面流量不能推断实际播放时长。微信、企业微信与未登记的 `qpic.cn` 主机维持原分类。
+- [QQ 音乐](https://docs.rs/crate/uta/latest/source/docs/qq-protocol.md)沿用 `0x100a`。`stream.qqmusic.qq.com` 按标签边界匹配。`c.y.qq.com`、`c6.y.qq.com`、`i.y.qq.com`、`m.y.qq.com` 只做精确匹配。
+
+[双栈回归](tests/dpi/cases/apps-v17.cases)覆盖每个新增主机与后缀、相似名称、共享服务、HTTP Host 规范化和 DNS 查询。评估实际收益时分开记录原先未知的连接和原先已归入其他应用的连接，后者只改变应用间的流量分布。
+
 ### 域名匹配边界
 
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
@@ -642,7 +666,7 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 686 条精确项排在 534 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 704 条精确项排在 540 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 

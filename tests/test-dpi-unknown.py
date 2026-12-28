@@ -175,6 +175,16 @@ with tempfile.TemporaryDirectory() as directory:
     # Replay an older snapshot against the new catalog. Check that the report
     # keeps the same exact, suffix and shared-host boundaries as the library.
     hosts = {"y.qq.com": "QQ_MUSIC", "other.y.qq.com": "QQ",
+             "www.toutiao.com": "TOUTIAO", "api.toutiaoapi.com": "TOUTIAO", "nottoutiao.com": None,
+             "fanqienovel.com": "FANQIE_NOVEL", "api5-normal-sinfonlinea.fqnovel.com": None,
+             "hongguoduanju.com": "HONGGUO_DRAMA", "novelquickapp.com": "HONGGUO_DRAMA",
+             "www.capcut.cn": "JIANYING", "jimeng.jianying.com": None, "www.capcut.com": None,
+             "wetype.weixin.qq.com": "WETYPE", "mp.weixin.qq.com": "WECHAT",
+             "ltscsy.qq.com": "TENCENT_VIDEO", "vv.video.qq.com": "TENCENT_VIDEO",
+             "finder.video.qq.com": "WECHAT", "other.video.qq.com": "QQ",
+             "vcover-vt-pic.puui.qpic.cn": "TENCENT_VIDEO", "other.puui.qpic.cn": None,
+             "c.y.qq.com": "QQ_MUSIC", "isure.stream.qqmusic.qq.com": "QQ_MUSIC",
+             "notstream.qqmusic.qq.com": "QQ", "other.qqmusic.qq.com": "QQ",
              "gvt1.com": "GOOGLE_DOWNLOADS", "edgedl.me.gvt1.com": "GOOGLE_DOWNLOADS",
              "notgvt1.com": None, "gvt1.com.invalid": None, "gvt2.com": None,
              "cl4-cn.apple.com": "APPLE_SERVICES", "other.cl4-cn.apple.com": None,
