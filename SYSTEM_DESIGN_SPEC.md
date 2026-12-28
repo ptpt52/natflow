@@ -768,6 +768,7 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - 原始 `connections` 中待结算行带 `expired:true`，`meta.expired_rows` 单列过期数。缺失标记按未过期处理，禁止按剩余秒数推断。CLI 与 JS 汇总将可归属的待结算行按原方向规则计入 `total`，仅有待结算量时输出 `settling` 分项。前端连接索引及在线未知诊断排除过期行，关联日志时仍保留同元组冲突检查。
 - [前端示例](docs/examples/dpi-usage.mjs)每次刷新只解析一份全量响应。按用户建立连接引用索引，用 `BigInt` 计算各用户和全网的应用排行。后续按用户、应用、状态、协议筛选和分页均在本地完成。回归入口为 [test-dpi-usage.py](tests/test-dpi-usage.py)。
 - 配套 X-WRT LuCI 从 `1.0.2-r14` 起，每次刷新并行读取一份 `--raw` 和一次 `luci.natflow.get_mac_users`。以用户表的 `ip[]`、`ip6[]` 建立地址到 MAC 的映射，主机名只用于显示和搜索。按 MAC、应用 ID 和分类状态合并各 IP 的 `total` 字节数，不叠加用户表计数。以 `user_ip` 关联未过期的连接，保留实际用户地址和方向。缺失或冲突的映射回退到独立 IP。历史表没有保存当时的 MAC，IP 复用可能改变页面归属。回归入口在配套软件源的 `luci-app-natflow-users/tests/dpi-users.mjs`。
+- 从 `1.0.2-r15` 起，宽度不超过 800 CSS 像素时按应用排行、用户排行和连接分视图展示。点击排行项后切到另一维度，设备和应用均选中时打开匹配的连接。三个视图复用同一份快照。协议、搜索和排序只作用于连接列表，连接页签计数为筛选后的总条数，切换视图保留筛选条件。
 
 <a id="sysctl"></a>
 
