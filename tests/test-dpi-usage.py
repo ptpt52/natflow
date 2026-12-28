@@ -444,11 +444,11 @@ with tempfile.TemporaryDirectory() as tmp:
                      for i, (_, c, label) in zip(names, entries))
     (work / "catalog").write_text(labels)
     control = ctl.replace("catalog_revision=5", "catalog_revision=17") + (
-        "library_generation=1\nlibrary_loaded=1\nlibrary_version=18\n"
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=19\n"
         "library_abi=1\nstate_version=1\ncatalog_apps=369\ncatalog_entries=369\n")
     data(connections, historical, control)
     raw = run("--raw", mode="catalog")
-    assert raw["meta"]["catalog_revision"] == 17 and raw["meta"]["library_version"] == 18
+    assert raw["meta"]["catalog_revision"] == 17 and raw["meta"]["library_version"] == 19
     assert run("--app", "0x102f", mode="catalog")["apps"][0]["app_name"] == "HONGGUO_DRAMA"
     assert run("--app", "0x707c", mode="catalog")["apps"][0]["app_name"] == "JIANYING"
     assert run("--app", "0x707d", mode="catalog")["apps"][0]["app_name"] == "WETYPE"
@@ -458,6 +458,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run("--app", "0x3023", mode="catalog")["apps"][0]["app_name"] == "GENSHIN_IMPACT"
     assert run("--app", "0x3024", mode="catalog")["apps"][0]["app_name"] == "LOL_WILD_RIFT"
     assert run("--app", "0x302f", mode="catalog")["apps"][0]["app_name"] == "FANTASY_WESTWARD_JOURNEY"
+    assert run("--app", "0x2002", mode="catalog")["apps"][0]["app_name"] == "WECHAT"
     assert run("--app", "0x2021", mode="catalog")["apps"][0]["app_name"] == "IMAPS"
     assert run("--app", "0x2022", mode="catalog")["apps"][0]["app_name"] == "WECOM"
     assert run("--app", "0x707a", mode="catalog")["apps"][0]["app_name"] == "GOOGLE_DOWNLOADS"

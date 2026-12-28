@@ -355,6 +355,15 @@ evidence. While waiting for a Wild Rift reply, a valid STUN reply must
 still match STUN. Load v18 over v17 and verify revision 17 and 369 entries.
 On rollback, expect 353 active entries and 369 retained names.
 
+Library version 19 adds [106 WeChat cases](cases/wechat-v19.cases).
+The 70 hostname cases cover the 43 new exact entries, HTTP Host, TLS SNI,
+shared-domain fallback and siblings. The 36 synthetic UDP cases use inert
+bodies with a CRC32 over the outer message. Run the full set with
+`CONFIG_CRC32=y`. Check both business types, the 96/97, 120/121 and
+299/300 byte boundaries, reverse traffic, malformed lengths and bad CRCs.
+The relay check is disabled without built-in CRC32. Load v19 over v18 and
+roll back. Both versions must report revision 17 and the same 369 entries.
+
 For X-WRT, test the sampling threshold with history disabled and DPI enabled.
 With `unknown_available=1`, set `natflow.dpi.unknown_min_bytes=65536`, commit
 and reload `natflow-dpi`. After a qualifying flow ends, reload again and check

@@ -1,5 +1,6 @@
 /* Replaceable classifier. No Netfilter hooks, device files or connection ownership. */
 #include <linux/module.h>
+#include <linux/crc32.h>
 #include <linux/in.h>
 #include <linux/hash.h>
 #include <linux/string.h>
@@ -1820,6 +1821,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("wx.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("res.wx.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("mp.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("long.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -1840,6 +1843,89 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("szextshort.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("mllong.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("mlshort.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("channels.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("open.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("mp.weixinbridge.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("support.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("weixin110.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("sni.wxapp.tc.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	/* Moments and Channels share Tencent delivery domains. */
+	NATFLOW_DPI_STATIC_DOMAIN("finder.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("findera4.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("findermp.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("findermp.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shwbwxsns.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shwbwxsns.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shxzwxsns.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shxzwxsns.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shzjwxsns.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("shzjwxsns.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("snsvideo.c2c.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szwbwxsns.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szwbwxsns.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szxzwxsns.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szxzwxsns.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szzjwxsns.video.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("szzjwxsns.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("vweixinf.tc.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("vweixinthumb.tc.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("vweixinthumb.tc.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("weixinf.tc.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("weixinf.tc.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxapp.tc.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxapp.tc.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxappthumb.tc.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxappthumb.tc.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxsnsdy.video.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxsnsdy.wxs.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxsnsdy.wxs.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxsnsdysvp.wxs.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxsnsdysvp.wxs.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxsnsdythumb.wxs.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("wxsnsdythumb.wxs.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("cube.weixinbridge.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("dns.weixin.qq.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
@@ -1855,6 +1941,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	NATFLOW_DPI_STATIC_DOMAIN("open.work.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECOM),
 	NATFLOW_DPI_STATIC_DOMAIN("oss.work.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECOM),
+	NATFLOW_DPI_STATIC_DOMAIN("wwfile.work.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECOM),
 	NATFLOW_DPI_STATIC_DOMAIN("wework.qpic.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECOM),
@@ -4234,6 +4322,50 @@ static bool natflow_dpi_wechat_mmtls(const unsigned char *data,
 	       (data[10] == 3 || data[10] == 4) && data[11] == 0xf1;
 }
 
+/* WeChat UDP relay check-in. Match only the client envelope. Its two
+ * protobuf lengths must describe the same, opaque, block-aligned body.
+ * Do not introduce a dependency on a separately loaded CRC module. */
+static bool natflow_dpi_wechat_relay(const unsigned char *data, unsigned int len)
+{
+	static const unsigned char public_header[] = {
+		0x0a, 0x06, 0x08, 0x02, 0x10, 0x03, 0x18, 0x00, 0x10
+	};
+	unsigned int pos, size, field;
+
+	/* Five outer bytes, a 24..43 byte header and at least 56 body bytes.
+	 * Even the longest supported header leaves room for both lengths. */
+	if (!IS_BUILTIN(CONFIG_CRC32) || len < 5 + 2 + 24 + 4 + 56 ||
+	        data[5] != 0x0a || data[6] < 24 || data[6] > 43 ||
+	        memcmp(data + 7, public_header, sizeof(public_header)))
+		return false;
+
+	/* Skip the uint32 following the public header. Field 3 selects
+	 * legacy VoIP (0) or iLink (10), followed by member field 4. */
+	pos = 7 + sizeof(public_header);
+	while (pos < 20 && (data[pos] & 0x80))
+		pos++;
+	if ((pos == 20 && data[pos] > 0x0f) || data[pos + 1] != 0x18 ||
+	        (data[pos + 2] != 0 && data[pos + 2] != 10) || data[pos + 3] != 0x20)
+		return false;
+
+	pos = 7 + data[6];
+	if (data[pos] != 0x10)
+		return false;
+	size = data[pos + 1];
+	field = 2;
+	if (size & 0x80) {
+		if (!data[pos + 2] || (data[pos + 2] & 0x80))
+			return false;
+		size = (size & 0x7f) | (data[pos + 2] << 7);
+		field++;
+	}
+	if (size < 56 || (size & 7) || pos + 2 * field + size != len ||
+	        data[pos + field] != 0x1a ||
+	        memcmp(data + pos + 1, data + pos + field + 1, field - 1))
+		return false;
+	return natflow_dpi_read_be32(data + 1) == ~crc32_le(~0U, data + 5, len - 5);
+}
+
 static noinline struct natflow_dpi_payload_app_result
 natflow_dpi_http_app_machine_step(const unsigned char *data,
                                   unsigned int payload_len,
@@ -4832,6 +4964,10 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 			return natflow_dpi_payload_app_terminal(
 			           NATFLOW_DPI_APP_ZOOM,
 			           NATFLOW_DPI_EVENT_SOURCE_ZOOM);
+		if (data[0] == 0xd5 && direction == NATFLOW_L7_DIR_ORIGINAL &&
+		        inspect_len == payload_len && natflow_dpi_wechat_relay(data, payload_len))
+			return natflow_dpi_payload_app_terminal(
+			           NATFLOW_DPI_APP_WECHAT, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
 		if (natflow_dpi_qq_udp_payload(data, payload_len, inspect_len))
 			return natflow_dpi_payload_app_terminal(
 			           NATFLOW_DPI_APP_QQ, NATFLOW_DPI_EVENT_SOURCE_QQ);
@@ -6086,8 +6222,10 @@ static unsigned int natflow_dpi_pull_len(u8 l4proto, unsigned int len)
 {
 	if (l4proto == IPPROTO_TCP)
 		return NATFLOW_DPI_INSPECT_LIMIT;
-	if (len >= NATFLOW_DPI_IQIYI_PAYLOAD_MIN && len <= NATFLOW_DPI_IQIYI_PAYLOAD_MAX)
-		return NATFLOW_DPI_IQIYI_PAYLOAD_MAX;
+	/* Relay CRC also needs bytes 97..120, below the PPStream window. */
+	if (len <= NATFLOW_DPI_IQIYI_PAYLOAD_MAX &&
+	        (IS_BUILTIN(CONFIG_CRC32) || len >= NATFLOW_DPI_IQIYI_PAYLOAD_MIN))
+		return len;
 	return NATFLOW_DPI_PAYLOAD_INSPECT_MAX;
 }
 
@@ -6147,7 +6285,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 18
+#define NATFLOW_DPI_LIBRARY_VERSION 19
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {

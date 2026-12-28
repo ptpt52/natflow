@@ -354,7 +354,7 @@ proto_values()
 	gree-payload) printf '%s\n' '37 28788 9 0' ;;
 	gree-tls) printf '%s\n' '2 28788 9 0' ;;
 	gree-http) printf '%s\n' '1 28788 9 0' ;;
-	wechat-payload) printf '%s\n' '37 8194 12 0' ;;
+	wechat-payload|wechat-relay) printf '%s\n' '37 8194 12 0' ;;
 	qq-host) printf '%s\n' '1 8195 12 0' ;;
 	dingtalk-host) printf '%s\n' '1 8196 12 0' ;;
 	whatsapp-host) printf '%s\n' '1 8197 12 0' ;;
@@ -818,7 +818,7 @@ validate_case()
 	case $proto:$l4 in
 		ssh:udp|wireguard:tcp|ftp:udp|smtp:udp|pop3:udp|pop3s:udp|imaps:udp|imap:udp|rtsp:udp|mqtt:udp|resp:udp|mysql:udp|postgresql:udp|rdp:udp|smb:udp|ntp:tcp|snmp:tcp|radius:tcp|tftp:tcp|socks:udp|coap:tcp)
 			fail "$case_file: invalid protocol/L4 pair in $name" ;;
-		dingtalk:udp|gree-payload:udp|wechat-payload:udp|iqiyi:tcp|whatsapp:udp|discord:tcp|zoom:tcp)
+		dingtalk:udp|gree-payload:udp|wechat-payload:udp|wechat-relay:tcp|iqiyi:tcp|whatsapp:udp|discord:tcp|zoom:tcp)
 		fail "$case_file: invalid application/L4 pair in $name" ;;
 		honor-of-kings-payload:udp|qq-speed-payload:udp|huanle-doudizhu-payload:udp|netease-games-payload:tcp)
 			fail "$case_file: invalid game/L4 pair in $name" ;;

@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 17，包含 26 个协议、343 个应用和服务。源码维护 1288 条域名规则、16 个应用或服务的载荷特征和 IMAPS、POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 17，包含 26 个协议、343 个应用和服务。源码维护 1331 条域名规则、16 个应用或服务的载荷特征和 IMAPS、POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -688,6 +688,45 @@ v18 在游戏类别（21）增加 16 款游戏，目录修订号升至 17。已�
 
 离线复核使用 [nDPI 样本集](https://github.com/ntop/nDPI/tree/54c31922798f75ef3460ddb5a338de0e73d61c26/tests/cfgs/default/pcap)，对比 v17 与 v18 的 `match_packet`。以首包为原方向，每方向至多取四个有载荷的 TCP 或 UDP 包。在 582 个可解析文件、6816 条连接中，新增命中来自 `genshin-impact` 的 6 条、`lol_wild_rift_udp` 的 5 条、`crossfire` 的 3 条及 `netease_games` 的 1 条。这个对照只验证样本内的载荷分类，无法估算现网识别率。
 
+<a id="wechat-v19"></a>
+
+### 微信媒体、网页服务和通话中继
+
+v19 解决两类漏判。微信服务使用腾讯共享域名时，已有的 `qq.com` 后缀会将部分连接归到 QQ，其他域名可能完全未命中。通话中继直接使用 UDP 地址，路由器无法依靠主机名判断。前者补充精确主机名，后者识别连接早期的中继登记包。继续使用微信 `0x2002`、企业微信 `0x2022` 和类别 12，目录修订仍为 17。
+
+#### 从客户端源码到路由器可见信息
+
+分析基于 [agent-wechat 固定版本](https://github.com/thisnick/agent-wechat/tree/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31) 的 Rust 客户端。这是第三方实现，不能推定所有官方客户端使用同一传输方式。仅采用路由器可见的外层特征。
+
+| 服务 | 证据与传输方式 | v19 处理 |
+| --- | --- | --- |
+| 朋友圈媒体 | [TLS 传输](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/sns_link.rs#L1-L29)中，上传 SNI 为 `sni.wxapp.tc.qq.com`，下载为 `wxapp.tc.qq.com`。媒体请求中的地址可能与连接目标不同 | 两个名字均由 QQ 改归微信。TLS 内的帧标记和请求路径不参与匹配 |
+| 视频与缩略图 | [下载器](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/sns_download.rs#L1-L73)列出 36 个允许的视频主机名。优先连接 CDN 路由，部分情况下直接访问原地址。[视频号播放器](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/channels_video.rs#L19-L24)还会改写旧地址 | 其中 3 个已有覆盖，补充 33 个精确主机名，含上一行的下载 SNI。只在实际看到相应主机名时生效 |
+| 视频号、网页与通知 | [视频号页面](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/channels.rs#L29)、[网页授权](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/webview_a8key.rs#L37-L48)、[升级提示](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/moments_post_cards.rs#L23-L25)和[拦截通知](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-core/src/article.rs#L26-L27)给出特定页面主机 | 新增 `channels.weixin.qq.com`、`open.weixin.qq.com`、`mp.weixinbridge.com`、`support.weixin.qq.com`、`weixin110.qq.com` |
+| 区域接入 | [重定向测试](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/prelogin_tests.rs#L320-L354)和[公开域名记录](https://www.fdeer.com/4817.html)包含一对接入主机 | 仅补充 `mllong.weixin.qq.com`、`mlshort.weixin.qq.com`。未看到主机名时仍依赖已有 MMTLS 特征 |
+| 网页资源 | [微信 JS-SDK 文档示例](https://developer.cloud.tencent.com/article/1050952)使用 `res.wx.qq.com`，[nDPI 微信样本](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/tests/cfgs/default/pcap/wechat.pcap)中也有该 SNI | 单独归入微信。其他网站也能加载微信网页资源 |
+| 企业微信文件 | [跨应用媒体下载器](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/tp_media.rs#L20-L21)将 `wwfile.work.weixin.qq.com` 列为企业微信端点 | 归入企业微信，即使下载操作由个人微信发起 |
+
+用 v18、v19 对 43 个新增主机名逐条查表，24 个从 QQ 改归微信，18 个从未命中改归微信，1 个从 QQ 改归企业微信。v18 原有 1288 个规则主机名的查表结果全部保留。精确项优先于后缀，不扩大 `weixin.qq.com`、`tc.qq.com`、`video.qq.com` 或 `qq.com.cn` 的匹配范围。DNS 查询仅表示查询意图。域名命中只能归属到服务，无法证明进程身份、具体操作或用户是否正在通话。
+
+[长连接](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/mmtls.rs#L385-L400)和[短连接](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/mmtls_short.rs#L53-L76)的可见结构与 [v7](#im-v7) 已有规则吻合。沿用已有 TCP 判据，不凭 `/mmtls/` 路径、端口、共享 IP 或 User-Agent 单独判定。连接间不传播识别结果。
+
+#### UDP 中继登记
+
+[客户端登记封装](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/calls/relay.rs#L365-L394)在外层携带固定头和两处正文长度。[外帧](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/calls/relay.rs#L812-L833)含标记 `0xd5` 和网络字节序的 CRC32。[业务类型](https://github.com/thisnick/agent-wechat/blob/06ecc2f2def6cee634e3f5df248ac4eb4d7bfb31/packages/native-client-rust/crates/wechat-protocol/src/calls/relay.rs#L214-L230)取 0 或 10。检测仅在 DPI 原有包数预算内进行。
+
+1. 只对原方向、载荷完整可见、首字节为 `0xd5` 的 UDP 包检查登记结构。普通 UDP 当前可匹配的载荷区间为 91 至 299 字节。
+2. 检查头部长度 24 至 43 字节、公共头中的命令 2 和版本 3。有界跳过一个 32 位变长整数，核对业务类型和后续字段标记。
+3. 两个长度字段必须一致，正文至少 56 字节、按 8 字节对齐且刚好填满剩余数据。只在这些检查通过后校验外层 CRC32。命中提交来源 37，不解析正文，不保留通话标识，不新增连接状态。
+
+`CONFIG_CRC32=y` 时，普通 UDP 在原有 121 至 299 字节完整读取范围之外，还需完整读取 97 至 120 字节的载荷。此前 105 字节的有效样本只准备了前 96 字节，无法校验整包。超过 299 字节时仍最多取 96 字节，DNS 候选另有上限。非内建 CRC32 时跳过登记识别并使用原有读取范围，主机名和 MMTLS 规则照常工作。错过登记包、只观察到后续媒体包或连接已结束检测时，不能依靠本特征补判。
+
+#### 对照与限制
+
+[106 个双栈用例](tests/dpi/cases/wechat-v19.cases)含 70 个主机名用例和 36 个 UDP 用例。登记包使用合成外层和占位正文，覆盖两类业务、单字节及双字节长度、读取边界、反向包、截断、尾随数据和校验错误。10 个正例命中，26 个反例均未命中。
+
+在上述 nDPI 样本集上，以每条连接首包为原方向，每方向最多取 4 个有载荷的包。单独回放 `match_packet` 时，582 个文件的 6816 条连接分类均与 v18 一致。再用 natflow 的 ClientHello 解析器提取原方向可见 SNI，740 条连接中只有 `wechat.pcap` 的 `res.wx.qq.com` 从 QQ 改归微信，原有 26 条 `web.wechat.com` 仍归微信。这批公开样本无法验证真实通话中继的命中率，仍需用新建通话复核。
+
 ### 域名匹配边界
 
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
@@ -712,7 +751,7 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 742 条精确项排在 546 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 785 条精确项排在 546 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 

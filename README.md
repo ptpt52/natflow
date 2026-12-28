@@ -54,7 +54,7 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | `CONFIG_NATFLOW_PATH` | 启用 fast path、vline/relay、硬件 offload 相关控制。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 启用 URL logger、Host ACL 和 `/proc/sys/urllogger_store`。 |
 | `CONFIG_NATFLOW_DPI` | 在主模块启用 DPI 控制、观测和结算接口，另生成识别库 `natflow_dpi_lib.ko`。默认关闭识别，加载库并写入 `enable=1` 后生效 |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 14。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=42` 单独指定非零整数版本 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 19。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=42` 单独指定非零整数版本 |
 | `NATFLOW_OFFLOAD_HWNAT_FAKE` + (`CONFIG_NET_MEDIATEK_SOC` 或 `CONFIG_NET_AIROHA`) | 使用内核补丁提供的 fake HWNAT ABI；Airoha 支持由 AN7563 PPE 驱动提供。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_16K_4WAY` | 由 MT7987 SDK 的 995 内核补丁导出，选择 16384 项、4-way hash 和 14-bit 回注索引；无需包 Makefile 传入。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
@@ -1028,7 +1028,7 @@ QUIC v1 Initial 中的 CRYPTO 帧可以乱序到达。例如先收到偏移 1200
 
 每个 CPU 有 64 个 QUIC 缓存槽，保存后 4 秒超时。每条流最多暂存 8 个互不相连的后段，末尾距连续前缀不超过 4 KiB，整条 CRYPTO 数据上限仍为 32 KiB。超过乱序窗口或区间数限制时跳过该后段。重传的重叠字节必须一致，冲突时停止本次域名解析。
 
-TCP 只有 DPI packet consumer 时，为 App HTTP 输入最多 pull 512 字节；通用原生协议 parser 仍只检查其中前 96 字节。TCP SYN/ACK/keepalive 等零负载包只进入 app/transport/conntrack 包数的轻量生命周期检查，不运行 payload parser，也不增加 `packet_inspect_*`。UDP 通常最多 pull 96 字节，payload 总长为 121..299 字节的爱奇艺候选会 pull 完整 datagram 以执行 `PPStream` 有界搜索。URL 或 DPI domain host consumer 激活时，HTTP/TLS producer 会先将完整 payload 拉取为线性数据；失败时跳过本包 host 解析，DPI packet consumer 仍可使用已准备的有界前缀。
+TCP 只有 DPI packet consumer 时，为 App HTTP 输入最多 pull 512 字节；通用原生协议 parser 仍只检查其中前 96 字节。TCP SYN/ACK/keepalive 等零负载包只进入 app/transport/conntrack 包数的轻量生命周期检查，不运行 payload parser，也不增加 `packet_inspect_*`。普通 UDP 默认最多读取 96 字节。为识别爱奇艺 `PPStream`，121 至 299 字节的 UDP 载荷会完整读取。内核内建 CRC32 时，微信通话登记校验还需完整读取 97 至 120 字节的载荷。DNS 候选沿用独立上限。URL 或 DPI domain host consumer 激活时，HTTP/TLS producer 会先将完整 payload 拉取为线性数据；失败时跳过本包 host 解析，DPI packet consumer 仍可使用已准备的有界前缀。
 
 当前 DPI 仍是 audit-only：不执行 drop/reset/QoS，不覆盖 Host ACL、认证或 conntrack drop 结果；未命中、禁用、无对应 parser 或无法创建 natflow session 时 fail-open。L7 shared hook 在解析前会统一调用 `natflow_session_in()` 确保 URL/DPI 共享同一个 `natflow_t.status` 终态存储；若 confirmed、内存或布局限制导致 session 不存在，则跳过本次 L7 解析，不输出无状态 DPI match event，也不写入 `app_id`。protocol-only 命中要求 `app_id=0`，用于避免每包重复事件。
 
@@ -1054,9 +1054,9 @@ make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers
 modinfo .dpi-lib/natflow_dpi_lib.ko
 ```
 
-输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v18 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=18`、`catalog_revision=17` 和 `catalog_apps=369`。
+输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v19 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=19`、`catalog_revision=17` 和 `catalog_apps=369`。
 
-**从 v8 至 v17 升级到 v18 的内核识别规则只需更换匹配目标内核的 `natflow_dpi_lib.ko`。** 库接口和连接状态版本均为 1。更换后用新建连接检查分类，已结束检测的连接保留原结果。要在快照中看到 [Telegram 地址段提示](#dpi-hint)，还需更新用户态工具 `natflow-dpi-usage`。
+**从 v8 至 v18 升级到 v19 的内核识别规则只需更换匹配目标内核的 `natflow_dpi_lib.ko`。** 库接口和连接状态版本均为 1。更换后用新建连接检查分类，已结束检测的连接保留原结果。要在快照中看到 [Telegram 地址段提示](#dpi-hint)，还需更新用户态工具 `natflow-dpi-usage`。
 
 域名匹配索引随 `natflow_dpi_lib.ko` 更新。应用 ID 到类别的查询索引由 `natflow.ko` 在识别库注册时构建。旧主模块可继续使用兼容的识别库，启用这项类别查询优化需要更新主模块。
 
@@ -1125,6 +1125,7 @@ cat /dev/natflow_dpi_ctl
 - [识别库版本 10](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v10) 新增 24 个应用和服务，覆盖滴滴、腾讯通用服务、联想、Intel 驱动助手、Ubuntu 联网检测、Siri 与听写、Apple 私有云计算、Dota 2、GoToMeeting、Waze 等。另为 Google、Microsoft、搜狗、iCloud、Twitch、LINE 和 Claude 补充域名。
 - 腾讯通用资源和遥测端点归入 `TENCENT_SERVICES`，无法区分访问它们的 QQ、微信或其他客户端。`a.nel.cloudflare.com` 归入网络错误报告（`CLOUDFLARE_NEL`），与 Apple 私有云计算（`APPLE_PCC`）、WARP 和 Tunnel 分开统计。
 - [识别库版本 11](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v11) 新增 93 个应用和服务，补充 27 个既有应用。包括高德、百度地图、微信支付、银联、12306、大众点评、得物、酷狗、喜马拉雅、小宇宙、汽水音乐、豆瓣、虎扑等。Zoom 新增 `zoom.com` 和 `www.zoom.com`。
+- [识别库版本 19](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#wechat-v19) 为微信新增 42 个精确主机名，覆盖朋友圈媒体、视频号等服务。`wwfile.work.weixin.qq.com` 归入企业微信。内核配置 `CONFIG_CRC32=y` 时，还可识别微信通话的 UDP 中继登记。用 `natflow-dpi-usage --app 0x2002 --json` 查看微信，`0x2022` 查看企业微信。统计按服务归类，无法据此区分通话、浏览或上传等操作。
 - [识别库版本 18](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#games-v18) 新增 16 款游戏（`0x3020` 至 `0x302f`，类别 21）。用 `natflow-dpi-usage --app 0x3023 --json` 查看原神。王者荣耀、原神、英雄联盟手游、穿越火线、QQ 飞车和欢乐斗地主有报文特征。网易通用握手计入网易游戏，无法细分到具体游戏。
 - 和平精英、三角洲行动、星穹铁道等 10 款当前依赖专属域名，访问官网也可能命中。仅连接对局 IP 或复用共享服务时，无法据此识别具体游戏。和平精英和 PUBG Mobile 分开统计。
 - [识别库版本 17](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#apps-v17) 新增今日头条、番茄小说、红果短剧、剪映和微信输入法，增加资讯阅读（22）和工具（23）两个类别。用 `natflow-dpi-usage --app 0xa001 --json` 查看今日头条。
@@ -1141,7 +1142,7 @@ cat /dev/natflow_dpi_ctl
 - 这两项均为加密收信服务推断。其他使用相同端口的 TLS 服务也可能命中。只有单向握手的未知连接仍可获得[用户态提示](#dpi-hint)，不会仅凭端口计入应用排行。用 `natflow-dpi-usage --app 0x2021 --json` 查看已归入 IMAPS 的流量。
 - 用 `natflow-dpi-usage --app 0x4005 --json` 查看京东。原 `JD` 编号覆盖已登记的商城、客户端接口和图片资源。京东物流、支付、金融分别使用 `JD_LOGISTICS`、`JD_PAY`、`JD_FINANCE`。京东云和未登记的京东子域保持未知。
 - 多款手机应用会访问同一 SDK。AppsFlyer、Adjust、Vungle、Firebase 等按服务独立统计。命中地图、支付或统计服务只能说明连接访问了该端点，无法确定调用方或交易结果。
-- 静态域名表有 742 条精确规则和 546 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
+- 静态域名表有 785 条精确规则和 546 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
 - `y.qq.com` 和 `mail.qq.com` 分别优先归入 QQ 音乐和 QQ 邮箱，`pan.baidu.com` 归入百度网盘。`github.io` 和 `gitlab.io` 上的用户站点保持未命中。
 - `GOOGLE_AI_CODE`（`0x6009`）汇总 Google AI 编程服务的共用端点。Apple 软件更新和 iCloud 邮件单独计数。Google 公共 DNS、Cloudflare DNS 只表明访问了对应服务，无法从域名区分网页浏览和加密查询。
 - 应用名表示连接访问的服务。浏览器、系统组件和多个客户端都可能访问同一个服务。Apple 推送等共享连接的流量只归入推送服务，无法据此判断是哪款客户端发起了通知。
@@ -1193,7 +1194,7 @@ struct natflow_dpi_event_hdr {
 - `generation` 为目录修订号，当前为 12。事件格式仍为 v3。
 - 所有事件的 `app_id` 和 `category_id` 来自静态 metadata，`rule_id=0`。
 - `category_id=0` 预留。
-- `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。QQ 的 TCP 和 UDP 特征都使用 23。微信 MMTLS、格力报文、POP3S 和 IMAPS 双向握手均使用 37=`payload`，分别由 `app_id` 8194、28788、8223 和 8225 区分。游戏报文也使用 37，英雄联盟手游的双向握手在回复方向确认。域名命中仍使用 HTTP、TLS 或 QUIC 来源。
+- `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。QQ 的 TCP 和 UDP 特征都使用 23。微信 MMTLS 和通话中继登记、格力报文、POP3S 和 IMAPS 双向握手均使用 37=`payload`，分别由 `app_id` 8194、28788、8223 和 8225 区分。游戏报文也使用 37，英雄联盟手游的双向握手在回复方向确认。域名命中仍使用 HTTP、TLS 或 QUIC 来源。
 - `timestamp` 是基于系统 uptime 的秒数，不是 Unix epoch，与 URL logger 事件语义一致。
 - `family` 是 original tuple 的 L3 family，当前为 `AF_INET` 或 `AF_INET6`；`l4proto` 是 original tuple 的 L4 protocol；`tuple_dir=0` 表示 tuple 固定取 `IP_CT_DIR_ORIGINAL`。
 - `evidence_dir=0/1` 分别表示命中证据来自 `IP_CT_DIR_ORIGINAL/IP_CT_DIR_REPLY`；domain host event 固定为 original，protocol-only event 记录实际命中 packet 的方向。`reserved` 当前必须忽略。
@@ -1640,7 +1641,7 @@ grep '^quic_' /dev/natflow_dpi_ctl
 
 **升级后用新连接核对诊断。** 旧主模块已经结束检测的连接会保留原有状态。若旧版记录了结束原因和 `dpi_miss=none`，却没有记录无 SNI 标志，新主模块读取时会显示 `no_evidence`，后续摘链样本也沿用该结果。升级不会回放握手。评估新版时应排除升级前已存在的连接。
 
-识别库 v3 至 v18 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
+识别库 v3 至 v19 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
 
 **排查 TLS 时看 ClientHello 到达的时机。** 对仍在慢路径、有可用 Natflow 会话且域名检测未结束的连接，在 TCP 三次握手后、首个 ClientHello 前启用 DPI，仍有机会识别 SNI。若在 ClientHello 通过后才启用，先前的握手不会回放。新建连接也可能不携带 SNI。TCP/995 等端口不能单独证明应用身份。
 
