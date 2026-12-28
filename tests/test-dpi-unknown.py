@@ -175,6 +175,16 @@ with tempfile.TemporaryDirectory() as directory:
     # Replay an older snapshot against the new catalog. Check that the report
     # keeps the same exact, suffix and shared-host boundaries as the library.
     hosts = {"y.qq.com": "QQ_MUSIC", "other.y.qq.com": "QQ",
+             "store-wx-apk7.lenovomm.cn": "LENOVO_SERVICES", "img.lenovomm.com": "LENOVO_SERVICES",
+             "download.lenovo.com": "LENOVO_SERVICES", "sentry-lb.lenovo.com.cn": "LENOVO_SERVICES",
+             "notlenovomm.cn": None, "lenovomm.com.invalid": None, "other.lenovo.com": None,
+             "r.cc.cmbimg.com": "CHINA_MERCHANTS_BANK", "bill.cdcc.cmbchina.com": "CHINA_MERCHANTS_BANK",
+             "notcmbchina.com": None, "cmbimg.com.invalid": None,
+             "sur.telemetry.intel.com": "INTEL_SERVICES", "cache.api.intel.com": "INTEL_SERVICES",
+             "dsadata.intel.com": "INTEL_DSA", "other.telemetry.intel.com": None,
+             "browserplat.vivo.com.cn": "VIVO_BROWSER", "sub.browserplat.vivo.com.cn": None,
+             "releases.openai.com": "OPENAI_RELEASES", "sub.releases.openai.com": None,
+             "api.openai.com": "OPENAI_API", "chatgpt.com": "CHATGPT", "platform.openai.com": None,
              "storage.googleapis.com": "GOOGLE_CLOUD_STORAGE",
              "bucket.storage.googleapis.com": None, "storage.googleapis.com.invalid": None,
              "cl2-cn.apple.com": "APPLE_SERVICES", "x.cl2-cn.apple.com": None,

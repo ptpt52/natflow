@@ -469,6 +469,7 @@ proto_values()
 	grok-tls) printf '%s\n' '2 24590 15 0' ;;
 	cursor) printf '%s\n' '1 24591 15 0' ;;
 	openai-api-tls) printf '%s\n' '2 24592 15 0' ;;
+	openai-releases-tls) printf '%s\n' '2 28793 17 0' ;;
 	aliyun-drive) printf '%s\n' '1 28694 16 0' ;;
 	quark-drive-tls) printf '%s\n' '2 28695 16 0' ;;
 	onedrive) printf '%s\n' '1 28696 16 0' ;;
@@ -570,8 +571,10 @@ proto_values()
 	apple-pcc-tls) printf '%s\n' '2 24595 15 0' ;;
 	apple-siri-tls) printf '%s\n' '2 24596 15 0' ;;
 	tencent-services-tls) printf '%s\n' '2 28739 1 0' ;;
+	lenovo-services) printf '%s\n' '1 28740 1 0' ;;
 	lenovo-services-tls) printf '%s\n' '2 28740 1 0' ;;
 	intel-dsa-tls) printf '%s\n' '2 28741 17 0' ;;
+	intel-services-tls) printf '%s\n' '2 28791 1 0' ;;
 	ubuntu-connectivity-tls) printf '%s\n' '2 28742 1 0' ;;
 	cloudflare-nel-tls) printf '%s\n' '2 28743 1 0' ;;
 	amazon-alexa-tls) printf '%s\n' '2 28744 9 0' ;;
@@ -624,6 +627,7 @@ proto_values()
 	janitor-ai-tls) printf '%s\n' '2 24603 15 0' ;;
 	vivo-services-tls) printf '%s\n' '2 28745 1 0' ;;
 	vivo-app-store-tls) printf '%s\n' '2 28746 17 0' ;;
+	vivo-browser-tls) printf '%s\n' '2 28792 1 0' ;;
 	samsung-services-tls) printf '%s\n' '2 28747 1 0' ;;
 	sina-services-tls) printf '%s\n' '2 28748 1 0' ;;
 	naver-services-tls) printf '%s\n' '2 28749 1 0' ;;
@@ -669,6 +673,8 @@ proto_values()
 	jd-pay-tls) printf '%s\n' '2 32771 19 0' ;;
 	jd-finance-tls) printf '%s\n' '2 32772 19 0' ;;
 	unionpay-tls) printf '%s\n' '2 32773 19 0' ;;
+	china-merchants-bank) printf '%s\n' '1 32775 19 0' ;;
+	china-merchants-bank-tls) printf '%s\n' '2 32775 19 0' ;;
 	proton-wallet-tls) printf '%s\n' '2 32774 19 0' ;;
 	amap-tls) printf '%s\n' '2 36869 20 0' ;;
 	baidu-maps-tls) printf '%s\n' '2 36870 20 0' ;;

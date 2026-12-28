@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 13，包含 26 个协议、313 个应用和服务。源码维护 1200 条域名规则、9 个品牌应用的载荷特征和 POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 14，包含 26 个协议、317 个应用和服务。源码维护 1206 条域名规则、9 个品牌应用的载荷特征和 POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -282,8 +282,10 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x7074` | 格力智能家居 |
 | `0x7075` | Google Cloud Storage |
 | `0x7076` | 腾达服务 |
+| `0x7077`–`0x7079` | Intel 通用服务、vivo 浏览器服务、OpenAI 软件下载 |
 | `0x8001` | 支付宝 |
 | `0x8002`–`0x8006` | 微信支付、京东支付、京东金融、银联、Proton Wallet |
+| `0x8007` | 招商银行 |
 | `0x9001` | 百度搜索 |
 | `0x9002`–`0x9003` | DuckDuckGo、Google 地图搜索 |
 | `0x9004` | Waze |
@@ -445,7 +447,7 @@ Telegram、Signal、Steam 和网易游戏。[双栈用例](tests/dpi/cases/servi
   [滴滴](https://github.com/v2fly/domain-list-community/blob/master/data/didi)的四个专用域及
   `api.didi.cn` 包含静态资源与接口，命中不能证明用户下单。
   [腾讯](https://github.com/v2fly/domain-list-community/blob/master/data/tencent)和
-  [联想](https://github.com/v2fly/domain-list-community/blob/master/data/lenovo)仅收录具体主机。
+  [联想](https://github.com/v2fly/domain-list-community/blob/master/data/lenovo)在 v10 仅收录具体主机。联想域名的后续调整见 [v15](#service-v15)。
   腾讯的共享资源和遥测不归入 QQ 或微信。
 - 按 [Apple 网络清单](https://support.apple.com/en-us/101555)，
   `apple-relay.cloudflare.com`、`apple-relay.fastly-edge.com` 和 `cp4.cloudflare.com`
@@ -563,6 +565,32 @@ DNS 命中只记意图，实际设备连接按当前 TCP 原方向报文独立�
 Apple、腾达和 vivo 也只归属到厂商服务。域名本身不能证明执行了定位、远程控制或设备更新。
 [合成用例](tests/dpi/cases/service-v14.cases)覆盖 TLS 精确主机名和相似名称、HTTP Host 规范化以及 DNS 查询意图。
 
+<a id="service-v15"></a>
+
+### 联想、招商银行与软件服务
+
+识别库 v15 对应目录修订号 14。保留原有 339 项，新增四个服务 ID。
+后缀规则覆盖主域和以点分隔的子域。精确规则只匹配表中列出的主机名。
+
+| 匹配范围 | 主机名或域名 | 应用 ID | 目录名称 | 类别 |
+| --- | --- | --- | --- | --- |
+| 后缀 | `lenovomm.cn`、`lenovomm.com` | `0x7044` | `LENOVO_SERVICES` | 基础设施（1） |
+| 精确 | `download.lenovo.com`、`sentry-lb.lenovo.com.cn` | `0x7044` | `LENOVO_SERVICES` | 基础设施（1） |
+| 后缀 | `cmbchina.com`、`cmbimg.com` | `0x8007` | `CHINA_MERCHANTS_BANK` | 支付（19） |
+| 精确 | `sur.telemetry.intel.com`、`cache.api.intel.com` | `0x7077` | `INTEL_SERVICES` | 基础设施（1） |
+| 精确 | `browserplat.vivo.com.cn` | `0x7078` | `VIVO_BROWSER` | 基础设施（1） |
+| 精确 | `releases.openai.com` | `0x7079` | `OPENAI_RELEASES` | 软件分发（17） |
+
+- [联想的两个专用域](https://www.netify.ai/resources/applications/lenovo)覆盖下载、图片和接口服务。
+  两条后缀规则替代原来的四条精确项，保留原 ID。`store-wx-apk7.lenovomm.cn` 只表示访问联想服务，无法推断下载的应用。
+- [招商银行域名清单](https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/cmb)中只选取网关样本出现的两个域。
+  `r.cc.cmbimg.com` 和 `bill.cdcc.cmbchina.com` 都归入银行服务。该分类不表示发生了支付或转账。
+- [Intel 遥测](https://www.netify.ai/resources/hostnames/sur.telemetry.intel.com)与驱动助手 `dsadata.intel.com` 分开统计。
+  [vivo 浏览器服务端点](https://www.netify.ai/resources/hostnames/browserplat.vivo.com.cn)无法证明浏览器正在前台运行。
+  [OpenAI 软件下载](https://github.com/openai/codex#readme)与 `api.openai.com`、`chatgpt.com` 分开统计。
+- [双栈用例](tests/dpi/cases/service-v15.cases)覆盖主域、子域、相似名称、HTTP Host 规范化及 DNS 查询。
+  DNS 查询只增加意图计数，连接仍归入 DNS。域名规则不根据目标 IP 扩展到其他连接。
+
 ### 域名匹配边界
 
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
@@ -587,7 +615,7 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 671 条精确项排在 529 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 673 条精确项排在 533 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 

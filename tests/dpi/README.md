@@ -262,10 +262,11 @@ of exact names. GitHub release downloads, Actions, Packages and Copilot must
 retain separate results. A match identifies the endpoint, not the client process.
 
 Library version 10 (catalog revision 10) adds [193 cases](cases/service-v10.cases).
-TLS checks cover all 65 new names. A child of each of the 31 suffixes must match
-and a child of each of the 34 exact names must stay unknown. The other cases
-cover 31 partial labels, 29 unrelated names and three mixed-case HTTP Hosts
-with ports. Check Apple PCC and Cloudflare NEL separately from WARP and Tunnel.
+TLS checks cover all 65 names and their children. Since v15, four Lenovo
+children and two siblings match LENOVO_SERVICES under the two dedicated
+domains. The other exact names still exclude children. The suite also covers
+partial labels, unrelated names and mixed-case HTTP Hosts with ports.
+Check Apple PCC and Cloudflare NEL separately from WARP and Tunnel.
 
 Library version 11 (catalog revision 11) adds [591 cases](cases/service-v11.cases).
 They cover all 485 new rules with TLS, 29 subdomain and fallback checks,
@@ -311,6 +312,14 @@ catalog before and after loading v14. All 337 existing entries must remain
 unchanged. Expect revision 13 and 339 entries including GOOGLE_CLOUD_STORAGE
 (28789, category 16) and TENDA_SERVICES (28790, category 1). After a rollback
 to v13, expect 337 active entries and 339 retained names.
+
+Library version 15 adds [36 cases](cases/service-v15.cases). Check four
+suffixes at their roots, at service hosts and across label boundaries. Test
+the six exact names and their children, mixed-case HTTP Hosts with ports,
+and a DNS query for a bank endpoint. Check that Intel DSA and OpenAI API
+stay distinct from Intel services and OpenAI downloads. Load v15 over v14
+and compare all 339 existing catalog rows. Expect revision 14 and 343 rows.
+On rollback to v14, expect 339 active entries and 343 retained names.
 
 For X-WRT, test the sampling threshold with history disabled and DPI enabled.
 With `unknown_available=1`, set `natflow.dpi.unknown_min_bytes=65536`, commit

@@ -1126,6 +1126,15 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_TENDA_SERVICES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
 		0, "TENDA_SERVICES"
 	},
+	{	NATFLOW_DPI_APP_INTEL_SERVICES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
+		0, "INTEL_SERVICES"
+	},
+	{	NATFLOW_DPI_APP_VIVO_BROWSER, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
+		0, "VIVO_BROWSER"
+	},
+	{	NATFLOW_DPI_APP_OPENAI_RELEASES, NATFLOW_DPI_CATEGORY_SOFTWARE_DISTRIBUTION,
+		0, "OPENAI_RELEASES"
+	},
 	{	NATFLOW_DPI_APP_ALIPAY, NATFLOW_DPI_CATEGORY_PAYMENT,
 		0, "ALIPAY"
 	},
@@ -1143,6 +1152,9 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	},
 	{	NATFLOW_DPI_APP_PROTON_WALLET, NATFLOW_DPI_CATEGORY_PAYMENT,
 		0, "PROTON_WALLET"
+	},
+	{	NATFLOW_DPI_APP_CHINA_MERCHANTS_BANK, NATFLOW_DPI_CATEGORY_PAYMENT,
+		0, "CHINA_MERCHANTS_BANK"
 	},
 	{	NATFLOW_DPI_APP_BAIDU_SEARCH, NATFLOW_DPI_CATEGORY_SEARCH,
 		0, "BAIDU_SEARCH"
@@ -1530,6 +1542,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_GROK),
 	NATFLOW_DPI_STATIC_DOMAIN("api.openai.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_OPENAI_API),
+	NATFLOW_DPI_STATIC_DOMAIN("releases.openai.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_OPENAI_RELEASES),
 	NATFLOW_DPI_STATIC_DOMAIN("yunpan.aliyun.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_ALIYUN_DRIVE),
 	NATFLOW_DPI_STATIC_DOMAIN("pan.quark.cn", NATFLOW_DPI_DOMAIN_EXACT,
@@ -1789,18 +1803,18 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_TENCENT_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("galileotelemetry.tencent.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_TENCENT_SERVICES),
-	NATFLOW_DPI_STATIC_DOMAIN("cnszui.lenovomm.com", NATFLOW_DPI_DOMAIN_EXACT,
-	                          NATFLOW_DPI_APP_LENOVO_SERVICES),
-	NATFLOW_DPI_STATIC_DOMAIN("osfsr.lenovomm.com", NATFLOW_DPI_DOMAIN_EXACT,
-	                          NATFLOW_DPI_APP_LENOVO_SERVICES),
-	NATFLOW_DPI_STATIC_DOMAIN("calendar.lenovomm.com", NATFLOW_DPI_DOMAIN_EXACT,
+	NATFLOW_DPI_STATIC_DOMAIN("download.lenovo.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_LENOVO_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("one.lenovo.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_LENOVO_SERVICES),
-	NATFLOW_DPI_STATIC_DOMAIN("ams.lenovomm.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	NATFLOW_DPI_STATIC_DOMAIN("sentry-lb.lenovo.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_LENOVO_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("dsadata.intel.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_INTEL_DSA),
+	NATFLOW_DPI_STATIC_DOMAIN("cache.api.intel.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_INTEL_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("sur.telemetry.intel.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_INTEL_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("connectivity-check.ubuntu.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_UBUNTU_CONNECTIVITY),
 	NATFLOW_DPI_STATIC_DOMAIN("a.nel.cloudflare.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -1929,6 +1943,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_VIVO_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("vnote.vivo.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_VIVO_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("browserplat.vivo.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_VIVO_BROWSER),
 	NATFLOW_DPI_STATIC_DOMAIN("main.appstore.vivo.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_VIVO_APP_STORE),
 	NATFLOW_DPI_STATIC_DOMAIN("main-v6.appstore.vivo.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
@@ -3094,6 +3110,10 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_WECHAT_PAY),
 	NATFLOW_DPI_STATIC_DOMAIN("unionpay.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_UNIONPAY),
+	NATFLOW_DPI_STATIC_DOMAIN("cmbchina.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_CHINA_MERCHANTS_BANK),
+	NATFLOW_DPI_STATIC_DOMAIN("lenovomm.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_LENOVO_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("amapauto.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_AMAP),
 	NATFLOW_DPI_STATIC_DOMAIN("biliintl.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -3102,6 +3122,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_KUAISHOU),
 	NATFLOW_DPI_STATIC_DOMAIN("chatgpt.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_CHATGPT),
+	NATFLOW_DPI_STATIC_DOMAIN("lenovomm.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_LENOVO_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("discord.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_DISCORD),
 	NATFLOW_DPI_STATIC_DOMAIN("musemuse.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -3248,6 +3270,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_APPLE_ICLOUD),
 	NATFLOW_DPI_STATIC_DOMAIN("alipay.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_ALIPAY),
+	NATFLOW_DPI_STATIC_DOMAIN("cmbimg.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_CHINA_MERCHANTS_BANK),
 	NATFLOW_DPI_STATIC_DOMAIN("sndcdn.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_SOUNDCLOUD),
 	NATFLOW_DPI_STATIC_DOMAIN("signal.org", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -5769,7 +5793,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 14
+#define NATFLOW_DPI_LIBRARY_VERSION 15
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {
