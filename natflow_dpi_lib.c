@@ -67,6 +67,8 @@ enum natflow_dpi_machine_class_id {
 #define NATFLOW_DPI_IQIYI_PAYLOAD_MAX 299
 
 #define NATFLOW_DPI_AUTOMATON_DISCOVERY_MASK 0x00ffu
+/* While unclaimed, keep the candidate mask usable by older libraries. */
+#define NATFLOW_DPI_DISCOVERY_WILD_RIFT_REQUEST 0x0100u
 #define NATFLOW_DPI_AUTOMATON_MACHINE_MASK 0x7f00u
 #define NATFLOW_DPI_AUTOMATON_MACHINE_SHIFT 8
 #define NATFLOW_DPI_AUTOMATON_STATE_MASK 0x00ffu
@@ -564,6 +566,54 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	},
 	{	NATFLOW_DPI_APP_DOFUS_TOUCH, NATFLOW_DPI_CATEGORY_GAMING,
 		0, "DOFUS_TOUCH"
+	},
+	{	NATFLOW_DPI_APP_HONOR_OF_KINGS, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "HONOR_OF_KINGS"
+	},
+	{	NATFLOW_DPI_APP_GAME_FOR_PEACE, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "GAME_FOR_PEACE"
+	},
+	{	NATFLOW_DPI_APP_DELTA_FORCE, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "DELTA_FORCE"
+	},
+	{	NATFLOW_DPI_APP_GENSHIN_IMPACT, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "GENSHIN_IMPACT"
+	},
+	{	NATFLOW_DPI_APP_LOL_WILD_RIFT, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "LOL_WILD_RIFT"
+	},
+	{	NATFLOW_DPI_APP_CROSSFIRE, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "CROSSFIRE"
+	},
+	{	NATFLOW_DPI_APP_HONKAI_STAR_RAIL, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "HONKAI_STAR_RAIL"
+	},
+	{	NATFLOW_DPI_APP_ZENLESS_ZONE_ZERO, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "ZENLESS_ZONE_ZERO"
+	},
+	{	NATFLOW_DPI_APP_IDENTITY_V, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "IDENTITY_V"
+	},
+	{	NATFLOW_DPI_APP_SKY_CHILDREN_OF_LIGHT, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "SKY_CHILDREN_OF_LIGHT"
+	},
+	{	NATFLOW_DPI_APP_EGGY_PARTY, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "EGGY_PARTY"
+	},
+	{	NATFLOW_DPI_APP_MINECRAFT, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "MINECRAFT"
+	},
+	{	NATFLOW_DPI_APP_PUBG_MOBILE, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "PUBG_MOBILE"
+	},
+	{	NATFLOW_DPI_APP_QQ_SPEED, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "QQ_SPEED"
+	},
+	{	NATFLOW_DPI_APP_HUANLE_DOUDIZHU, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "HUANLE_DOUDIZHU"
+	},
+	{	NATFLOW_DPI_APP_FANTASY_WESTWARD_JOURNEY, NATFLOW_DPI_CATEGORY_GAMING,
+		0, "FANTASY_WESTWARD_JOURNEY"
 	},
 	{	NATFLOW_DPI_APP_TAOBAO, NATFLOW_DPI_CATEGORY_SHOPPING,
 		0, "TAOBAO"
@@ -1596,6 +1646,82 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_APPLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("game.163.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_NETEASE_GAMES),
+	NATFLOW_DPI_STATIC_DOMAIN("pvp.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HONOR_OF_KINGS),
+	NATFLOW_DPI_STATIC_DOMAIN("gp.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GAME_FOR_PEACE),
+	NATFLOW_DPI_STATIC_DOMAIN("df.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_DELTA_FORCE),
+	NATFLOW_DPI_STATIC_DOMAIN("ys.mihoyo.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GENSHIN_IMPACT),
+	NATFLOW_DPI_STATIC_DOMAIN("genshin.hoyoverse.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GENSHIN_IMPACT),
+	NATFLOW_DPI_STATIC_DOMAIN("hk4e-api.mihoyo.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GENSHIN_IMPACT),
+	NATFLOW_DPI_STATIC_DOMAIN("hk4e-sdk.mihoyo.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GENSHIN_IMPACT),
+	NATFLOW_DPI_STATIC_DOMAIN("hk4e-sdk-os.hoyoverse.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GENSHIN_IMPACT),
+	NATFLOW_DPI_STATIC_DOMAIN("lolm.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_LOL_WILD_RIFT),
+	NATFLOW_DPI_STATIC_DOMAIN("wildrift.leagueoflegends.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_LOL_WILD_RIFT),
+	NATFLOW_DPI_STATIC_DOMAIN("cf.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_CROSSFIRE),
+	NATFLOW_DPI_STATIC_DOMAIN("cfm.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_CROSSFIRE),
+	NATFLOW_DPI_STATIC_DOMAIN("sr.mihoyo.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HONKAI_STAR_RAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("hsr.hoyoverse.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HONKAI_STAR_RAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("hkrpg-api.mihoyo.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HONKAI_STAR_RAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("hkrpg-sdk.mihoyo.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HONKAI_STAR_RAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("hkrpg-sdk-os.hoyoverse.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HONKAI_STAR_RAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("zzz.mihoyo.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ZENLESS_ZONE_ZERO),
+	NATFLOW_DPI_STATIC_DOMAIN("zenless.hoyoverse.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ZENLESS_ZONE_ZERO),
+	NATFLOW_DPI_STATIC_DOMAIN("nap-sdk.mihoyo.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ZENLESS_ZONE_ZERO),
+	NATFLOW_DPI_STATIC_DOMAIN("nap-sdk-os.hoyoverse.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ZENLESS_ZONE_ZERO),
+	NATFLOW_DPI_STATIC_DOMAIN("id5.163.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_IDENTITY_V),
+	NATFLOW_DPI_STATIC_DOMAIN("h55.update.netease.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_IDENTITY_V),
+	NATFLOW_DPI_STATIC_DOMAIN("h55.proxima.nie.netease.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_IDENTITY_V),
+	NATFLOW_DPI_STATIC_DOMAIN("sky.163.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_SKY_CHILDREN_OF_LIGHT),
+	NATFLOW_DPI_STATIC_DOMAIN("ma75.update.netease.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_SKY_CHILDREN_OF_LIGHT),
+	NATFLOW_DPI_STATIC_DOMAIN("ma75.proxima.nie.netease.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_SKY_CHILDREN_OF_LIGHT),
+	NATFLOW_DPI_STATIC_DOMAIN("party.163.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_EGGY_PARTY),
+	NATFLOW_DPI_STATIC_DOMAIN("mc.163.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_MINECRAFT),
+	NATFLOW_DPI_STATIC_DOMAIN("g79mclobt.nie.netease.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_MINECRAFT),
+	NATFLOW_DPI_STATIC_DOMAIN("speed.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_SPEED),
+	NATFLOW_DPI_STATIC_DOMAIN("speedm.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_SPEED),
+	NATFLOW_DPI_STATIC_DOMAIN("hlddz.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HUANLE_DOUDIZHU),
+	NATFLOW_DPI_STATIC_DOMAIN("huanle.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HUANLE_DOUDIZHU),
+	NATFLOW_DPI_STATIC_DOMAIN("my.163.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_FANTASY_WESTWARD_JOURNEY),
+	NATFLOW_DPI_STATIC_DOMAIN("xyq.163.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_FANTASY_WESTWARD_JOURNEY),
+	NATFLOW_DPI_STATIC_DOMAIN("g18.proxima.nie.netease.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_FANTASY_WESTWARD_JOURNEY),
+	NATFLOW_DPI_STATIC_DOMAIN("codm.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_COD_MOBILE),
 	NATFLOW_DPI_STATIC_DOMAIN("tongyi.aliyun.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_QWEN),
 	NATFLOW_DPI_STATIC_DOMAIN("qianwen.aliyun.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -2720,6 +2846,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_CLAUDE),
 	NATFLOW_DPI_STATIC_DOMAIN("stream.qqmusic.qq.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_QQ_MUSIC),
+	NATFLOW_DPI_STATIC_DOMAIN("minecraftservices.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_MINECRAFT),
 	NATFLOW_DPI_STATIC_DOMAIN("youtube-nocookie.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_YOUTUBE),
 	NATFLOW_DPI_STATIC_DOMAIN("aliexpress-media.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -2756,6 +2884,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_IROH_RELAY),
 	NATFLOW_DPI_STATIC_DOMAIN("api.myqnapcloud.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_QNAP_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("playdeltaforce.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_DELTA_FORCE),
 	NATFLOW_DPI_STATIC_DOMAIN("windowsupdate.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_WINDOWS_UPDATE),
 	NATFLOW_DPI_STATIC_DOMAIN("githubcopilot.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -2820,6 +2950,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_RAZER_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("kuaishouapps.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_KUAISHOU),
+	NATFLOW_DPI_STATIC_DOMAIN("honorofkings.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_HONOR_OF_KINGS),
 	NATFLOW_DPI_STATIC_DOMAIN("byteoversea.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("googlevideo.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -2980,6 +3112,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_XIAOHONGSHU),
 	NATFLOW_DPI_STATIC_DOMAIN("toutiaoapi.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TOUTIAO),
+	NATFLOW_DPI_STATIC_DOMAIN("pubgmobile.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_PUBG_MOBILE),
 	NATFLOW_DPI_STATIC_DOMAIN("discord.media", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_DISCORD),
 	NATFLOW_DPI_STATIC_DOMAIN("instagram.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -3092,6 +3226,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_PINDUODUO),
 	NATFLOW_DPI_STATIC_DOMAIN("sc-static.net", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_SNAPCHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("minecraft.net", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_MINECRAFT),
 	NATFLOW_DPI_STATIC_DOMAIN("byteicdn.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_TIKTOK),
 	NATFLOW_DPI_STATIC_DOMAIN("dingtalk.com", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -3220,6 +3356,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_BILIBILI),
 	NATFLOW_DPI_STATIC_DOMAIN("ksapisrv.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_KUAISHOU),
+	NATFLOW_DPI_STATIC_DOMAIN("yuanshen.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_GENSHIN_IMPACT),
 	NATFLOW_DPI_STATIC_DOMAIN("chatgpt.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_CHATGPT),
 	NATFLOW_DPI_STATIC_DOMAIN("lenovomm.cn", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -4506,6 +4644,87 @@ static bool natflow_dpi_gree_discovery(const unsigned char *data, unsigned int l
 	       natflow_dpi_gree_member(mac + 14, data + len - 1);
 }
 
+/* Original payloads only. Several Tencent games share the same framing,
+ * so require both the title-specific prefix and the service port. */
+static unsigned int natflow_dpi_game_tcp(const unsigned char *data,
+        unsigned int len, __be16 server_port)
+{
+	if (len < 8)
+		return 0;
+	switch (data[0]) {
+	case 0x01:
+		if (len == 42 && natflow_dpi_read_be32(data + 1) == len &&
+		        data[5] == 7 && !natflow_dpi_read_be32(data + 6) &&
+		        natflow_dpi_read_be32(data + 14) == 0x00004da6)
+			return NATFLOW_DPI_APP_GENSHIN_IMPACT;
+		break;
+	case 0x33:
+		if (data[1] != 0x66 || data[2])
+			break;
+		if (data[3] == 0x0a && ntohs(server_port) >= 6000 &&
+		        ntohs(server_port) <= 9000)
+			return NATFLOW_DPI_APP_HONOR_OF_KINGS;
+		if (data[3] == 0x0b && (server_port == __constant_htons(10001) ||
+		                        server_port == __constant_htons(11001)))
+			return NATFLOW_DPI_APP_LOL_WILD_RIFT;
+		if (data[3] == 0x08 && server_port == __constant_htons(10000))
+			return NATFLOW_DPI_APP_QQ_SPEED;
+		break;
+	case 0x43:
+		if (server_port == __constant_htons(12000) &&
+		        natflow_dpi_read_be32(data) == 0x4366aa00)
+			return NATFLOW_DPI_APP_HUANLE_DOUDIZHU;
+		break;
+	case 0xf1:
+		if (len > 100 && natflow_dpi_read_be32(data + 2) == 0x01000000 &&
+		        data[len - 1] == 0xf2)
+			return NATFLOW_DPI_APP_CROSSFIRE;
+		break;
+	}
+	return 0;
+}
+
+static unsigned int natflow_dpi_game_udp(unsigned int *word, const unsigned char *data,
+        unsigned int len, __be16 server_port)
+{
+	switch (len) {
+	case 9:
+	case 35:
+		if (natflow_dpi_read_be32(data) == 0xc7d91999 &&
+		        ((len == 9 && data[4] == 0x3c && !data[8]) ||
+		         (len == 35 && data[4] == 0x0a)))
+			return NATFLOW_DPI_APP_CROSSFIRE;
+		break;
+	case 12:
+		if (data[0] == 1 && natflow_dpi_read_be16(data + 2) == 0xd001 &&
+		        natflow_dpi_read_be32(data + 8) == 0x00010101)
+			return NATFLOW_DPI_APP_NETEASE_GAMES;
+		break;
+	case 20:
+		if ((server_port == __constant_htons(22101) ||
+		        server_port == __constant_htons(22102)) &&
+		        natflow_dpi_read_be32(data) == 0xff && !natflow_dpi_read_be32(data + 4) &&
+		        natflow_dpi_read_be32(data + 12) == 0x499602d2 &&
+		        natflow_dpi_read_be32(data + 16) == 0xffffffff)
+			return NATFLOW_DPI_APP_GENSHIN_IMPACT;
+		break;
+	case 22:
+		if (natflow_dpi_read_be32(data) == 0x0102c841 &&
+		        natflow_dpi_read_be32(data + 14) == 0x00040004 &&
+		        natflow_dpi_read_be32(data + 18) == 0x41304231)
+			return NATFLOW_DPI_APP_LOL_WILD_RIFT;
+		break;
+	case 69:
+		/* A request alone must not exclude stronger evidence on this flow. */
+		if ((server_port == __constant_htons(15004) ||
+		        server_port == __constant_htons(15007)) &&
+		        natflow_dpi_read_be32(data) == 0x04000000)
+			*word |= NATFLOW_DPI_DISCOVERY_WILD_RIFT_REQUEST;
+		break;
+	}
+	return 0;
+}
+
 static struct natflow_dpi_payload_app_result
 natflow_dpi_payload_app_machine_step(unsigned int *word,
                                      const unsigned char *data,
@@ -4536,6 +4755,22 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 			return natflow_dpi_whatsapp_app_machine_step(word, data,
 			        payload_len, inspect_len, direction);
 		return natflow_dpi_payload_app_pending();
+	}
+	if (direction == NATFLOW_L7_DIR_ORIGINAL && inspect_len == payload_len) {
+		unsigned int game = 0;
+
+		if (l4proto == IPPROTO_TCP)
+			game = natflow_dpi_game_tcp(data, payload_len, server_port);
+		else if (l4proto == IPPROTO_UDP)
+			game = natflow_dpi_game_udp(word, data, payload_len, server_port);
+		if (game)
+			return natflow_dpi_payload_app_terminal(game, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
+	} else if ((automaton & NATFLOW_DPI_DISCOVERY_WILD_RIFT_REQUEST) &&
+	           l4proto == IPPROTO_UDP && direction == NATFLOW_L7_DIR_REPLY &&
+	           payload_len == 359 && inspect_len >= 4 &&
+	           natflow_dpi_read_be32(data) == 0x10000000) {
+		return natflow_dpi_payload_app_terminal(
+		           NATFLOW_DPI_APP_LOL_WILD_RIFT, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
 	}
 	if (l4proto == IPPROTO_TCP) {
 		struct natflow_dpi_payload_app_result http = { };
@@ -5870,7 +6105,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 		mask = natflow_dpi_candidate_machine_class_mask(p->l4proto, p->server_port);
 		if (word)
 			mask &= word;
-		word = mask;
+		word = mask | (word & NATFLOW_DPI_DISCOVERY_WILD_RIFT_REQUEST);
 	}
 	if (!mask)
 		return;
@@ -5912,7 +6147,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 17
+#define NATFLOW_DPI_LIBRARY_VERSION 18
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {

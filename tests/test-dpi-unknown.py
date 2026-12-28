@@ -175,6 +175,16 @@ with tempfile.TemporaryDirectory() as directory:
     # Replay an older snapshot against the new catalog. Check that the report
     # keeps the same exact, suffix and shared-host boundaries as the library.
     hosts = {"y.qq.com": "QQ_MUSIC", "other.y.qq.com": "QQ",
+             "pvp.qq.com": "HONOR_OF_KINGS", "m.pvp.qq.com": "QQ", "gp.qq.com": "GAME_FOR_PEACE",
+             "df.qq.com": "DELTA_FORCE", "www.pubgmobile.com": "PUBG_MOBILE",
+             "lolm.qq.com": "LOL_WILD_RIFT", "cfm.qq.com": "CROSSFIRE", "codm.qq.com": "COD_MOBILE",
+             "dispatchcnglobal.yuanshen.com": "GENSHIN_IMPACT", "notyuanshen.com": None,
+             "hkrpg-sdk.mihoyo.com": "HONKAI_STAR_RAIL", "other.mihoyo.com": "MIHOYO",
+             "zenless.hoyoverse.com": "ZENLESS_ZONE_ZERO", "other.hoyoverse.com": "MIHOYO",
+             "h55.update.netease.com": "IDENTITY_V", "ma75.update.netease.com": "SKY_CHILDREN_OF_LIGHT",
+             "g18.proxima.nie.netease.com": "FANTASY_WESTWARD_JOURNEY", "other.update.netease.com": None,
+             "party.163.com": "EGGY_PARTY", "mc.163.com": "MINECRAFT", "notminecraft.net": None,
+             "speedm.qq.com": "QQ_SPEED", "huanle.qq.com": "HUANLE_DOUDIZHU",
              "www.toutiao.com": "TOUTIAO", "api.toutiaoapi.com": "TOUTIAO", "nottoutiao.com": None,
              "fanqienovel.com": "FANQIE_NOVEL", "api5-normal-sinfonlinea.fqnovel.com": None,
              "hongguoduanju.com": "HONGGUO_DRAMA", "novelquickapp.com": "HONGGUO_DRAMA",

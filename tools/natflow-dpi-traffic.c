@@ -61,7 +61,8 @@ static void usage(FILE *stream, const char *program)
 	        "       %s udp-count-server bind-ip port count ready-file\n"
 	        "       %s udp-count-client server-ip port count source-port\n"
 	        "       %s tcp-ack-server bind-ip port ready-file\n"
-	        "       %s tcp-ack-client server-ip port count source-port done-file continue-file\n",
+	        "       %s tcp-ack-client server-ip port count source-port done-file continue-file\n"
+	        "For UDP reply, hex may be request-hex/reply-hex.\n",
 	        program, program, program, program, program, program, program,
 	        program);
 }
@@ -498,6 +499,7 @@ static void run_tcp_sequence_client(const struct traffic_endpoint *endpoint,
 static void run_udp_server(const struct traffic_endpoint *endpoint,
                            enum traffic_direction direction,
                            const unsigned char *payload, size_t payload_length,
+                           const unsigned char *probe, size_t probe_length,
                            const char *ready_file)
 {
 	unsigned char received[TRAFFIC_PAYLOAD_MAX];
@@ -522,6 +524,9 @@ static void run_udp_server(const struct traffic_endpoint *endpoint,
 		        memcmp(received, payload, payload_length) != 0)
 			fail_message("received UDP payload differs from fixture");
 	} else {
+		if ((size_t)length != probe_length ||
+		        memcmp(received, probe, probe_length) != 0)
+			fail_message("received UDP probe differs from fixture");
 		if (sendto(fd, payload, payload_length, 0,
 		           (const struct sockaddr *)&peer, peer_length) !=
 		        (ssize_t)payload_length)
@@ -533,9 +538,9 @@ static void run_udp_server(const struct traffic_endpoint *endpoint,
 static void run_udp_client(const struct traffic_endpoint *endpoint,
                            enum traffic_direction direction,
                            const unsigned char *payload, size_t payload_length,
+                           const unsigned char *probe, size_t probe_length,
                            unsigned int source_port)
 {
-	static const unsigned char probe = 0;
 	unsigned char received[TRAFFIC_PAYLOAD_MAX];
 	int fd = socket(endpoint->family, SOCK_DGRAM, 0);
 	ssize_t length;
@@ -551,7 +556,7 @@ static void run_udp_client(const struct traffic_endpoint *endpoint,
 		if (send(fd, payload, payload_length, 0) != (ssize_t)payload_length)
 			fail("send UDP payload");
 	} else {
-		if (send(fd, &probe, sizeof(probe), 0) != sizeof(probe))
+		if (send(fd, probe, probe_length, 0) != (ssize_t)probe_length)
 			fail("send UDP probe");
 		length = recv(fd, received, sizeof(received), 0);
 		if (length < 0)
@@ -765,6 +770,9 @@ static void run_tcp_ack_client(const struct traffic_endpoint *endpoint,
 int main(int argc, char **argv)
 {
 	unsigned char payload[TRAFFIC_PAYLOAD_MAX];
+	unsigned char probe[TRAFFIC_PAYLOAD_MAX];
+	size_t probe_length = 1;
+	const char *payload_hex;
 	struct traffic_endpoint endpoint;
 	enum traffic_role role;
 	enum traffic_direction direction;
@@ -843,7 +851,17 @@ int main(int argc, char **argv)
 		direction = TRAFFIC_REPLY;
 	else
 		fail_message("invalid traffic direction");
-	payload_length = parse_payload(argv[6], payload);
+	probe[0] = 0;
+	payload_hex = argv[6];
+	if (protocol == IPPROTO_UDP && direction == TRAFFIC_REPLY) {
+		const char *separator = strchr(payload_hex, '/');
+
+		if (separator) {
+			probe_length = parse_payload_span(payload_hex, separator - payload_hex, probe);
+			payload_hex = separator + 1;
+		}
+	}
+	payload_length = parse_payload(payload_hex, payload);
 
 	if (role == TRAFFIC_SERVER && protocol == IPPROTO_TCP)
 		run_tcp_server(&endpoint, direction, payload, payload_length, argv[7]);
@@ -851,10 +869,11 @@ int main(int argc, char **argv)
 		run_tcp_client(&endpoint, direction, payload, payload_length,
 		               source_port);
 	else if (role == TRAFFIC_SERVER)
-		run_udp_server(&endpoint, direction, payload, payload_length, argv[7]);
+		run_udp_server(&endpoint, direction, payload, payload_length,
+		               probe, probe_length, argv[7]);
 	else
 		run_udp_client(&endpoint, direction, payload, payload_length,
-		               source_port);
+		               probe, probe_length, source_port);
 
 	return EXIT_SUCCESS;
 }

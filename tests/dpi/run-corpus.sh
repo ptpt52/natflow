@@ -567,6 +567,30 @@ proto_values()
 	path-of-exile-tls) printf '%s\n' '2 12308 21 0' ;;
 	elder-scrolls-online-tls) printf '%s\n' '2 12309 21 0' ;;
 	cod-mobile-tls) printf '%s\n' '2 12310 21 0' ;;
+	honor-of-kings-tls) printf '%s\n' '2 12320 21 0' ;;
+	game-for-peace-tls) printf '%s\n' '2 12321 21 0' ;;
+	delta-force-tls) printf '%s\n' '2 12322 21 0' ;;
+	genshin-impact-tls) printf '%s\n' '2 12323 21 0' ;;
+	lol-wild-rift-tls) printf '%s\n' '2 12324 21 0' ;;
+	crossfire-tls) printf '%s\n' '2 12325 21 0' ;;
+	honkai-star-rail-tls) printf '%s\n' '2 12326 21 0' ;;
+	zenless-zone-zero-tls) printf '%s\n' '2 12327 21 0' ;;
+	identity-v-tls) printf '%s\n' '2 12328 21 0' ;;
+	sky-children-of-light-tls) printf '%s\n' '2 12329 21 0' ;;
+	eggy-party-tls) printf '%s\n' '2 12330 21 0' ;;
+	minecraft-tls) printf '%s\n' '2 12331 21 0' ;;
+	pubg-mobile-tls) printf '%s\n' '2 12332 21 0' ;;
+	qq-speed-tls) printf '%s\n' '2 12333 21 0' ;;
+	huanle-doudizhu-tls) printf '%s\n' '2 12334 21 0' ;;
+	fantasy-westward-journey-tls) printf '%s\n' '2 12335 21 0' ;;
+	game-for-peace) printf '%s\n' '1 12321 21 0' ;;
+	honor-of-kings-payload) printf '%s\n' '37 12320 21 0' ;;
+	genshin-impact-payload) printf '%s\n' '37 12323 21 0' ;;
+	lol-wild-rift-payload) printf '%s\n' '37 12324 21 0' ;;
+	crossfire-payload) printf '%s\n' '37 12325 21 0' ;;
+	qq-speed-payload) printf '%s\n' '37 12333 21 0' ;;
+	huanle-doudizhu-payload) printf '%s\n' '37 12334 21 0' ;;
+	netease-games-payload) printf '%s\n' '37 12298 21 0' ;;
 	gaijin-tls) printf '%s\n' '2 12311 21 0' ;;
 	lagofast-tls) printf '%s\n' '2 12312 21 0' ;;
 	gearup-booster-tls) printf '%s\n' '2 12313 21 0' ;;
@@ -796,6 +820,8 @@ validate_case()
 			fail "$case_file: invalid protocol/L4 pair in $name" ;;
 		dingtalk:udp|gree-payload:udp|wechat-payload:udp|iqiyi:tcp|whatsapp:udp|discord:tcp|zoom:tcp)
 		fail "$case_file: invalid application/L4 pair in $name" ;;
+		honor-of-kings-payload:udp|qq-speed-payload:udp|huanle-doudizhu-payload:udp|netease-games-payload:tcp)
+			fail "$case_file: invalid game/L4 pair in $name" ;;
 	esac
 	case $direction in original|reply|either) ;; *) fail "$case_file: invalid direction in $name" ;; esac
 	case $port in ""|*[!0-9]*) fail "$case_file: invalid port in $name" ;; esac
@@ -812,6 +838,12 @@ validate_case()
 	seq:*)
 		[ "$l4" = tcp ] || fail "$case_file: sequence requires TCP in $name"
 		validate_sequence "$name" "$payload"
+		;;
+	*/*)
+		[ "$l4:$direction" = udp:reply ] ||
+			fail "$case_file: request/reply pair requires UDP reply in $name"
+		validate_hex_payload "$name" "${payload%%/*}"
+		validate_hex_payload "$name" "${payload#*/}"
 		;;
 	*)
 		[ "$direction" != either ] ||

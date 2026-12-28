@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 16，包含 26 个协议、327 个应用和服务。源码维护 1244 条域名规则、9 个品牌应用的载荷特征和 IMAPS、POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 17，包含 26 个协议、343 个应用和服务。源码维护 1288 条域名规则、16 个应用或服务的载荷特征和 IMAPS、POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -237,6 +237,9 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x3013`–`0x3017` | Dota 2、流放之路、上古卷轴 Online、使命召唤手游、Gaijin |
 | `0x3018`–`0x301b` | LagoFast、GearUP Booster、Blacknut、Boosteroid |
 | `0x301c`–`0x301f` | 哔哩哔哩游戏、魔兽世界、Xbox Game Pass、DOFUS Touch |
+| `0x3020`–`0x3025` | 王者荣耀、和平精英、三角洲行动、原神、英雄联盟手游、穿越火线 |
+| `0x3026`–`0x302b` | 崩坏：星穹铁道、绝区零、第五人格、光·遇、蛋仔派对、我的世界 |
+| `0x302c`–`0x302f` | PUBG Mobile、QQ 飞车、欢乐斗地主、梦幻西游 |
 | `0x4001`–`0x4004` | 淘宝、AliExpress、Temu、SHEIN |
 | `0x4005`–`0x4007` | 京东、拼多多、eBay |
 | `0x4008`–`0x400c` | 美团、饿了么、闲鱼、唯品会、携程 |
@@ -642,6 +645,49 @@ v17 的目录修订号为 16。增加 5 个 App，补充 3 个已有 App 的端�
 
 [双栈回归](tests/dpi/cases/apps-v17.cases)覆盖每个新增主机与后缀、相似名称、共享服务、HTTP Host 规范化和 DNS 查询。评估实际收益时分开记录原先未知的连接和原先已归入其他应用的连接，后者只改变应用间的流量分布。
 
+<a id="games-v18"></a>
+
+### 热门游戏的服务和报文特征
+
+v18 在游戏类别（21）增加 16 款游戏，目录修订号升至 17。已有的使命召唤手游（`COD_MOBILE`，`0x3016`）补充 [`codm.qq.com`](https://codm.qq.com/)。共新增 38 个精确主机名、6 个后缀。游戏域名可以来自客户端、更新器、网页或内嵌组件。单凭域名命中无法证明正在对局，登录连接的结果也不会传播到同一设备的其他连接。
+
+| 游戏 | 目录名称与 ID | 标签边界后缀 | 精确主机名 |
+| --- | --- | --- | --- |
+| [王者荣耀](https://pvp.qq.com/) | `HONOR_OF_KINGS` · `0x3020` | `honorofkings.com` | `pvp.qq.com` |
+| [和平精英](https://gp.qq.com/) | `GAME_FOR_PEACE` · `0x3021` | 无 | `gp.qq.com` |
+| [三角洲行动](https://df.qq.com/) | `DELTA_FORCE` · `0x3022` | `playdeltaforce.com` | `df.qq.com` |
+| [原神](https://ys.mihoyo.com/) | `GENSHIN_IMPACT` · `0x3023` | `yuanshen.com` | `ys.mihoyo.com`、`genshin.hoyoverse.com`、`hk4e-api.mihoyo.com`、`hk4e-sdk.mihoyo.com`、`hk4e-sdk-os.hoyoverse.com` |
+| [英雄联盟手游](https://lolm.qq.com/) | `LOL_WILD_RIFT` · `0x3024` | 无 | `lolm.qq.com`、`wildrift.leagueoflegends.com` |
+| [穿越火线](https://cfm.qq.com/) | `CROSSFIRE` · `0x3025` | 无 | `cf.qq.com`、`cfm.qq.com` |
+| [崩坏：星穹铁道](https://sr.mihoyo.com/) | `HONKAI_STAR_RAIL` · `0x3026` | 无 | `sr.mihoyo.com`、`hsr.hoyoverse.com`、`hkrpg-api.mihoyo.com`、`hkrpg-sdk.mihoyo.com`、`hkrpg-sdk-os.hoyoverse.com` |
+| [绝区零](https://zzz.mihoyo.com/) | `ZENLESS_ZONE_ZERO` · `0x3027` | 无 | `zzz.mihoyo.com`、`zenless.hoyoverse.com`、`nap-sdk.mihoyo.com`、`nap-sdk-os.hoyoverse.com` |
+| [第五人格](https://id5.163.com/) | `IDENTITY_V` · `0x3028` | 无 | `id5.163.com`、`h55.update.netease.com`、`h55.proxima.nie.netease.com` |
+| [光·遇](https://sky.163.com/) | `SKY_CHILDREN_OF_LIGHT` · `0x3029` | 无 | `sky.163.com`、`ma75.update.netease.com`、`ma75.proxima.nie.netease.com` |
+| [蛋仔派对](https://party.163.com/) | `EGGY_PARTY` · `0x302a` | 无 | `party.163.com` |
+| [我的世界](https://mc.163.com/) | `MINECRAFT` · `0x302b` | `minecraft.net`、`minecraftservices.com` | `mc.163.com`、`g79mclobt.nie.netease.com` |
+| [PUBG Mobile](https://www.pubgmobile.com/) | `PUBG_MOBILE` · `0x302c` | `pubgmobile.com` | 无 |
+| [QQ 飞车](https://speedm.qq.com/) | `QQ_SPEED` · `0x302d` | 无 | `speed.qq.com`、`speedm.qq.com` |
+| [欢乐斗地主](https://hlddz.qq.com/) | `HUANLE_DOUDIZHU` · `0x302e` | 无 | `huanle.qq.com`、`hlddz.qq.com` |
+| [梦幻西游](https://my.163.com/) | `FANTASY_WESTWARD_JOURNEY` · `0x302f` | 无 | `my.163.com`、`xyq.163.com`、`g18.proxima.nie.netease.com` |
+
+共享域下仅登记游戏专用主机。米哈游的 `hk4e`、`hkrpg`、`nap` 对应关系参考 [UIGF 游戏标识](https://uigf.org/zh/mihoyo-api-collection/other/id.html)及[游戏服务域名资料](https://github.com/Jayconius/Pi-Hole-Gaming-Lists/blob/main/Gaming-Gacha-Whitelist.txt)。网易的项目代号参考 [OpenAppFilter 公开规则](https://github.com/destan19/OpenAppFilter/blob/4f4ddfaf40c59be1ee4bf7227ee4942aa5364c09/open-app-filter/files/feature.cfg)，只取特定主机。未登记的共享主机沿用原有分类。穿越火线、QQ 飞车、梦幻西游按游戏合并端游和手游。和平精英与 [PUBG Mobile](https://www.pubgmobile.com/) 分开统计。
+
+#### 没有可见域名时的补充识别
+
+复用载荷来源 37，不增加每连接存储或拉取长度。以下请求均指 conntrack 原方向且整段载荷可见，端口均取原始目的端口。长度单位为字节。报文分段或合并、产品改版及非典型端口均可能导致漏识别。
+
+| 目标 | 判定依据 | 验证范围 |
+| --- | --- | --- |
+| 王者荣耀、英雄联盟手游、QQ 飞车、欢乐斗地主 | TCP 至少 8 字节，前四字节与端口成对匹配。依次为 `3366000a` 配 6000 至 9000、`3366000b` 配 10001 或 11001、`33660008` 配 10000、`4366aa00` 配 12000 | 参考 [OpenAppFilter](https://github.com/destan19/OpenAppFilter/blob/4f4ddfaf40c59be1ee4bf7227ee4942aa5364c09/open-app-filter/files/feature.cfg) 的启发式规则。已做合成正反例。`3366000b` 也出现在其他游戏中，8888 和 65010 不按该前缀归入英雄联盟手游 |
+| [原神](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/protocols/genshin_impact.c) | TCP 长 42，核对首字节、内嵌长度、指令、保留字段与 `4da6` 标记。UDP 仅在 22101、22102 检查 20 字节握手的头部、保留字段和尾部，跳过变化的会话字段 | 公开样本覆盖 TCP 与 UDP，未把相似端口归入原神 |
+| [英雄联盟手游](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/protocols/lol_wild_rift.c) | UDP 长 22，检查头、尾及尾标前的长度字段。另一种握手要求 15004 或 15007 上长 69 的 `04000000` 请求和长 359 的 `10000000` 回复 | 两种 UDP 形态都有公开样本。第二种在回复方向命中，仅检查回复前四字节 |
+| [穿越火线](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/protocols/crossfire.c) | TCP 长度大于 100，核对起止字节及登录帧类型。UDP 同时检查 `c7d91999`、9 或 35 字节长度以及对应操作码 | TCP 登录帧、两种 UDP 报文均有公开样本。TCP 尾字节不可见时跳过 |
+| [网易游戏](https://github.com/ntop/nDPI/blob/54c31922798f75ef3460ddb5a338de0e73d61c26/src/lib/protocols/netease_games.c) | UDP 长 12，同时核对首字节、`d001` 和尾部 `00010101` | 仅识别该类请求，沿用 `NETEASE_GAMES`（`0x300a`），无法区分具体产品 |
+
+英雄联盟手游 69 字节请求只在未认领状态设置 bit 8，保留其他协议候选。STUN 等候选仍可先提交。回滚 v17 时旧库按低八位继续检测，会忽略这条请求线索。[双栈测试](tests/dpi/cases/games-v18.cases)覆盖端口边界、相似帧、反向、截断、双包顺序与 STUN 回退。
+
+离线复核使用 [nDPI 样本集](https://github.com/ntop/nDPI/tree/54c31922798f75ef3460ddb5a338de0e73d61c26/tests/cfgs/default/pcap)，对比 v17 与 v18 的 `match_packet`。以首包为原方向，每方向至多取四个有载荷的 TCP 或 UDP 包。在 582 个可解析文件、6816 条连接中，新增命中来自 `genshin-impact` 的 6 条、`lol_wild_rift_udp` 的 5 条、`crossfire` 的 3 条及 `netease_games` 的 1 条。这个对照只验证样本内的载荷分类，无法估算现网识别率。
+
 ### 域名匹配边界
 
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
@@ -666,7 +712,7 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 704 条精确项排在 540 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 742 条精确项排在 546 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
@@ -761,7 +807,8 @@ natflow_dpi_tls_app_step(struct natflow_dpi_flow *flow,
 概念编码：
 
 ```text
-bit 15 = 0: discovery candidate-class mask
+bit 15 = 0: bits 7..0 discovery candidate-class mask
+            bit 8 Wild Rift request seen (v18+)
 bit 15 = 1: claimed machine/state
              bits 14..8 machine_id
              bits 7..0  state_id

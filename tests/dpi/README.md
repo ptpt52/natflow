@@ -197,7 +197,7 @@ name|proto|tcp-or-udp|original-or-reply-or-either|server-port|payload|positive-o
 ```
 
 Every case uses a new connection. Positive cases require the expected source,
-fixed `app_id`, category, `rule_id=0`, catalog revision, original tuple, and evidence direction. `either` is only valid for a TCP sequence whose concurrent terminal direction is intentionally unspecified. A payload is normally hex; `seq:` introduces a comma-separated client-view TCP script where `sHEX` sends, `rHEX` receives, and `xCLIENTHEX/SERVERHEX` exchanges both payloads concurrently. Negative cases
+fixed `app_id`, category, `rule_id=0`, catalog revision, original tuple, and evidence direction. `either` is only valid for a TCP sequence whose concurrent terminal direction is intentionally unspecified. A UDP reply accepts `request-hex/reply-hex` for a single exchange. A plain hex reply uses the default one-byte zero probe. For TCP, `seq:` introduces a comma-separated client-view TCP script where `sHEX` sends, `rHEX` receives, and `xCLIENTHEX/SERVERHEX` exchanges both payloads concurrently. Negative cases
 fail on any DPI event for that tuple. IPv4 and base IPv6 TCP/UDP are supported;
 IPv6 extension headers are outside the supported DPI scope. Exact TCP
 segmentation, non-linear skb, and long-duration soak are deferred. Failure
@@ -345,6 +345,15 @@ Test mixed-case HTTP Hosts with ports and preserve DNS query semantics.
 Load v17 over v16 and verify revision 16, 353 catalog entries, categories
 22 and 23 and the first two IDs in group 0xa. On rollback to v16, expect
 348 active entries and all 353 names to remain readable.
+
+Library version 18 adds [129 game cases](cases/games-v18.cases). Verify the
+16 new games in category 21, exact service hosts on shared domains, suffix
+boundaries and the additional Call of Duty Mobile endpoint. Exercise the
+[payload signatures](../../DPI_HARDCODED_STATE_MACHINE_DESIGN.md#games-v18)
+with wrong ports, reversed directions, incomplete frames and conflicting
+evidence. While waiting for a Wild Rift reply, a valid STUN reply must
+still match STUN. Load v18 over v17 and verify revision 17 and 369 entries.
+On rollback, expect 353 active entries and 369 retained names.
 
 For X-WRT, test the sampling threshold with history disabled and DPI enabled.
 With `unknown_available=1`, set `natflow.dpi.unknown_min_bytes=65536`, commit

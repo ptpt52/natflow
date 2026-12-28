@@ -852,7 +852,7 @@ Natflow 不创建 ipset，只按名称查找和测试/添加/删除。用户态�
 - `rroute[2]`：两个方向的 `natflow_route_t`。
 - `ppp[2]`：逻辑 PPP 接口的 ifindex，索引与 `rroute[]` 一致，用于接口补账。
 - `app_id` 是 DPI 的常驻应用分类结果。L7 shared hook 在解析前先确保 natflow session，静态域名和固定协议或应用状态机只在确认命中后提交非零 ID。连接快照结合状态位解释 `app_id=0`，证据来源和方向见 DPI 事件。
-- `dpi_byte_count[2]`、`dpi_packet_count[2]` 和自然对齐的 `dpi_automaton` 低 16 位共 8 字节，保存等待期间的检测预算和识别库状态。低半部 `bit15=0` 时低 8 位保存 discovery machine-class mask，`bit15=1` 时 `bits14..8` 保存 claimed machine、`bits7..0` 保存 state。RDP、SOCKS、WhatsApp 和加密邮件（IMAPS、POP3S） 使用 claimed machine。高 16 位保存[主模块诊断信息](#dpi-unknown)。整个字在 `ct->lock` 内更新，不属于事件 ABI。
+- `dpi_byte_count[2]`、`dpi_packet_count[2]` 和自然对齐的 `dpi_automaton` 低 16 位共 8 字节，保存等待期间的检测预算和识别库状态。低半部 `bit15=0` 时低 8 位保存 discovery machine-class mask，bit 8 记录英雄联盟手游 UDP 请求线索，`bit15=1` 时 `bits14..8` 保存 claimed machine、`bits7..0` 保存 state。RDP、SOCKS、WhatsApp 和加密邮件（IMAPS、POP3S） 使用 claimed machine。高 16 位保存[主模块诊断信息](#dpi-unknown)。整个字在 `ct->lock` 内更新，不属于事件 ABI。
 
 重要 `NF_FF_*` 位：
 
@@ -1656,12 +1656,12 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 #### 随附识别库与控制接口
 
-随附识别库版本 17 含 327 个应用和服务、26 个协议条目，对应目录修订号 16。
+随附识别库版本 18 含 343 个应用和服务、26 个协议条目，对应目录修订号 17。
 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
 - 固定 protocol app ID 为 1..26，品牌应用使用分组稳定编号。修订号 4 加入 ChatGPT（`0x6001`，类别 15）。修订号 5 增加 28 个应用和 74 条域名规则，新增云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。[应用 ID 对照表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出所有分组。已发布 ID 不改号、不复用。
-- `natflow_dpi_app_catalog` 的 353 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。识别库初始化时校验两项约束，并用二分查找检查域名记录只引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
+- `natflow_dpi_app_catalog` 的 369 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。识别库初始化时校验两项约束，并用二分查找检查域名记录只引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
 - 主模块合并目录时为当前库 `ops->apps` 和累计目录 `c->apps` 分别记录各组的起始下标。两组 `u16[16]` 随不可变目录一起发布，每份快照增加 64 字节。域名和报文识别只在当前库校验 ID，连接快照从累计目录查询类别。回滚时两张表中同一 ID 的位置可能不同。
 - 当前固定 ID 在每组内从 1 连续编号。若 `app_id >> 12` 小于 16，按该组起点和低 12 位序号预测位置。只有下标在界内且完整 ID 相等时才返回，否则在对应表中二分查找。组号只用于定位，类别取自元数据。仍支持稀疏编号和完整的非零 32 位 ID，连接不保存索引或库指针。
 - 识别库版本 2 为 `clients4.google.com` 和 `publicassets.cdn-apple.com` 增加精确匹配，分别复用 Google 和 Apple 通用服务的应用 ID。应用元数据、目录修订号 5、库 ABI 和连接状态版本不变。
@@ -1680,7 +1680,8 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - [版本 15](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v15) 将联想的四个精确项合并为两个后缀，为招商银行增加两个后缀，另补六个精确主机名。新增 Intel 通用服务、vivo 浏览器、OpenAI 软件下载和招商银行四个 ID。保留原有 339 项及其类别，库接口和状态版本仍为 1。
 - [版本 16](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v16) 新增 Google 下载、企业微信、支付宝静态资源、华泰证券和 IMAPS 五个 ID。增加 `gvt1.com` 后缀和 13 条精确规则，含 Apple 服务与邮箱端点。旧目录的 343 个 ID 和类别保持不变，回滚 v15 后仍可解析 v16 留下的名称。
 - [版本 17](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#apps-v17) 新增红果短剧、剪映、微信输入法、今日头条和番茄小说，使用新增的资讯阅读（22）及工具（23）类别和已有流媒体（11）类别。`0xa001` 起为资讯阅读应用，使用既有分组索引。新增 18 个精确主机和 6 个后缀，涵盖腾讯视频、QQ 音乐和微信的细分端点。保留全部 348 个旧 ID 及类别，ABI 和状态版本仍为 1。
-- 模块初始化时检查 1244 条域名规则的顺序、重复项和应用引用。表内 704 条精确主机名在前，540 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
+- [版本 18](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#games-v18) 在游戏类别（21）追加 16 个 ID（`0x3020` 至 `0x302f`），保留前版 353 个 ID 和类别。新增 38 条精确主机名和 6 条后缀。共享服务只对已核实的主机细分，厂商域名继续按原有规则处理。
+- 模块初始化时检查 1288 条域名规则的顺序、重复项和应用引用。表内 742 条精确主机名在前，546 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
 - 识别库的 HTTP 分支只检查 TCP 原方向。可见数据至少容纳最短带 Host 请求，且开头为 3 到 8 个大写字母和一个空格时，才扫描请求行。单包最多检查 512 字节、32 个请求头，逐行校验至空行，只提取唯一的非空 `Host`（字段名大小写不敏感）和可见正文。Host 查表命中时优先提交。未命中时仅在 `POST /mmtls/…` 与可见的 MMTLS 恢复握手结构同时匹配时提交微信，未满足条件仍保留 HTTP 未命中来源。解析失败不产生 Host 未命中记录。这里不执行 TCP 重组、分块解码、解压或跨包正文拼接。
 - 识别库注册前分别为精确项和后缀项建立 1024 桶的只读索引。精确项以完整主机名选桶，命中即返回。未命中时才用末两个标签查后缀桶。两类键都取首尾各 4 字节和长度计算 `hash_32`，不足 4 字节按长度选桶。哈希只筛候选，必须校验长度、标签边界和完整规则内容。后缀至少有两个标签，按规则表逆序头插，最长后缀优先。两类规则之间也禁止同名。两个 u16 桶头数组共 4096 字节。主机名最长 253 字节，长度字段收窄为 u8 后，规则内可容纳从 1 开始的 u16 链接下标，0 表示结束。查找不分配内存，不增加连接状态。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。
@@ -1699,7 +1700,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - `/dev/natflow_dpi_ctl` status 中，`matches`/`matches_*` 统计全部 static-domain/fixed-protocol 终态，`events`/`events_*` 只统计成功入队，`events_suppressed` 统计 reader/cache 未启用导致的主动抑制，`events_lost` 统计分配失败或队列满。稳定采样时满足 `matches = events + events_suppressed + events_lost`；新 producer 在 match 与最终 queue outcome 之间可造成短暂不一致，但 `events_clear` 的 quiesce 边界保证复位前 producer 不会在命令返回后写入复位后的区间。
 - `domain_lookups` 统计共享域名分类入口的查找次数。`domain_matches` 统计该入口的 HTTP/TLS/QUIC 静态域名命中，计数先于 `app_id` 提交。packet 路径的 HTTP Host 查表不更新这两个计数器。`dns_app_intents` 只统计进入域名分类并命中静态应用的 QNAME。连接设置 L7_SKIP 后的复用查询不再计数。
 - `packet_inspect_original/reply` 每个实际进入有界 App/协议 parser 的 packet 最多增加一次，`packet_match_original/reply` 记录直接 App/协议证据方向；`context_armed`、各 `context_cleared_*` 和 `context_aborted` 记录 bounded context 累计转换，其中 `context_cleared_acct_limit` 专门记录上述包数兜底。`events_clear` 复位该字段。连接自然销毁不更新上述 context 计数，不能用累计 arm/clear 差值推导当前 active context。`proto_no_session` 和 `proto_app_exists` 解释固定 terminal commit 未产生新结果的原因；不存在 `proto_no_rule`。
-- 固定事件头为 packed `struct natflow_dpi_event_hdr`，`version=3`，固定 78 字节，并由编译期约束防止结构长度漂移；包含 `header_len`、`record_len`、`reason`、`generation`、`app_id`、`category_id`、`rule_id`、`flags`、`timestamp`、original tuple 和 `evidence_dir`。事件 `generation` 取命中当时的目录修订号，随附库为 12。应用和类别取该库的静态目录，`rule_id=0`。`flags=1..36` 表示具体 feature/protocol/App payload source；25..36 依次为 NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS、CoAP、WhatsApp、Discord、Spotify、Zoom。新增载荷识别可用通用来源 `flags=37`，应用由 `app_id` 区分。`evidence_dir=0/1` 分别表示命中证据来自 original/reply。
+- 固定事件头为 packed `struct natflow_dpi_event_hdr`，`version=3`，固定 78 字节，并由编译期约束防止结构长度漂移；包含 `header_len`、`record_len`、`reason`、`generation`、`app_id`、`category_id`、`rule_id`、`flags`、`timestamp`、original tuple 和 `evidence_dir`。事件 `generation` 取命中当时的目录修订号，随附库为 17。应用和类别取该库的静态目录，`rule_id=0`。`flags=1..36` 表示具体 feature/protocol/App payload source；25..36 依次为 NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS、CoAP、WhatsApp、Discord、Spotify、Zoom。新增载荷识别可用通用来源 `flags=37`，应用由 `app_id` 区分。`evidence_dir=0/1` 分别表示命中证据来自 original/reply。
 - `tools/natflow-dpi-event.h` 固化用户态工具共享的 v3/78 字节 event ABI；reader、queue smoke/pressure 和 corpus 工具验证事件与压力路径。traffic/corpus 工具的 TCP sequence 模式可构造双向顺序、反序、同时发送、重复证据、预算耗尽和 transport end；TCP ACK 模式用 repair queue sequence 构造合法的无 payload ACK。`evidence_dir=either` 只用于并发测试断言实际终态方向仍为 original/reply。`tools/natflow-dpi-ctl-smoke.sh` 验证静态控制命令、已删除规则命令、`context_cleared_acct_limit` 复位和 enable 恢复；`tools/build-matrix.sh` 对八种基础/URL/DPI/PATH/NO_DEBUG 组合逐项 clean build。这些工具是回归入口，不是常驻用户态控制面。
 - `tests/dpi/run-corpus.sh` 是原生协议机器黑盒 corpus 入口：默认使用两个 IPv4 network namespace，`--ipv6` 使用两个 IPv6 `/64`，让 fixture 经过 root namespace 的 FORWARD hook并断言固定 catalog revision、app/category、`rule_id=0` 和 evidence direction。`--packet-limit` 临时启用并恢复 conntrack accounting，断言 UDP 同 flow 第 256/257 包边界、counter reset 和纯 TCP ACK 生命周期路径。测试修改 forwarding、iptables/ip6tables、DPI enable 和事件统计，只适用于隔离测试环境；不再有空 ruleset 前置条件。
 - 当前不会执行 drop/reset/QoS，不覆盖认证、Host ACL 或 conntrack drop 结果；未命中、禁用、无 parser、无法创建 session 或事件队列丢失都 fail-open。
@@ -1710,6 +1711,8 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - `PPStream` 和 BitTorrent DHT 的定长标记搜索只在可容纳完整标记的起点范围内进行。通常查找首字节，当前首字节相同时改查末字节，再从候选起点进行完整比较。失败只前移一个起点，保留重叠候选和最后一个合法位置。
 - packet view 记录 conntrack direction 和当前报文的 `sport/dport`。两个方向的逻辑 client/server port 都由 `natflow_l7_packet_client_port()` 和 `natflow_l7_packet_server_port()` 读取 conntrack original tuple 的源端口和目的端口。DNAT 后 reply 的当前 `sport` 可能与逻辑服务端口不同。
 - MQTT 仅解析 TCP 原方向单包 CONNECT。Remaining Length 最多四字节且不得越过报文载荷。协议名 `MQIsdp` 仅接受级别 3，检查 Client ID 长度在 1 到 23 字节之间且未超出该帧。`MQTT` 仅接受级别 4 或 5。通用协议命中沿用 MQTT（ID 13、来源 16），不增加跨包状态。
+- [游戏载荷](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#games-v18)由应用分支识别，来源为 PAYLOAD（37）。单包特征只检查原方向且要求整段载荷可见。检查长度沿用原有上限，TCP 穿越火线检查尾字节前必须确认完整可读。端口取自 conntrack 原始目的端口。
+- 英雄联盟手游的双向 UDP 特征使用未认领状态的 bit 8（`0x0100`）。请求命中只置位，低八位仍允许 STUN 等候选继续识别。仅在已有请求线索且回复长 359 字节、可读前缀匹配时确认。回复只读前四字节。认领机器时整字替换，bit 8 随即恢复为机器编号的一部分。v17 及以前的库用候选掩码过滤掉该线索，回滚后仍可识别其他协议。ABI、状态版本、连接空间及检测预算均保持不变。
 - IMAPS 和 POP3S 复用 TEXT 类别的认领状态（machine 4、state 1）。逻辑服务端口为 TCP/993 或 TCP/995 时，原方向 ClientHello 通过检查且未命中具体应用才进入等待。预算内收到结构有效的回复方向 ServerHello 时，按 conntrack 原始目的端口提交 IMAPS（993，`app_id=8225`）或 POP3S（995，`app_id=8223`），来源为 PAYLOAD（37）。无需在连接中另存端口。两个 Hello 各自须从单包开头起占满首条 TLS 记录，且完整位于可见的前 512 字节。校验记录与握手长度、版本、会话 ID 长度、套件和压缩字段边界、扩展区总长和每个扩展的边界。允许后续记录，不重组分片、不解析加密内容，也不据此判定邮箱提供商或客户端。保留状态版本 1 和旧机器编号。
 - 原生协议机器的方向约束直接编码在固定 dispatcher 分支中，不存在运行时或编译期 detector metadata。文本 TCP original 可识别 FTP/SMTP/POP3/IMAP/SIP/RTSP，reply 只识别 SIP/RTSP；UDP 文本只识别 SIP。数据库 original 只识别 RESP/PostgreSQL，reply 只识别 MySQL；二进制 original 识别 RDP/SMB/MQTT，reply 识别 RDP/SMB。
 - DNS QNAME domain、URL logger、Host ACL、HTTP request Host、TLS ClientHello SNI 和 QUIC client Initial SNI 保持 original-only。reply 首期只进入 DPI packet consumer。DNS protocol、SSH、WireGuard、STUN/TURN 和 BitTorrent 原生协议机器允许任一方向的结构证据终态，但一个方向未命中不能关闭另一方向。
