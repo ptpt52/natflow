@@ -98,7 +98,7 @@ Natflow 是一个 Linux 内核模块，通过慢路径学习连接和转发信�
 - 未知诊断的 `--service tcp/PORT` 或 `udp/PORT` 按原始方向过滤。可选 `--tcp-sizes` 只收集短时 TCP 长度，和 `--with-log` 一样用完整快照查重。端口、长度和同期其他连接都不能独立证明应用。URL 记录默认合并不同源端口，`/proc/sys/urllogger_store/merge_by_sport` 非零时额外比较源端口，便于追踪新连接。保留 `tuple_type=0` 才能与原始五元组核对。
 - [前端多视图](../../README.md#dpi-raw)每次刷新调用一次 `natflow-dpi-usage --raw`，返回 `meta/history/connections`，保留未参与排行的连接及双向明细。复核完成前暂存原始行，内存随导出行数增长。[示例](../examples/dpi-usage.mjs)从同一份数据生成全网、各用户应用排行和连接列表，筛选翻页无需重采。
 - [X-WRT 设备视图](../../README.md#dpi-xwrt)由 LuCI 另读一次 `get_mac_users`，按当前 MAC 合并 IPv4 和 IPv6 的应用总量，以 `user_ip` 筛选连接。归属缺失或冲突时保留独立 IP。历史和命令行仍按 IP 统计，IP 换用后无法还原原设备。
-- 手机端的应用排行、用户排行和连接共用一份快照。设备和应用决定流量统计范围，协议和搜索仅筛选连接，切换视图和翻页无需重新采集。
+- 桌面端和手机端的应用排行、用户排行和连接共用一份快照。设备和应用决定概览统计范围，协议和搜索仅筛选连接，列表数量可以小于概览的连接数。切换视图和翻页无需重新采集。
 - 连接列表、用户列表和用户 `kickall` 共用 `natflow_ct_scan`。RCU 下按批持桶锁配对取全局表和桶数，4.7 前逐桶锁内复核并复制桶头。禁止跨批保留表指针。扩缩容时允许漏扫或重复。统一用 `natflow_ct_scan_get()` 获取引用并有序复核已确认状态后再访问扩展，调用方用 `nf_ct_put()` 释放。回归见 `tests/test-ct-scan.py`。
 - [DPI 连接结算](../../SYSTEM_DESIGN_SPEC.md#ct-final)使用 X-WRT 6.18/7.3 可选 `nf_ct_unlink_api` v1。双向摘链并释放桶锁后立即结算一次，持 `ct->lock` 读取分类，锁外按关联用户 IP 唯一匹配的源方向确定上传。允许 DYING，不保留指针、不按 IP 重查。采样后的在途增量不补差，普通查询仍过滤超时连接，统计扫描不触发 GC。`/dev/natflow_dpi_ctl` 保留 `ct_final=unsupported|busy|ready` 和全局计数，`events_clear` 不清除。无摘链接口时其余功能不变。
 - `history_available=1` 时可从 `/dev/natflow_dpi_ctl` 设置 `history_capacity=N`、`history_enable=0|1` 和 `history_clear`。表默认停用，按需分配 4096 个 64 字节节点，按地址族、IP、应用、状态聚合。暂停保留，暂停再清空释放，运行中清空采用 RCU 换表。只读 `/dev/natflow_dpi_history` 可多开，跨代次读取报 `ESTALE` 时整轮重读。满表或桶满继续更新旧键，新增失败和双向流量单列。回归见 `tests/test-history.py`。
