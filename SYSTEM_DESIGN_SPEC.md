@@ -103,7 +103,7 @@ DKMS Makefile：
 | `CONFIG_NATFLOW_PATH` | 编译并初始化 fast path、vline/relay、`natflow_ctl` 中 path 相关命令。未定义时 path 能力不生效。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 编译并初始化 URL logger、host ACL、sysctl。 |
 | `CONFIG_NATFLOW_DPI` | 编译主模块 DPI 接口和独立识别库。开关默认关闭，激活分类需要 `enable=1` 和 `library_loaded=1` |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库的非零整数发布版本，默认 13。与目录修订、模块接口和状态编码版本分别维护 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库的非零整数发布版本，默认 14。与目录修订、模块接口和状态编码版本分别维护 |
 | `CONFIG_NETFILTER_INGRESS` | 使用 per-netdev ingress hook；当前源码也只在该模式下分配 `natflow_fast_nat_table` 并编译主要软件 fastnat 命中/建表路径；vline/relay 只在该模式下有实际转发路径。 |
 | `NATFLOW_HAVE_HW_OFFLOAD` | 统一硬件 offload 编译开关；由 Ralink offload，或 fake HWNAT ABI 配合 MTK/Airoha Ethernet 驱动启用。 |
 | `CONFIG_NET_RALINK_OFFLOAD` | 启用 Ralink/MTK 硬件 offload 相关代码，并使 `NATFLOW_HAVE_HW_OFFLOAD=1`。 |
@@ -1656,12 +1656,12 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 #### 随附识别库与控制接口
 
-随附识别库版本 13 含 311 个应用和服务、26 个协议条目，对应目录修订号 12。
+随附识别库版本 14 含 313 个应用和服务、26 个协议条目，对应目录修订号 13。
 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
 - 固定 protocol app ID 为 1..26，品牌应用使用分组稳定编号。修订号 4 加入 ChatGPT（`0x6001`，类别 15）。修订号 5 增加 28 个应用和 74 条域名规则，新增云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。[应用 ID 对照表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出所有分组。已发布 ID 不改号、不复用。
-- `natflow_dpi_app_catalog` 的 337 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。识别库初始化时校验两项约束，并用二分查找检查域名记录只引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
+- `natflow_dpi_app_catalog` 的 339 项按公开 `app_id` 严格递增，前 26 项还须保持 `proto - 1` 索引。识别库初始化时校验两项约束，并用二分查找检查域名记录只引用 `proto=0` 的品牌应用。协议解析仍按内部协议号直接索引。
 - 主模块合并目录时为当前库 `ops->apps` 和累计目录 `c->apps` 分别记录各组的起始下标。两组 `u16[16]` 随不可变目录一起发布，每份快照增加 64 字节。域名和报文识别只在当前库校验 ID，连接快照从累计目录查询类别。回滚时两张表中同一 ID 的位置可能不同。
 - 当前固定 ID 在每组内从 1 连续编号。若 `app_id >> 12` 小于 16，按该组起点和低 12 位序号预测位置。只有下标在界内且完整 ID 相等时才返回，否则在对应表中二分查找。组号只用于定位，类别取自元数据。仍支持稀疏编号和完整的非零 32 位 ID，连接不保存索引或库指针。
 - 识别库版本 2 为 `clients4.google.com` 和 `publicassets.cdn-apple.com` 增加精确匹配，分别复用 Google 和 Apple 通用服务的应用 ID。应用元数据、目录修订号 5、库 ABI 和连接状态版本不变。
@@ -1676,7 +1676,8 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - [版本 12](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v12) 增加格力智能家居（`0x7074`，类别 9）和四条精确主机名。原方向 TCP/1812 以完整短请求的命令和设备标识匹配，TCP/1882 只在原生 MQTT CONNECT 校验通过后尝试格力特征。两者共用事件来源 PAYLOAD（37），不保存设备标识，不读取认证字段。域名和报文路径独立，无跨流关联。
 - 同版新增 13 条精确邮件域名规则。Foxmail（`0x201e`）、QQ 邮箱（`0x2014`）和腾讯企业邮箱（`0x2020`）按服务端点区分。TCP/995 的双向 TLS 证据只推断 POP3S（`0x201f`）。四项均为邮件类别 7。
 - [版本 13](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v13) 为现有 vivo 服务和应用商店分别添加 24 条和 1 条精确主机名规则，保持目录修订号 12、ABI 1 和连接状态版本 1。
-- 模块初始化时检查 1196 条域名规则的顺序、重复项和应用引用。表内 667 条精确主机名在前，529 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
+- [版本 14](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v14) 为 Google Cloud Storage（`0x7075`，类别 16）和腾达服务（`0x7076`，类别 1）各新增一个 ID，Apple 和 vivo 通用服务复用原 ID。四项均按完整主机名匹配。目录修订号为 13，库 ABI 和连接状态版本仍为 1。
+- 模块初始化时检查 1200 条域名规则的顺序、重复项和应用引用。表内 671 条精确主机名在前，529 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
 - 识别库的 HTTP 分支只检查 TCP 原方向。可见数据至少容纳最短带 Host 请求，且开头为 3 到 8 个大写字母和一个空格时，才扫描请求行。单包最多检查 512 字节、32 个请求头，逐行校验至空行，只提取唯一的非空 `Host`（字段名大小写不敏感）和可见正文。Host 查表命中时优先提交。未命中时仅在 `POST /mmtls/…` 与可见的 MMTLS 恢复握手结构同时匹配时提交微信，未满足条件仍保留 HTTP 未命中来源。解析失败不产生 Host 未命中记录。这里不执行 TCP 重组、分块解码、解压或跨包正文拼接。
 - 识别库注册前分别为精确项和后缀项建立 1024 桶的只读索引。精确项以完整主机名选桶，命中即返回。未命中时才用末两个标签查后缀桶。两类键都取首尾各 4 字节和长度计算 `hash_32`，不足 4 字节按长度选桶。哈希只筛候选，必须校验长度、标签边界和完整规则内容。后缀至少有两个标签，按规则表逆序头插，最长后缀优先。两类规则之间也禁止同名。两个 u16 桶头数组共 4096 字节。主机名最长 253 字节，长度字段收窄为 u8 后，规则内可容纳从 1 开始的 u16 链接下标，0 表示结束。查找不分配内存，不增加连接状态。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。

@@ -413,7 +413,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     names = catalog("natflow_dpi.h", "APP")
     categories = catalog("natflow_dpi.h", "CATEGORY")
-    assert len(names) == 337 and names == catalog("tools/natflow-dpi-event.h", "APP")
+    assert len(names) == 339 and names == catalog("tools/natflow-dpi-event.h", "APP")
     assert len(categories) == 21 and categories == catalog("tools/natflow-dpi-event.h", "CATEGORY")
     # Without a kernel catalog the CLI only knows the original 74 labels.
     legacy_ids = {i for last in (26, 0x1006, 0x200d, 0x4004, 0x5005, 0x6006, 0x700c, 0x8001, 0x9001)
@@ -437,12 +437,14 @@ with tempfile.TemporaryDirectory() as tmp:
     labels = "".join(f"app_id={i} category_id={category_id[c]} name={label}\n"
                      for i, (_, c, label) in zip(names, entries))
     (work / "catalog").write_text(labels)
-    control = ctl.replace("catalog_revision=5", "catalog_revision=12") + (
-        "library_generation=1\nlibrary_loaded=1\nlibrary_version=13\n"
-        "library_abi=1\nstate_version=1\ncatalog_apps=337\ncatalog_entries=337\n")
+    control = ctl.replace("catalog_revision=5", "catalog_revision=13") + (
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=14\n"
+        "library_abi=1\nstate_version=1\ncatalog_apps=339\ncatalog_entries=339\n")
     data(connections, historical, control)
     raw = run("--raw", mode="catalog")
-    assert raw["meta"]["catalog_revision"] == 12 and raw["meta"]["library_version"] == 13
+    assert raw["meta"]["catalog_revision"] == 13 and raw["meta"]["library_version"] == 14
+    assert run("--app", "0x7075", mode="catalog")["apps"][0]["app_name"] == "GOOGLE_CLOUD_STORAGE"
+    assert run("--app", "0x7076", mode="catalog")["apps"][0]["app_name"] == "TENDA_SERVICES"
     assert run("--app", "0x7049", mode="catalog")["apps"][0]["app_name"] == "VIVO_SERVICES"
     assert run("--app", "0x704a", mode="catalog")["apps"][0]["app_name"] == "VIVO_APP_STORE"
     assert run("--app", "0x201e", mode="catalog")["apps"][0]["app_name"] == "FOXMAIL"

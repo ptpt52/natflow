@@ -1120,6 +1120,12 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_GREE_SMART_HOME, NATFLOW_DPI_CATEGORY_IOT,
 		0, "GREE_SMART_HOME"
 	},
+	{	NATFLOW_DPI_APP_GOOGLE_CLOUD_STORAGE, NATFLOW_DPI_CATEGORY_CLOUD,
+		0, "GOOGLE_CLOUD_STORAGE"
+	},
+	{	NATFLOW_DPI_APP_TENDA_SERVICES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
+		0, "TENDA_SERVICES"
+	},
 	{	NATFLOW_DPI_APP_ALIPAY, NATFLOW_DPI_CATEGORY_PAYMENT,
 		0, "ALIPAY"
 	},
@@ -1323,12 +1329,16 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	NATFLOW_DPI_STATIC_DOMAIN("drivefrontend-pa.googleapis.com",
 	                          NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_DRIVE),
+	NATFLOW_DPI_STATIC_DOMAIN("storage.googleapis.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_GOOGLE_CLOUD_STORAGE),
 	NATFLOW_DPI_STATIC_DOMAIN("docs.google.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_DOCS),
 	NATFLOW_DPI_STATIC_DOMAIN("docs.googleusercontent.com",
 	                          NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_DOCS),
 	NATFLOW_DPI_STATIC_DOMAIN("captive.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("cl2-cn.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_APPLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("gsp1.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_APPLE_SERVICES),
@@ -1715,6 +1725,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_UBIQUITI),
 	NATFLOW_DPI_STATIC_DOMAIN("account.ui.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_UBIQUITI),
+	NATFLOW_DPI_STATIC_DOMAIN("ai-remote.tenda.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENDA_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("maps.google.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_MAPS),
 	NATFLOW_DPI_STATIC_DOMAIN("maps.gstatic.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -1903,6 +1915,9 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	NATFLOW_DPI_STATIC_DOMAIN("st-sysupgrade.vivo.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_VIVO_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("stappupgrade.vivo.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_VIVO_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("str-vcode-tracker-fenghuang-prd-bj.vivo.com.cn",
+	                          NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_VIVO_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("usrsys.vivo.com.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_VIVO_SERVICES),
@@ -5754,7 +5769,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 13
+#define NATFLOW_DPI_LIBRARY_VERSION 14
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {

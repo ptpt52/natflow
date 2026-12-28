@@ -389,6 +389,8 @@ proto_values()
 	google-services-tls) printf '%s\n' '2 28678 1 0' ;;
 	windows-update-tls) printf '%s\n' '2 28679 17 0' ;;
 	google-drive-tls) printf '%s\n' '2 28680 16 0' ;;
+	google-cloud-storage) printf '%s\n' '1 28789 16 0' ;;
+	google-cloud-storage-tls) printf '%s\n' '2 28789 16 0' ;;
 	google-docs) printf '%s\n' '1 28681 18 0' ;;
 	huawei-cloud) printf '%s\n' '1 28682 16 0' ;;
 	apple-services) printf '%s\n' '1 28683 1 0' ;;
@@ -537,6 +539,7 @@ proto_values()
 	xiaomi-services-tls) printf '%s\n' '2 28732 1 0' ;;
 	mozilla-services-tls) printf '%s\n' '2 28733 1 0' ;;
 	ubiquiti-tls) printf '%s\n' '2 28734 1 0' ;;
+	tenda-services-tls) printf '%s\n' '2 28790 1 0' ;;
 	opendns-tls) printf '%s\n' '2 28735 1 0' ;;
 	nordvpn-tls) printf '%s\n' '2 28736 3 0' ;;
 	surfshark-tls) printf '%s\n' '2 28737 3 0' ;;

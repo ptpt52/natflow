@@ -204,7 +204,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 1,911 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 1,929 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -302,6 +302,15 @@ Library version 13 retains all 337 catalog entries and revision 12. Compare
 [33 vivo cases](cases/service-v13.cases) check 24 service endpoints, one
 store endpoint, case folding and seven names that must stay unmatched.
 Replay over IPv4 and IPv6.
+
+Library version 14 adds [18 cases](cases/service-v14.cases) for Google Cloud
+Storage, Tenda, Apple and vivo. Each exact TLS name has three negative
+controls. Check HTTP Host case folding and port removal, and verify that
+a DNS query for `storage.googleapis.com` still emits DNS. Compare the
+catalog before and after loading v14. All 337 existing entries must remain
+unchanged. Expect revision 13 and 339 entries including GOOGLE_CLOUD_STORAGE
+(28789, category 16) and TENDA_SERVICES (28790, category 1). After a rollback
+to v13, expect 337 active entries and 339 retained names.
 
 For X-WRT, test the sampling threshold with history disabled and DPI enabled.
 With `unknown_available=1`, set `natflow.dpi.unknown_min_bytes=65536`, commit

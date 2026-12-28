@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 12，包含 26 个协议、311 个应用和服务。源码维护 1196 条域名规则、9 个品牌应用的载荷特征和 POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 13，包含 26 个协议、313 个应用和服务。源码维护 1200 条域名规则、9 个品牌应用的载荷特征和 POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -280,6 +280,8 @@ PostgreSQL、RDP、SMB、NTP、SNMP、RADIUS、TFTP、LDAP、NFS、SOCKS 和 CoA
 | `0x706c`–`0x706f` | Cursor VM、TGalileo、iroh 中继、威联通服务 |
 | `0x7070`–`0x7073` | Razer 服务、阿里巴巴通用服务、Amazon 通用服务、Google Ads |
 | `0x7074` | 格力智能家居 |
+| `0x7075` | Google Cloud Storage |
+| `0x7076` | 腾达服务 |
 | `0x8001` | 支付宝 |
 | `0x8002`–`0x8006` | 微信支付、京东支付、京东金融、银联、Proton Wallet |
 | `0x9001` | 百度搜索 |
@@ -541,6 +543,26 @@ DNS 命中只记意图，实际设备连接按当前 TCP 原方向报文独立�
 [合成 TLS 用例](tests/dpi/cases/service-v13.cases)覆盖全部新增主机名、大小写规范化、
 未登记的同级名称、多一级子域和相似名称。目录和包处理状态均无变化。
 
+<a id="service-v14"></a>
+
+### 云存储与设备服务
+
+识别库 v14 将目录修订号升至 13，保留原有 337 项，新增两个服务 ID。
+四条规则都要求完整主机名匹配。
+
+| 主机名 | 应用 ID | 目录名称 | 类别 |
+| --- | --- | --- | --- |
+| `storage.googleapis.com` | `0x7075` | `GOOGLE_CLOUD_STORAGE` | 云服务（16） |
+| `ai-remote.tenda.com.cn` | `0x7076` | `TENDA_SERVICES` | 基础设施（1） |
+| `cl2-cn.apple.com` | `0x700b` | `APPLE_SERVICES` | 基础设施（1） |
+| `str-vcode-tracker-fenghuang-prd-bj.vivo.com.cn` | `0x7049` | `VIVO_SERVICES` | 基础设施（1） |
+
+[Google Cloud Storage 请求端点](https://docs.cloud.google.com/storage/docs/request-endpoints)可由多个客户端使用。
+访问该端点只能确认所访问的服务，无法据此判定发起请求的应用、存储桶或文件。
+存储桶子域、`www.googleapis.com` 和其他未登记主机保留原有分类。
+Apple、腾达和 vivo 也只归属到厂商服务。域名本身不能证明执行了定位、远程控制或设备更新。
+[合成用例](tests/dpi/cases/service-v14.cases)覆盖 TLS 精确主机名和相似名称、HTTP Host 规范化以及 DNS 查询意图。
+
 ### 域名匹配边界
 
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
@@ -565,7 +587,7 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 667 条精确项排在 529 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 671 条精确项排在 529 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 
