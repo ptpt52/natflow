@@ -76,7 +76,7 @@ enum natflow_dpi_automaton_machine {
 	NATFLOW_DPI_AUTOMATON_MACHINE_RDP,
 	NATFLOW_DPI_AUTOMATON_MACHINE_SOCKS,
 	NATFLOW_DPI_AUTOMATON_MACHINE_WHATSAPP,
-	NATFLOW_DPI_AUTOMATON_MACHINE_POP3S,
+	NATFLOW_DPI_AUTOMATON_MACHINE_MAIL_TLS,
 };
 
 enum natflow_dpi_rdp_state {
@@ -91,7 +91,7 @@ enum natflow_dpi_socks_state {
 	NATFLOW_DPI_SOCKS_VERSION_5 = 0x05,
 };
 
-#define NATFLOW_DPI_POP3S_HAVE_CLIENT_HELLO 0x01u
+#define NATFLOW_DPI_MAIL_TLS_HAVE_CLIENT_HELLO 0x01u
 #define NATFLOW_DPI_WHATSAPP_MATCHED_MASK 0x0fu
 #define NATFLOW_DPI_WHATSAPP_REPLY_STATE 0x10u
 
@@ -462,6 +462,12 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	},
 	{	NATFLOW_DPI_APP_TENCENT_EXMAIL, NATFLOW_DPI_CATEGORY_EMAIL,
 		0, "TENCENT_EXMAIL"
+	},
+	{	NATFLOW_DPI_APP_IMAPS, NATFLOW_DPI_CATEGORY_EMAIL,
+		0, "IMAPS"
+	},
+	{	NATFLOW_DPI_APP_WECOM, NATFLOW_DPI_CATEGORY_COMMUNICATION,
+		0, "WECOM"
 	},
 	{	NATFLOW_DPI_APP_STEAM, NATFLOW_DPI_CATEGORY_GAMING,
 		0, "STEAM"
@@ -1135,6 +1141,12 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	{	NATFLOW_DPI_APP_OPENAI_RELEASES, NATFLOW_DPI_CATEGORY_SOFTWARE_DISTRIBUTION,
 		0, "OPENAI_RELEASES"
 	},
+	{	NATFLOW_DPI_APP_GOOGLE_DOWNLOADS, NATFLOW_DPI_CATEGORY_SOFTWARE_DISTRIBUTION,
+		0, "GOOGLE_DOWNLOADS"
+	},
+	{	NATFLOW_DPI_APP_ALIPAY_RESOURCES, NATFLOW_DPI_CATEGORY_INFRASTRUCTURE,
+		0, "ALIPAY_RESOURCES"
+	},
 	{	NATFLOW_DPI_APP_ALIPAY, NATFLOW_DPI_CATEGORY_PAYMENT,
 		0, "ALIPAY"
 	},
@@ -1155,6 +1167,9 @@ static const struct natflow_dpi_app_meta natflow_dpi_app_catalog[] = {
 	},
 	{	NATFLOW_DPI_APP_CHINA_MERCHANTS_BANK, NATFLOW_DPI_CATEGORY_PAYMENT,
 		0, "CHINA_MERCHANTS_BANK"
+	},
+	{	NATFLOW_DPI_APP_HUATAI_SECURITIES, NATFLOW_DPI_CATEGORY_PAYMENT,
+		0, "HUATAI_SECURITIES"
 	},
 	{	NATFLOW_DPI_APP_BAIDU_SEARCH, NATFLOW_DPI_CATEGORY_SEARCH,
 		0, "BAIDU_SEARCH"
@@ -1352,6 +1367,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_APPLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("cl2-cn.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_APPLE_SERVICES),
+	NATFLOW_DPI_STATIC_DOMAIN("cl4-cn.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_APPLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("gsp1.apple.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_APPLE_SERVICES),
 	NATFLOW_DPI_STATIC_DOMAIN("publicassets.cdn-apple.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -1400,6 +1417,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_FOXMAIL),
 	NATFLOW_DPI_STATIC_DOMAIN("pop.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_QQ_MAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("imap.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_QQ_MAIL),
 	NATFLOW_DPI_STATIC_DOMAIN("wx.mail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_QQ_MAIL),
 	NATFLOW_DPI_STATIC_DOMAIN("i.mail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -1411,6 +1430,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	NATFLOW_DPI_STATIC_DOMAIN("exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
 	NATFLOW_DPI_STATIC_DOMAIN("pop.exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
+	NATFLOW_DPI_STATIC_DOMAIN("imap.exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
 	NATFLOW_DPI_STATIC_DOMAIN("ex.exmail.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_TENCENT_EXMAIL),
@@ -1650,6 +1671,16 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_WECHAT),
 	NATFLOW_DPI_STATIC_DOMAIN("wx.qlogo.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT),
+	NATFLOW_DPI_STATIC_DOMAIN("work.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECOM),
+	NATFLOW_DPI_STATIC_DOMAIN("i.work.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECOM),
+	NATFLOW_DPI_STATIC_DOMAIN("open.work.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECOM),
+	NATFLOW_DPI_STATIC_DOMAIN("oss.work.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECOM),
+	NATFLOW_DPI_STATIC_DOMAIN("wework.qpic.cn", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_WECOM),
 	NATFLOW_DPI_STATIC_DOMAIN("q1.qlogo.cn", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_QQ),
 	NATFLOW_DPI_STATIC_DOMAIN("account.live.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -2167,12 +2198,22 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_GOOGLE_ADS),
 	NATFLOW_DPI_STATIC_DOMAIN("pagead2.googleadservices.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_GOOGLE_ADS),
+	NATFLOW_DPI_STATIC_DOMAIN("gw.alipayobjects.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ALIPAY_RESOURCES),
+	NATFLOW_DPI_STATIC_DOMAIN("appstoreisvpic.alipayobjects.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_ALIPAY_RESOURCES),
 	NATFLOW_DPI_STATIC_DOMAIN("api.mch.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT_PAY),
 	NATFLOW_DPI_STATIC_DOMAIN("api2.mch.weixin.qq.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_WECHAT_PAY),
 	NATFLOW_DPI_STATIC_DOMAIN("jr.jd.com", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_JD_FINANCE),
+	NATFLOW_DPI_STATIC_DOMAIN("c.zhangle.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HUATAI_SECURITIES),
+	NATFLOW_DPI_STATIC_DOMAIN("m.zhangle.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HUATAI_SECURITIES),
+	NATFLOW_DPI_STATIC_DOMAIN("geetest.htsc.com", NATFLOW_DPI_DOMAIN_EXACT,
+	                          NATFLOW_DPI_APP_HUATAI_SECURITIES),
 	NATFLOW_DPI_STATIC_DOMAIN("wallet.proton.me", NATFLOW_DPI_DOMAIN_EXACT,
 	                          NATFLOW_DPI_APP_PROTON_WALLET),
 	NATFLOW_DPI_STATIC_DOMAIN("dispatcher.is.autonavi.com", NATFLOW_DPI_DOMAIN_EXACT,
@@ -3586,6 +3627,8 @@ static struct natflow_dpi_static_domain __ro_after_init natflow_dpi_static_domai
 	                          NATFLOW_DPI_APP_AMAP),
 	NATFLOW_DPI_STATIC_DOMAIN("qiyi.com", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_IQIYI),
+	NATFLOW_DPI_STATIC_DOMAIN("gvt1.com", NATFLOW_DPI_DOMAIN_SUFFIX,
+	                          NATFLOW_DPI_APP_GOOGLE_DOWNLOADS),
 	NATFLOW_DPI_STATIC_DOMAIN("scdn.co", NATFLOW_DPI_DOMAIN_SUFFIX,
 	                          NATFLOW_DPI_APP_SPOTIFY),
 	NATFLOW_DPI_STATIC_DOMAIN("we.chat", NATFLOW_DPI_DOMAIN_SUFFIX,
@@ -4278,9 +4321,20 @@ static bool natflow_dpi_iqiyi_payload(const unsigned char *data,
 	                                     sizeof("PPStream") - 1);
 }
 
-/* POP3S is a service inference, never a mail client or provider ID.
- * Require both initial handshake messages on TCP/995. Each must occupy
- * one complete record in the bounded view; subsequent records may follow.
+/* Infer the service, never the client or provider. Both directions use
+ * the original destination port, so they can share the same wait state.
+ */
+static inline unsigned int natflow_dpi_mail_tls_app(__be16 server_port)
+{
+	if (server_port == __constant_htons(993))
+		return NATFLOW_DPI_APP_IMAPS;
+	if (server_port == __constant_htons(995))
+		return NATFLOW_DPI_APP_POP3S;
+	return 0;
+}
+
+/* Each initial Hello must occupy one complete record in the bounded
+ * view. Subsequent records may follow.
  */
 static bool natflow_dpi_mail_hello(const unsigned char *data, unsigned int len,
                                    bool client)
@@ -4403,13 +4457,15 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 		return natflow_dpi_payload_app_pending();
 	automaton = *word;
 	if (natflow_dpi_automaton_claimed(automaton)) {
-		if (automaton == natflow_dpi_automaton_word(NATFLOW_DPI_AUTOMATON_MACHINE_POP3S,
-		        NATFLOW_DPI_POP3S_HAVE_CLIENT_HELLO)) {
-			if (l4proto == IPPROTO_TCP && server_port == __constant_htons(995) &&
+		if (automaton == natflow_dpi_automaton_word(NATFLOW_DPI_AUTOMATON_MACHINE_MAIL_TLS,
+		        NATFLOW_DPI_MAIL_TLS_HAVE_CLIENT_HELLO)) {
+			unsigned int app_id = natflow_dpi_mail_tls_app(server_port);
+
+			if (l4proto == IPPROTO_TCP && app_id &&
 			        direction == NATFLOW_L7_DIR_REPLY &&
 			        natflow_dpi_mail_hello(data, inspect_len, false))
 				return natflow_dpi_payload_app_terminal(
-				           NATFLOW_DPI_APP_POP3S, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
+				           app_id, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
 			return natflow_dpi_payload_app_pending();
 		}
 		if (natflow_dpi_automaton_machine(automaton) ==
@@ -4435,11 +4491,11 @@ natflow_dpi_payload_app_machine_step(unsigned int *word,
 		        natflow_dpi_wechat_mmtls(data, payload_len, inspect_len, direction, false))
 			return natflow_dpi_payload_app_terminal(
 			           NATFLOW_DPI_APP_WECHAT, NATFLOW_DPI_EVENT_SOURCE_PAYLOAD);
-		if (data[0] == 0x16 && server_port == __constant_htons(995) &&
+		if (data[0] == 0x16 && natflow_dpi_mail_tls_app(server_port) &&
 		        direction == NATFLOW_L7_DIR_ORIGINAL &&
 		        natflow_dpi_mail_hello(data, inspect_len, true)) {
-			*word = natflow_dpi_automaton_word(NATFLOW_DPI_AUTOMATON_MACHINE_POP3S,
-			                                   NATFLOW_DPI_POP3S_HAVE_CLIENT_HELLO);
+			*word = natflow_dpi_automaton_word(NATFLOW_DPI_AUTOMATON_MACHINE_MAIL_TLS,
+			                                   NATFLOW_DPI_MAIL_TLS_HAVE_CLIENT_HELLO);
 			return natflow_dpi_payload_app_pending();
 		}
 		method_len = natflow_dpi_http_method_len(data, inspect_len, direction);
@@ -5536,7 +5592,7 @@ static unsigned int natflow_dpi_automaton_machine_class_mask(
 	case NATFLOW_DPI_AUTOMATON_MACHINE_SOCKS:
 		return NATFLOW_DPI_MACHINE_CLASS_BIT(
 		           NATFLOW_DPI_MACHINE_CLASS_BINARY);
-	case NATFLOW_DPI_AUTOMATON_MACHINE_POP3S:
+	case NATFLOW_DPI_AUTOMATON_MACHINE_MAIL_TLS:
 	case NATFLOW_DPI_AUTOMATON_MACHINE_WHATSAPP:
 		return NATFLOW_DPI_MACHINE_CLASS_BIT(
 		           NATFLOW_DPI_MACHINE_CLASS_TEXT);
@@ -5626,7 +5682,7 @@ natflow_dpi_native_machine_step(unsigned int *word,
 		case NATFLOW_DPI_AUTOMATON_MACHINE_SOCKS:
 			return natflow_dpi_socks_machine_step(word, data, payload_len,
 			                                      inspect_len, direction);
-		case NATFLOW_DPI_AUTOMATON_MACHINE_POP3S:
+		case NATFLOW_DPI_AUTOMATON_MACHINE_MAIL_TLS:
 		case NATFLOW_DPI_AUTOMATON_MACHINE_WHATSAPP:
 			return natflow_dpi_native_machine_pending();
 		default:
@@ -5793,7 +5849,7 @@ static void natflow_dpi_match_packet(const struct natflow_dpi_packet *p,
 }
 
 #ifndef NATFLOW_DPI_LIBRARY_VERSION
-#define NATFLOW_DPI_LIBRARY_VERSION 15
+#define NATFLOW_DPI_LIBRARY_VERSION 16
 #endif
 
 static const struct natflow_dpi_ops dpi_ops = {
@@ -5815,7 +5871,7 @@ static int __init natflow_dpi_lib_init(void)
 	BUILD_BUG_ON(NATFLOW_DPI_MACHINE_CLASS_MAX > 8);
 	BUILD_BUG_ON(NATFLOW_DPI_PROTO_COAP > 32);
 	BUILD_BUG_ON(ARRAY_SIZE(natflow_dpi_app_catalog) < NATFLOW_DPI_PROTO_COAP);
-	BUILD_BUG_ON(NATFLOW_DPI_AUTOMATON_MACHINE_POP3S > 0x7f);
+	BUILD_BUG_ON(NATFLOW_DPI_AUTOMATON_MACHINE_MAIL_TLS > 0x7f);
 	BUILD_BUG_ON(NATFLOW_DPI_RDP_COMPLETE >
 	             NATFLOW_DPI_AUTOMATON_STATE_MASK);
 	BUILD_BUG_ON(NATFLOW_DPI_PROTO_ALL_MASK !=

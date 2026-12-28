@@ -175,6 +175,17 @@ with tempfile.TemporaryDirectory() as directory:
     # Replay an older snapshot against the new catalog. Check that the report
     # keeps the same exact, suffix and shared-host boundaries as the library.
     hosts = {"y.qq.com": "QQ_MUSIC", "other.y.qq.com": "QQ",
+             "gvt1.com": "GOOGLE_DOWNLOADS", "edgedl.me.gvt1.com": "GOOGLE_DOWNLOADS",
+             "notgvt1.com": None, "gvt1.com.invalid": None, "gvt2.com": None,
+             "cl4-cn.apple.com": "APPLE_SERVICES", "other.cl4-cn.apple.com": None,
+             "c.zhangle.com": "HUATAI_SECURITIES", "m.zhangle.com": "HUATAI_SECURITIES",
+             "geetest.htsc.com": "HUATAI_SECURITIES", "other.htsc.com": None, "other.zhangle.com": None,
+             "gw.alipayobjects.com": "ALIPAY_RESOURCES", "appstoreisvpic.alipayobjects.com": "ALIPAY_RESOURCES",
+             "other.alipayobjects.com": None, "www.alipay.com": "ALIPAY",
+             "wework.qpic.cn": "WECOM", "other.qpic.cn": None, "mmbiz.qpic.cn": "WECHAT",
+             "work.weixin.qq.com": "WECOM", "i.work.weixin.qq.com": "WECOM",
+             "open.work.weixin.qq.com": "WECOM", "oss.work.weixin.qq.com": "WECOM",
+             "other.work.weixin.qq.com": "QQ", "imap.qq.com": "QQ_MAIL", "imap.exmail.qq.com": "TENCENT_EXMAIL",
              "store-wx-apk7.lenovomm.cn": "LENOVO_SERVICES", "img.lenovomm.com": "LENOVO_SERVICES",
              "download.lenovo.com": "LENOVO_SERVICES", "sentry-lb.lenovo.com.cn": "LENOVO_SERVICES",
              "notlenovomm.cn": None, "lenovomm.com.invalid": None, "other.lenovo.com": None,

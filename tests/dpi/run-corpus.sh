@@ -344,6 +344,8 @@ proto_values()
 	wechat) printf '%s\n' '1 8194 12 0' ;;
 	wechat-tls) printf '%s\n' '2 8194 12 0' ;;
 	pop3s) printf '%s\n' '37 8223 7 0' ;;
+	imaps) printf '%s\n' '37 8225 7 0' ;;
+	wecom-tls) printf '%s\n' '2 8226 12 0' ;;
 	foxmail-tls) printf '%s\n' '2 8222 7 0' ;;
 	qq-mail-tls) printf '%s\n' '2 8212 7 0' ;;
 	tencent-exmail-tls) printf '%s\n' '2 8224 7 0' ;;
@@ -628,6 +630,11 @@ proto_values()
 	vivo-services-tls) printf '%s\n' '2 28745 1 0' ;;
 	vivo-app-store-tls) printf '%s\n' '2 28746 17 0' ;;
 	vivo-browser-tls) printf '%s\n' '2 28792 1 0' ;;
+	google-downloads) printf '%s\n' '1 28794 17 0' ;;
+	google-downloads-tls) printf '%s\n' '2 28794 17 0' ;;
+	alipay-resources) printf '%s\n' '1 28795 1 0' ;;
+	alipay-resources-tls) printf '%s\n' '2 28795 1 0' ;;
+	huatai-securities-tls) printf '%s\n' '2 32776 19 0' ;;
 	samsung-services-tls) printf '%s\n' '2 28747 1 0' ;;
 	sina-services-tls) printf '%s\n' '2 28748 1 0' ;;
 	naver-services-tls) printf '%s\n' '2 28749 1 0' ;;
@@ -778,7 +785,7 @@ validate_case()
 	rule_id=$4
 	case $l4 in tcp|udp) ;; *) fail "$case_file: invalid L4 in $name" ;; esac
 	case $proto:$l4 in
-		ssh:udp|wireguard:tcp|ftp:udp|smtp:udp|pop3:udp|pop3s:udp|imap:udp|rtsp:udp|mqtt:udp|resp:udp|mysql:udp|postgresql:udp|rdp:udp|smb:udp|ntp:tcp|snmp:tcp|radius:tcp|tftp:tcp|socks:udp|coap:tcp)
+		ssh:udp|wireguard:tcp|ftp:udp|smtp:udp|pop3:udp|pop3s:udp|imaps:udp|imap:udp|rtsp:udp|mqtt:udp|resp:udp|mysql:udp|postgresql:udp|rdp:udp|smb:udp|ntp:tcp|snmp:tcp|radius:tcp|tftp:tcp|socks:udp|coap:tcp)
 			fail "$case_file: invalid protocol/L4 pair in $name" ;;
 		dingtalk:udp|gree-payload:udp|wechat-payload:udp|iqiyi:tcp|whatsapp:udp|discord:tcp|zoom:tcp)
 		fail "$case_file: invalid application/L4 pair in $name" ;;

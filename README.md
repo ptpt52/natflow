@@ -999,7 +999,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -o urllogger-reader docs/examples/urllogge
 
 要查一条现有连接识别出了什么应用，可直接读取[带 DPI 字段的连接快照](#conntrack)。要订阅后续命中事件，使用 `/dev/natflow_dpi_queue`。
 
-需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 317 个固定应用和服务、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ、微信、爱奇艺、WhatsApp、Discord、Spotify、Zoom 和格力智能家居也支持载荷特征识别。TCP/995 上的双向 TLS 握手可用于推断 POP3S 服务。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
+需要编译 `CONFIG_NATFLOW_DPI`。当前 DPI 默认关闭，支持 322 个固定应用和服务、DNS QNAME 查询意图统计和 26 个编译期固定原生协议状态机。当 `enable=1` 且 `library_loaded=1` 时，主模块把域名和有界报文交给识别库，不需要配置规则。HTTP Host、TLS SNI 或 QUIC v1 Initial SNI 命中静态域名时可以提交应用。钉钉、QQ、微信、爱奇艺、WhatsApp、Discord、Spotify、Zoom 和格力智能家居也支持载荷特征识别。TCP/993 和 TCP/995 上的双向 TLS 握手可分别用于推断 IMAPS 和 POP3S 服务。连接只保留首个提交成功的 `app_id`，事件同时携带对应的 `category_id`。
 
 `/proc/sys/urllogger_store/enable=0` 仍只表示 URL logger 事件和 Host ACL 不执行。URL、DPI domain 和 DPI packet 的 L7 终态分别记录在 `natflow_t.status` 中。DPI domain 未命中时，DPI packet 仍可继续识别。DPI packet 命中或结束等待时，DPI domain 也随之结束。若 URL Logger 已启用，URL 和 Host ACL 仍可继续等待正向 Host/SNI。所有活跃消费者完成后，L7 清除 `NF_FF_L7_USE` 并设置 `IPS_NATFLOW_L7_HANDLED`，后续包跳过 L7。快转发仍需满足其他准入条件。
 
@@ -1054,9 +1054,9 @@ make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers
 modinfo .dpi-lib/natflow_dpi_lib.ko
 ```
 
-输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v15 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=15`、`catalog_revision=14` 和 `catalog_apps=343`。
+输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v16 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=16`、`catalog_revision=15` 和 `catalog_apps=348`。
 
-**从 v8 至 v14 升级到 v15 的内核识别规则只需更换匹配目标内核的 `natflow_dpi_lib.ko`。** 库接口和连接状态版本均为 1。更换后用新建连接检查分类，已结束检测的连接保留原结果。要在快照中看到 [Telegram 地址段提示](#dpi-hint)，还需更新用户态工具 `natflow-dpi-usage`。
+**从 v8 至 v15 升级到 v16 的内核识别规则只需更换匹配目标内核的 `natflow_dpi_lib.ko`。** 库接口和连接状态版本均为 1。更换后用新建连接检查分类，已结束检测的连接保留原结果。要在快照中看到 [Telegram 地址段提示](#dpi-hint)，还需更新用户态工具 `natflow-dpi-usage`。
 
 域名匹配索引随 `natflow_dpi_lib.ko` 更新。应用 ID 到类别的查询索引由 `natflow.ko` 在识别库注册时构建。旧主模块可继续使用兼容的识别库，启用这项类别查询优化需要更新主模块。
 
@@ -1107,7 +1107,7 @@ cat /dev/natflow_dpi_ctl
 - Host/SNI 会转小写、去掉末尾点，并校验 DNS label；HTTP Host 中的端口由 URL logger normalize 时剥离。静态 matcher 固定使用 exact 优先、suffix 长度降序和 label-boundary 语义。
 - `kind=suffix` 同时匹配完全相同的 host 和带点边界的子域名，例如规则 `example.net` 可匹配 `example.net` 与 `www.example.net`。
 - 固定 protocol app ID 为：DNS=1、SSH=2、WireGuard=3、STUN=4、TURN=5、BitTorrent=6、FTP=7、SMTP=8、POP3=9、IMAP=10、SIP=11、RTSP=12、MQTT=13、RESP=14、MySQL=15、PostgreSQL=16、RDP=17、SMB=18、NTP=19、SNMP=20、RADIUS=21、TFTP=22、LDAP=23、NFS=24、SOCKS=25、CoAP=26。已发布 ID 不改号或复用。
-- 目录修订号为 14，共 343 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。支持动态目录的 `natflow-dpi-usage` 换库后可直接读取新名称。仅有内置表的旧工具遇到新 ID 仍能输出数值，`app_name` 为 `null`。
+- 目录修订号为 15，共 348 项。原有应用和类别编号保持不变。完整的[应用 ID 表](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#app-catalog)列出了各组编号。支持动态目录的 `natflow-dpi-usage` 换库后可直接读取新名称。仅有内置表的旧工具遇到新 ID 仍能输出数值，`app_name` 为 `null`。
 - 修订号 4 加入 ChatGPT（`0x6001`，人工智能类别 15），只接受 `chatgpt.com` 及其子域。识别库 v4 将 `api.openai.com` 单列为 OpenAI API（`0x6010`）。查询 `chatgpt.com` 时，命中的 QNAME 只增加 `dns_app_intents`，连接仍归为 DNS。
 - 修订号 5 加入 28 个应用和服务，涵盖 Apple 推送、iCloud、Google Play、Windows 更新、Teams、Outlook、DeepSeek、Gemini、支付宝、百度搜索等。新增类别为云服务（16）、软件分发（17）、协作（18）、支付（19）和搜索（20）。例如，`natflow-dpi-usage --app 0x7007 --json` 可查看已归入 Windows 更新的流量。
 - 识别库版本 2 增加两个精确主机名。`clients4.google.com` 计入 Google 通用服务，`publicassets.cdn-apple.com` 计入 Apple 通用服务。只归属所访问的服务端点，不能据此推断发起请求的具体客户端。应用 ID 和目录修订号不变。
@@ -1125,16 +1125,19 @@ cat /dev/natflow_dpi_ctl
 - [识别库版本 10](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v10) 新增 24 个应用和服务，覆盖滴滴、腾讯通用服务、联想、Intel 驱动助手、Ubuntu 联网检测、Siri 与听写、Apple 私有云计算、Dota 2、GoToMeeting、Waze 等。另为 Google、Microsoft、搜狗、iCloud、Twitch、LINE 和 Claude 补充域名。
 - 腾讯通用资源和遥测端点归入 `TENCENT_SERVICES`，无法区分访问它们的 QQ、微信或其他客户端。`a.nel.cloudflare.com` 归入网络错误报告（`CLOUDFLARE_NEL`），与 Apple 私有云计算（`APPLE_PCC`）、WARP 和 Tunnel 分开统计。
 - [识别库版本 11](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v11) 新增 93 个应用和服务，补充 27 个既有应用。包括高德、百度地图、微信支付、银联、12306、大众点评、得物、酷狗、喜马拉雅、小宇宙、汽水音乐、豆瓣、虎扑等。Zoom 新增 `zoom.com` 和 `www.zoom.com`。
+- [识别库版本 16](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v16) 将 `gvt1.com` 及其子域归为 Google 下载（`0x707a`）。仅凭下载主机无法区分 Google Play、Chrome 等具体客户端。`cl4-cn.apple.com` 归入 Apple 服务。
+- 企业微信（`0x2022`）、华泰证券及涨乐财富通（`0x8008`）只匹配登记的主机名。支付宝静态资源（`0x707b`）单独计入基础设施。加载图片等资源不计入支付宝应用流量。
 - [识别库版本 15](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v15) 将 `lenovomm.cn`、`lenovomm.com` 及其子域归入联想服务（`0x7044`），将 `cmbchina.com`、`cmbimg.com` 及其子域归入招商银行（`0x8007`）。用 `natflow-dpi-usage --app 0x8007 --json` 查看银行服务流量。访问资源域名无法证明发生了交易。
 - Intel 通用服务（`0x7077`）、vivo 浏览器服务（`0x7078`）和 OpenAI 软件下载（`0x7079`）按完整主机名独立统计。Intel 驱动助手、vivo 应用商店、OpenAI API 和 ChatGPT 保留原有分类。
 - [识别库版本 14](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v14) 将 `storage.googleapis.com` 单列为 Google Cloud Storage（`GOOGLE_CLOUD_STORAGE`，`0x7075`），将 `ai-remote.tenda.com.cn` 归入腾达服务（`TENDA_SERVICES`，`0x7076`）。Apple 和 vivo 通用服务各补一条精确规则。可用 `natflow-dpi-usage --app 0x7075 --json` 核对云存储流量。服务名称无法确定发起请求的具体客户端。
 - [识别库版本 13](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v13) 为 vivo 增加 25 个精确主机名。`smartsms.vivo.com.cn`、`vnote.vivo.com.cn` 等 24 个归入 vivo 服务（`VIVO_SERVICES`，`0x7049`），`appstoreort-stsdk.vivo.com.cn` 归入 vivo 应用商店（`VIVO_APP_STORE`，`0x704a`）。两个分类只表示访问了相应服务，无法判断前台应用。未登记的同级域名和子域不自动匹配。
 - [识别库版本 12](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v12) 支持 MQTT 3.1、3.1.1 和 5.0 的 CONNECT。格力智能家居（`GREE_SMART_HOME`，`0x7074`，物联网）可由精确域名、TCP/1812 的发现请求或 TCP/1882 上符合格力特征的 MQTT 3.1 CONNECT 命中。用 `natflow-dpi-usage --app 0x7074 --json` 查看。普通 MQTT 仍归入协议 13。单独的 DNS 查询只计访问意图，不能凭端口判断厂商或设备型号。
 - Foxmail（`FOXMAIL`，`0x201e`）仅匹配已登记的官网和服务主机名，例如 `datacollect.foxmail.com.cn`。QQ 邮箱沿用 `QQ_MAIL`，腾讯企业邮箱独立为 `TENCENT_EXMAIL`（`0x2020`）。邮箱服务名称不能确定使用了哪个收信客户端。
-- TCP/995 未命中具体应用时，识别库在同一连接上依次看到 ClientHello 和 ServerHello，且两者均通过记录和扩展边界检查后，将流量计入 `POP3S`（`0x201f`）。这是对加密收信服务的推断，其他使用该端口的 TLS 服务也可能命中。若只看到 ClientHello，未知连接仍可获得[用户态提示](#dpi-hint)。
+- `imap.qq.com`、`imap.exmail.qq.com` 和 `imap.mail.me.com` 分别计入 QQ 邮箱、腾讯企业邮箱和 iCloud 邮件。未命中具体应用时，识别库要求在同一连接上依次看到原方向 ClientHello 和回复方向 ServerHello。两者都通过记录和扩展边界检查后，TCP/993 计入 `IMAPS`（`0x2021`），TCP/995 计入 `POP3S`（`0x201f`）。
+- 这两项均为加密收信服务推断。其他使用相同端口的 TLS 服务也可能命中。只有单向握手的未知连接仍可获得[用户态提示](#dpi-hint)，不会仅凭端口计入应用排行。用 `natflow-dpi-usage --app 0x2021 --json` 查看已归入 IMAPS 的流量。
 - 用 `natflow-dpi-usage --app 0x4005 --json` 查看京东。原 `JD` 编号覆盖已登记的商城、客户端接口和图片资源。京东物流、支付、金融分别使用 `JD_LOGISTICS`、`JD_PAY`、`JD_FINANCE`。京东云和未登记的京东子域保持未知。
 - 多款手机应用会访问同一 SDK。AppsFlyer、Adjust、Vungle、Firebase 等按服务独立统计。命中地图、支付或统计服务只能说明连接访问了该端点，无法确定调用方或交易结果。
-- 静态域名表有 673 条精确规则和 533 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
+- 静态域名表有 686 条精确规则和 534 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
 - `y.qq.com` 和 `mail.qq.com` 分别优先归入 QQ 音乐和 QQ 邮箱，`pan.baidu.com` 归入百度网盘。`github.io` 和 `gitlab.io` 上的用户站点保持未命中。
 - `GOOGLE_AI_CODE`（`0x6009`）汇总 Google AI 编程服务的共用端点。Apple 软件更新和 iCloud 邮件单独计数。Google 公共 DNS、Cloudflare DNS 只表明访问了对应服务，无法从域名区分网页浏览和加密查询。
 - 应用名表示连接访问的服务。浏览器、系统组件和多个客户端都可能访问同一个服务。Apple 推送等共享连接的流量只归入推送服务，无法据此判断是哪款客户端发起了通知。
@@ -1186,7 +1189,7 @@ struct natflow_dpi_event_hdr {
 - `generation` 为目录修订号，当前为 12。事件格式仍为 v3。
 - 所有事件的 `app_id` 和 `category_id` 来自静态 metadata，`rule_id=0`。
 - `category_id=0` 预留。
-- `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。QQ 的 TCP 和 UDP 特征都使用 23。微信 MMTLS、格力报文和 POP3S 双向握手均使用 37=`payload`，分别由 `app_id` 8194、28788 和 8223 区分。域名命中仍使用 HTTP、TLS 或 QUIC 来源。
+- `flags` 当前记录事件来源：1..24 保持原有 HTTP、TLS、QUIC、DNS 至 iQIYI 编号；25=`NTP`，26=`SNMP`，27=`RADIUS`，28=`TFTP`，29=`LDAP`，30=`NFS`，31=`SOCKS`，32=`CoAP`，33=`WhatsApp`，34=`Discord`，35=`Spotify`，36=`Zoom`。QQ 的 TCP 和 UDP 特征都使用 23。微信 MMTLS、格力报文、POP3S 和 IMAPS 双向握手均使用 37=`payload`，分别由 `app_id` 8194、28788、8223 和 8225 区分。域名命中仍使用 HTTP、TLS 或 QUIC 来源。
 - `timestamp` 是基于系统 uptime 的秒数，不是 Unix epoch，与 URL logger 事件语义一致。
 - `family` 是 original tuple 的 L3 family，当前为 `AF_INET` 或 `AF_INET6`；`l4proto` 是 original tuple 的 L4 protocol；`tuple_dir=0` 表示 tuple 固定取 `IP_CT_DIR_ORIGINAL`。
 - `evidence_dir=0/1` 分别表示命中证据来自 `IP_CT_DIR_ORIGINAL/IP_CT_DIR_REPLY`；domain host event 固定为 original，protocol-only event 记录实际命中 packet 的方向。`reserved` 当前必须忽略。
@@ -1520,7 +1523,7 @@ const firstPage = rows.slice(0, 20);
 | 993 | `IMAPS` | 邮箱同步 |
 | 995 | `POP3S` | 邮件收取 |
 
-例如，TCP/995 已命中 Gmail 或识别库的 POP3S 时，保留相应应用。快照没有 ALPN，也不保留双向握手报文，无法追溯确认旧连接的服务或客户端。
+例如，TCP/993 已命中 QQ 邮箱或 IMAPS、TCP/995 已命中 Gmail 或 POP3S 时，保留相应应用。快照没有 ALPN，也不保留双向握手报文，无法追溯确认旧连接的服务或客户端。
 
 **Telegram** 仅在 `dpi_reason=no_evidence`、双向计费字节均大于零、原始目的地址落在[官方地址段](https://core.telegram.org/resources/cidr.txt)且[目的端口](https://core.telegram.org/mtproto/transports)为 80、443 或 5222 时提示 `TELEGRAM`。地址段随工具发布，运行时无需联网。地址归属不能证明连接使用了哪种协议。原有 Telegram 域名识别仍直接提交 `app_id=0x2001`。
 
@@ -1621,7 +1624,7 @@ grep '^quic_' /dev/natflow_dpi_ctl
 
 **升级后用新连接核对诊断。** 旧主模块已经结束检测的连接会保留原有状态。若旧版记录了结束原因和 `dpi_miss=none`，却没有记录无 SNI 标志，新主模块读取时会显示 `no_evidence`，后续摘链样本也沿用该结果。升级不会回放握手。评估新版时应排除升级前已存在的连接。
 
-识别库 v3 至 v15 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
+识别库 v3 至 v16 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
 
 **排查 TLS 时看 ClientHello 到达的时机。** 对仍在慢路径、有可用 Natflow 会话且域名检测未结束的连接，在 TCP 三次握手后、首个 ClientHello 前启用 DPI，仍有机会识别 SNI。若在 ClientHello 通过后才启用，先前的握手不会回放。新建连接也可能不携带 SNI。TCP/995 等端口不能单独证明应用身份。
 

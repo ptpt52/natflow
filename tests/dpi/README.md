@@ -321,6 +321,22 @@ stay distinct from Intel services and OpenAI downloads. Load v15 over v14
 and compare all 339 existing catalog rows. Expect revision 14 and 343 rows.
 On rollback to v14, expect 339 active entries and 343 retained names.
 
+Library version 16 adds [36 service cases](cases/service-v16.cases) and
+[12 mail cases](cases/mail-v16.cases). Check the Google download suffix at
+label boundaries, exact Apple, WeCom, Alipay resource and Huatai hosts,
+and unchanged results for adjacent services. The v4 Alipay exclusion
+uses an unlisted sibling because `gw.alipayobjects.com` now identifies
+`ALIPAY_RESOURCES`. A DNS query must still classify as DNS.
+
+On TCP/993, require a complete original ClientHello followed by a complete
+reply ServerHello for IMAPS (8225, category 7, payload source 37). Test a
+missing or unlisted SNI, reversed order, a single valid direction, malformed
+records and another port. QQ Mail, Tencent Exmail and iCloud Mail must
+retain their original SNI classifications. Rerun the TCP/995 cases to check
+the shared wait state. Load v16 over v15, compare all 343 previous catalog
+rows and expect revision 15 with 348 entries. On rollback to v15, expect
+343 active entries and 348 retained names.
+
 For X-WRT, test the sampling threshold with history disabled and DPI enabled.
 With `unknown_available=1`, set `natflow.dpi.unknown_min_bytes=65536`, commit
 and reload `natflow-dpi`. After a qualifying flow ends, reload again and check
