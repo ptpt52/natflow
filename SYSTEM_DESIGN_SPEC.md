@@ -103,7 +103,7 @@ DKMS Makefile：
 | `CONFIG_NATFLOW_PATH` | 编译并初始化 fast path、vline/relay、`natflow_ctl` 中 path 相关命令。未定义时 path 能力不生效。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 编译并初始化 URL logger、host ACL、sysctl。 |
 | `CONFIG_NATFLOW_DPI` | 编译主模块 DPI 接口和独立识别库。开关默认关闭，激活分类需要 `enable=1` 和 `library_loaded=1` |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库的非零整数发布版本，默认 12。与目录修订、模块接口和状态编码版本分别维护 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库的非零整数发布版本，默认 13。与目录修订、模块接口和状态编码版本分别维护 |
 | `CONFIG_NETFILTER_INGRESS` | 使用 per-netdev ingress hook；当前源码也只在该模式下分配 `natflow_fast_nat_table` 并编译主要软件 fastnat 命中/建表路径；vline/relay 只在该模式下有实际转发路径。 |
 | `NATFLOW_HAVE_HW_OFFLOAD` | 统一硬件 offload 编译开关；由 Ralink offload，或 fake HWNAT ABI 配合 MTK/Airoha Ethernet 驱动启用。 |
 | `CONFIG_NET_RALINK_OFFLOAD` | 启用 Ralink/MTK 硬件 offload 相关代码，并使 `NATFLOW_HAVE_HW_OFFLOAD=1`。 |
@@ -711,6 +711,7 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - 管理端的 `meta.by_quic` 汇总通过用户、服务和字节筛选的未知 UDP/443 和 UDP/7844 连接，`meta.quic_ports` 列出实际参与的端口。按上述四个细分值、`no_sni`、QUIC 的 `domain_miss` 和 `unavailable` 互斥分组，统计早于 `--top`。无细分信息的旧版 `no_evidence` 归入 `unavailable`。该分组描述解析证据，不能作为 QUIC 协议或具体应用判定。
 - 保留 conntrack 重载主模块时不追溯旧证据。早期模块已写结束原因但没有无 SNI 标志的终态连接，在来源为零时会显示 `no_evidence`，在线和摘链输出相同。跨版本比较只统计新连接。
 - 识别库仅收发低 16 位。等待时保留已记录的证据。未命中终态清除预算和低 16 位，保留诊断信息。命中清除整个状态字。终态后的清理和迟到的域名结果均不能改写诊断。诊断字段不参与应用判定、加速准入或事件编码。在线诊断随 DPI 编译，独立于摘链接口和采样开关。
+- 配套 X-WRT 的 `natflow-dpi` 服务在启动和重载时读取 `natflow.dpi.unknown_min_bytes`，缺省为 0。仅当 `unknown_available=1` 时才下发阈值，独立于历史开关。通过服务关闭 DPI 时将运行阈值置零，保留 UCI 中的配置值。直接写内核 `enable=0` 不修改阈值。持久化范围只含配置，样本保留在内存中。
 - [摘链采样](natflow_unknown.c)在 v1 回调注册成功后独立注册 0400 的 misc 设备。不可用时 `unknown_available=0`，设置阈值返回 `-EOPNOTSUPP`，不影响全局结算和历史。设置阈值和打开设备都检查 `ns_capable(&init_user_ns, CAP_NET_ADMIN)`。默认 `unknown_min_bytes=0` 不分配常驻缓存。启用时写十进制 u32 正数，输出 `unknown_capacity=128`、`unknown_recorded` 和 `unknown_overwritten` 等状态。
 - 只采集成功结算的 `unknown`。按上传和下载字节之和判断是否达到阈值，使用差值比较避免 u64 回绕。先用 `READ_ONCE` 快速排除，再持 `raw_spin_lock_irqsave` 复核缓存及阈值，直接覆盖最旧槽。按值保存用户、原始五元组、上传方向、上下行字节、诊断字段和摘链时的运行秒数。回调不分配、格式化或持有指针。读取量与历史表大小无关。
 - 配置写由 mutex 串行，先分配新缓存，再持自旋锁交换，释放锁后回收旧缓存。分配失败或重复写原值保留旧样本。换阈值清空计数，设零停采并释放。改 DPI 开关、换库、清队或清历史均不清样本。每次打开先分配一份有界快照，在自旋锁下复制，锁外用 `seq_file` 输出，关闭时释放。已打开的快照不随新写入或停采改变。卸载时先注销摘链回调再销毁设备和缓存。
@@ -1655,7 +1656,7 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 
 #### 随附识别库与控制接口
 
-随附识别库版本 12 含 311 个应用和服务、26 个协议条目，对应目录修订号 12。
+随附识别库版本 13 含 311 个应用和服务、26 个协议条目，对应目录修订号 12。
 
 - `/dev/natflow_dpi_ctl` 使用 seq_file 输出状态，支持 `enable=0|1`、`enable`、`disable`、`events_clear`、[采样阈值](#dpi-unknown)和[历史命令](#dpi-history)。全部旧规则命令和其他未知命令返回 `-EINVAL`。状态通过 `seq_printf` 输出识别库、目录和计数器，避免单页截断。
 - `events_clear` 保存当前 enable 状态，临时禁用 DPI producer 并执行 `synchronize_net()` 等待在途 Netfilter hook 退出，然后清空 `/dev/natflow_dpi_queue` 和全部 match、event、domain、packet、context、`proto_*` shadow counters，最后恢复原 enable 状态；固定 catalog revision 不变。复位窗口内的数据包不执行 DPI，命令返回后不会再出现复位前 producer 延迟写入的新事件或计数；持续流量仍可立即产生复位后的新值。
@@ -1674,7 +1675,8 @@ DPI 有界前缀，重新获取 packet view 指针后继续独立的 DPI packet 
 - [版本 11](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v11) 增加 93 个应用和服务，为 27 个既有应用补充端点。新增 332 条精确规则和 153 条后缀规则。原 240 个 ID、名称和类别不变。微信支付的 `api.mch.weixin.qq.com` 和 `api2.mch.weixin.qq.com` 优先于 QQ 后缀，其他未单列的同域主机仍匹配 QQ。新增地图、支付、广告和统计服务只表示端点归属。库 ABI 和状态版本均为 1，检测入口、预算与连接布局不变。
 - [版本 12](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v12) 增加格力智能家居（`0x7074`，类别 9）和四条精确主机名。原方向 TCP/1812 以完整短请求的命令和设备标识匹配，TCP/1882 只在原生 MQTT CONNECT 校验通过后尝试格力特征。两者共用事件来源 PAYLOAD（37），不保存设备标识，不读取认证字段。域名和报文路径独立，无跨流关联。
 - 同版新增 13 条精确邮件域名规则。Foxmail（`0x201e`）、QQ 邮箱（`0x2014`）和腾讯企业邮箱（`0x2020`）按服务端点区分。TCP/995 的双向 TLS 证据只推断 POP3S（`0x201f`）。四项均为邮件类别 7。
-- 模块初始化时检查 1171 条域名规则的顺序、重复项和应用引用。表内 642 条精确主机名在前，529 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
+- [版本 13](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v13) 为现有 vivo 服务和应用商店分别添加 24 条和 1 条精确主机名规则，保持目录修订号 12、ABI 1 和连接状态版本 1。
+- 模块初始化时检查 1196 条域名规则的顺序、重复项和应用引用。表内 667 条精确主机名在前，529 条标签边界后缀按长度降序排列。长度和边界检查通过后才比较字符串。`mask.icloud.com` 等三个专用代理主机名优先于 iCloud 后缀。ChatGPT 仅匹配 `chatgpt.com` 及其子域。共享域名如 `googleapis.com`、`msedge.net` 不整体归类。
 - 识别库的 HTTP 分支只检查 TCP 原方向。可见数据至少容纳最短带 Host 请求，且开头为 3 到 8 个大写字母和一个空格时，才扫描请求行。单包最多检查 512 字节、32 个请求头，逐行校验至空行，只提取唯一的非空 `Host`（字段名大小写不敏感）和可见正文。Host 查表命中时优先提交。未命中时仅在 `POST /mmtls/…` 与可见的 MMTLS 恢复握手结构同时匹配时提交微信，未满足条件仍保留 HTTP 未命中来源。解析失败不产生 Host 未命中记录。这里不执行 TCP 重组、分块解码、解压或跨包正文拼接。
 - 识别库注册前分别为精确项和后缀项建立 1024 桶的只读索引。精确项以完整主机名选桶，命中即返回。未命中时才用末两个标签查后缀桶。两类键都取首尾各 4 字节和长度计算 `hash_32`，不足 4 字节按长度选桶。哈希只筛候选，必须校验长度、标签边界和完整规则内容。后缀至少有两个标签，按规则表逆序头插，最长后缀优先。两类规则之间也禁止同名。两个 u16 桶头数组共 4096 字节。主机名最长 253 字节，长度字段收窄为 u8 后，规则内可容纳从 1 开始的 u16 链接下标，0 表示结束。查找不分配内存，不增加连接状态。
 - nDPI payload App step 在任一方向接受钉钉 TCP、QQ/OICQ UDP、爱奇艺 UDP `PPStream`、Discord UDP、Spotify TCP/UDP 和 Zoom UDP；WhatsApp TCP 可以由同方向连续 payload 补全 8 字节前缀。App step 先于通用协议 parser 提交固定 App，所有循环和搜索有固定上限，不保存 payload/字符串/指针，不扩大 8 字节 conntrack context。

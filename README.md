@@ -54,7 +54,7 @@ make EXTRA_CFLAGS="-DCONFIG_NATFLOW_PATH -DCONFIG_NATFLOW_URLLOGGER -DCONFIG_NAT
 | `CONFIG_NATFLOW_PATH` | 启用 fast path、vline/relay、硬件 offload 相关控制。 |
 | `CONFIG_NATFLOW_URLLOGGER` | 启用 URL logger、Host ACL 和 `/proc/sys/urllogger_store`。 |
 | `CONFIG_NATFLOW_DPI` | 在主模块启用 DPI 控制、观测和结算接口，另生成识别库 `natflow_dpi_lib.ko`。默认关闭识别，加载库并写入 `enable=1` 后生效 |
-| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 12。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=42` 单独指定非零整数版本 |
+| `NATFLOW_DPI_LIBRARY_VERSION` | 识别库发布版本，默认 13。可用 `EXTRA_CFLAGS=-DNATFLOW_DPI_LIBRARY_VERSION=42` 单独指定非零整数版本 |
 | `NATFLOW_OFFLOAD_HWNAT_FAKE` + (`CONFIG_NET_MEDIATEK_SOC` 或 `CONFIG_NET_AIROHA`) | 使用内核补丁提供的 fake HWNAT ABI；Airoha 支持由 AN7563 PPE 驱动提供。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_16K_4WAY` | 由 MT7987 SDK 的 995 内核补丁导出，选择 16384 项、4-way hash 和 14-bit 回注索引；无需包 Makefile 传入。 |
 | `NATFLOW_OFFLOAD_MTK_HNAT_8K_4WAY` | 兼容旧 SDK 内核补丁，继续使用 8192 项、4-way hash 和 13-bit 回注索引。 |
@@ -1054,9 +1054,9 @@ make dpi-lib NATFLOW_CORE_SYMVERS=/path/to/core/Module.symvers
 modinfo .dpi-lib/natflow_dpi_lib.ko
 ```
 
-输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v12 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=12`、`catalog_revision=12` 和 `catalog_apps=337`。
+输出位于 `.dpi-lib/`，主模块和原符号表保持不变。启用 `CONFIG_MODULE_STRIPPED` 的 X-WRT 内核可能省略 `modinfo` 的版本和描述字段。加载随附 v13 库后，应在 `/dev/natflow_dpi_ctl` 看到 `library_version=13`、`catalog_revision=12` 和 `catalog_apps=337`。
 
-**从 v8 至 v11 升级到 v12 的内核识别规则只需更换匹配目标内核的 `natflow_dpi_lib.ko`。** 库接口和连接状态版本均为 1。更换后用新建连接检查分类，已结束检测的连接保留原结果。要在快照中看到 [Telegram 地址段提示](#dpi-hint)，还需更新用户态工具 `natflow-dpi-usage`。
+**从 v8 至 v12 升级到 v13 的内核识别规则只需更换匹配目标内核的 `natflow_dpi_lib.ko`。** 库接口和连接状态版本均为 1。更换后用新建连接检查分类，已结束检测的连接保留原结果。要在快照中看到 [Telegram 地址段提示](#dpi-hint)，还需更新用户态工具 `natflow-dpi-usage`。
 
 域名匹配索引随 `natflow_dpi_lib.ko` 更新。应用 ID 到类别的查询索引由 `natflow.ko` 在识别库注册时构建。旧主模块可继续使用兼容的识别库，启用这项类别查询优化需要更新主模块。
 
@@ -1125,12 +1125,13 @@ cat /dev/natflow_dpi_ctl
 - [识别库版本 10](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v10) 新增 24 个应用和服务，覆盖滴滴、腾讯通用服务、联想、Intel 驱动助手、Ubuntu 联网检测、Siri 与听写、Apple 私有云计算、Dota 2、GoToMeeting、Waze 等。另为 Google、Microsoft、搜狗、iCloud、Twitch、LINE 和 Claude 补充域名。
 - 腾讯通用资源和遥测端点归入 `TENCENT_SERVICES`，无法区分访问它们的 QQ、微信或其他客户端。`a.nel.cloudflare.com` 归入网络错误报告（`CLOUDFLARE_NEL`），与 Apple 私有云计算（`APPLE_PCC`）、WARP 和 Tunnel 分开统计。
 - [识别库版本 11](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v11) 新增 93 个应用和服务，补充 27 个既有应用。包括高德、百度地图、微信支付、银联、12306、大众点评、得物、酷狗、喜马拉雅、小宇宙、汽水音乐、豆瓣、虎扑等。Zoom 新增 `zoom.com` 和 `www.zoom.com`。
+- [识别库版本 13](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v13) 为 vivo 增加 25 个精确主机名。`smartsms.vivo.com.cn`、`vnote.vivo.com.cn` 等 24 个归入 vivo 服务（`VIVO_SERVICES`，`0x7049`），`appstoreort-stsdk.vivo.com.cn` 归入 vivo 应用商店（`VIVO_APP_STORE`，`0x704a`）。两个分类只表示访问了相应服务，无法判断前台应用。未登记的同级域名和子域不自动匹配。
 - [识别库版本 12](DPI_HARDCODED_STATE_MACHINE_DESIGN.md#service-v12) 支持 MQTT 3.1、3.1.1 和 5.0 的 CONNECT。格力智能家居（`GREE_SMART_HOME`，`0x7074`，物联网）可由精确域名、TCP/1812 的发现请求或 TCP/1882 上符合格力特征的 MQTT 3.1 CONNECT 命中。用 `natflow-dpi-usage --app 0x7074 --json` 查看。普通 MQTT 仍归入协议 13。单独的 DNS 查询只计访问意图，不能凭端口判断厂商或设备型号。
 - Foxmail（`FOXMAIL`，`0x201e`）仅匹配已登记的官网和服务主机名，例如 `datacollect.foxmail.com.cn`。QQ 邮箱沿用 `QQ_MAIL`，腾讯企业邮箱独立为 `TENCENT_EXMAIL`（`0x2020`）。邮箱服务名称不能确定使用了哪个收信客户端。
 - TCP/995 未命中具体应用时，识别库在同一连接上依次看到 ClientHello 和 ServerHello，且两者均通过记录和扩展边界检查后，将流量计入 `POP3S`（`0x201f`）。这是对加密收信服务的推断，其他使用该端口的 TLS 服务也可能命中。若只看到 ClientHello，未知连接仍可获得[用户态提示](#dpi-hint)。
 - 用 `natflow-dpi-usage --app 0x4005 --json` 查看京东。原 `JD` 编号覆盖已登记的商城、客户端接口和图片资源。京东物流、支付、金融分别使用 `JD_LOGISTICS`、`JD_PAY`、`JD_FINANCE`。京东云和未登记的京东子域保持未知。
 - 多款手机应用会访问同一 SDK。AppsFlyer、Adjust、Vungle、Firebase 等按服务独立统计。命中地图、支付或统计服务只能说明连接访问了该端点，无法确定调用方或交易结果。
-- 静态域名表有 642 条精确规则和 529 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
+- 静态域名表有 667 条精确规则和 529 条后缀规则。精确命中的 `mask.icloud.com` 归入 iCloud 专用代理，`p12-contacts.icloud.com` 归入 iCloud。`v.qq.com` 和 Meta 具体子域先于 `qq.com`、`facebook.com` 父域。共享服务只登记完整主机名，例如 `play.googleapis.com` 归为 Google Play，未登记的 `googleapis.com` 主机不会因此命中。
 - `y.qq.com` 和 `mail.qq.com` 分别优先归入 QQ 音乐和 QQ 邮箱，`pan.baidu.com` 归入百度网盘。`github.io` 和 `gitlab.io` 上的用户站点保持未命中。
 - `GOOGLE_AI_CODE`（`0x6009`）汇总 Google AI 编程服务的共用端点。Apple 软件更新和 iCloud 邮件单独计数。Google 公共 DNS、Cloudflare DNS 只表明访问了对应服务，无法从域名区分网页浏览和加密查询。
 - 应用名表示连接访问的服务。浏览器、系统组件和多个客户端都可能访问同一个服务。Apple 推送等共享连接的流量只归入推送服务，无法据此判断是哪款客户端发起了通知。
@@ -1403,6 +1404,7 @@ natflow-dpi-usage --apps
 - 页面上的已识别流量占比按字节计算。分子是 `matched` 的上传与下载之和，分母是历史和当前可归属流量中 `matched`、`unknown`、`pending` 三组的字节总和。该比例只反映参与统计的流量。
 - 排查 `untracked` 时，先区分本机、广播、组播和转发流量。识别开启前已完成 L7 处理的旧连接可以继续显示为未跟踪。用新五元组验证能否正常识别，无需清表。
 - 使用 UCI 关闭识别或历史累计会暂停历史写入，已有历史仍可查。普通重载和服务重启不会清表。历史只存在内存中，设备重启后丢失。
+- 在配套新版 LuCI 的“识别设置”中填写“未知连接采样阈值（字节）”，或按下文设置 [UCI 采样阈值](#dpi-unknown)。该功能独立于历史累计，默认关闭。
 - `history_capacity` 可选 64 至 32768 之间的 2 的幂。表已分配时保留现有容量，新值在设备重启或[手动释放表](#dpi-history)后重新启用时生效。
 
 <a id="dpi-aggregate"></a>
@@ -1616,11 +1618,22 @@ grep '^quic_' /dev/natflow_dpi_ctl
 
 **升级后用新连接核对诊断。** 旧主模块已经结束检测的连接会保留原有状态。若旧版记录了结束原因和 `dpi_miss=none`，却没有记录无 SNI 标志，新主模块读取时会显示 `no_evidence`，后续摘链样本也沿用该结果。升级不会回放握手。评估新版时应排除升级前已存在的连接。
 
-识别库 v3 至 v12 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
+识别库 v3 至 v13 均与支持独立换库的 ABI 1 主模块兼容。换库后新连接使用当前规则，已结束检测的连接保留原结果。要完整记录 PUT、OPTIONS、DELETE 等请求中仅由识别库解析的 HTTP Host 未命中，需要同时更新主模块。Host 无效或报文不完整时不会产生这条查库证据。
 
 **排查 TLS 时看 ClientHello 到达的时机。** 对仍在慢路径、有可用 Natflow 会话且域名检测未结束的连接，在 TCP 三次握手后、首个 ClientHello 前启用 DPI，仍有机会识别 SNI。若在 ClientHello 通过后才启用，先前的握手不会回放。新建连接也可能不携带 SNI。TCP/995 等端口不能单独证明应用身份。
 
-**按需保留已摘链的连接。** 在设备上确认 `unknown_available=1` 后设置采样阈值。采样要求 [v1 摘链接口](#ct-final)、用户归属、确定的上传方向和连接记账，独立于历史表开关。控制和读取需要初始用户命名空间的 `CAP_NET_ADMIN`。
+**在 X-WRT 上保存采样阈值。** 若配套的 `natflow-auth` 启动脚本支持 `unknown_min_bytes`，在应用识别已开启的设备上执行以下命令，收集双向合计至少 64 KiB 的已结束未知连接。
+
+```sh
+uci set natflow.dpi.unknown_min_bytes='65536'
+uci commit natflow
+/etc/init.d/natflow-dpi reload
+grep '^unknown_' /dev/natflow_dpi_ctl
+```
+
+启动和重载服务时会重新应用 UCI 阈值。设备重启后恢复阈值，样本从零开始。将阈值设为 0、关闭应用识别或停止服务都会清空运行中的样本。通过 UCI 重新开启识别时会使用已保存的阈值。内核不支持采样时，启动脚本会跳过该选项，已支持的识别和统计仍可用。
+
+**临时采样。** 直接写控制设备只改变当前运行值。在设备上确认 `unknown_available=1` 后设置采样阈值。采样要求 [v1 摘链接口](#ct-final)、用户归属、确定的上传方向和连接记账，独立于历史表开关。控制和读取需要初始用户命名空间的 `CAP_NET_ADMIN`。
 
 ```sh
 grep '^unknown_' /dev/natflow_dpi_ctl

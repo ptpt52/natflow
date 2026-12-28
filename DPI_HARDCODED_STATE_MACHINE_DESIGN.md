@@ -1,6 +1,6 @@
 # Natflow 固定 DPI 目录与状态机设计
 
-M0–M9 已完成。当前静态目录修订号为 12，包含 26 个协议、311 个应用和服务。源码维护 1171 条域名规则、9 个品牌应用的载荷特征和 POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
+M0–M9 已完成。当前静态目录修订号为 12，包含 26 个协议、311 个应用和服务。源码维护 1196 条域名规则、9 个品牌应用的载荷特征和 POP3S 双向握手判定。用户态加载独立的 `natflow_dpi_lib.ko` 并通过开关启用分类器，旧版动态规则已移除。
 
 - [部署、事件和计数](README.md#dpi) · [实现规格](SYSTEM_DESIGN_SPEC.md#dpi) · [审查清单](docs/agent/DPI_IMPLEMENTATION_CHECKLIST.md)
 - [协议与应用 ID](natflow_dpi.h) · [识别库](natflow_dpi_lib.c) · [库接口](natflow_dpi_lib.h) · [注册与目录](natflow_dpi_provider.c) · [提交及控制](natflow_dpi.c) · [共享解析入口](natflow_l7.c)
@@ -527,6 +527,20 @@ DNS 命中只记意图，实际设备连接按当前 TCP 原方向报文独立�
 **Telegram 地址段提示**由[用户态工具](README.md#dpi-hint)对未知连接生成。
 不占用内核目录编号，也不修改既有 Telegram 域名规则和统计。
 
+<a id="service-v13"></a>
+
+### vivo 服务补充规则
+
+识别库 v13 沿用目录修订号 12。根据网关主机名日志补充 25 条精确匹配，
+其中 `smartsms.vivo.com.cn`、`vnote.vivo.com.cn` 等 24 个主机名归入
+`VIVO_SERVICES`（`0x7049`），覆盖系统和 SDK 服务。
+`appstoreort-stsdk.vivo.com.cn` 按主机名归入 `VIVO_APP_STORE`（`0x704a`）。
+该分类只能指示访问的服务。后台请求和 SDK 调用无法证明用户打开或下载了应用。
+
+`vivo.com` 和 `vivo.com.cn` 保持未登记，不对整个域名后缀归类。
+[合成 TLS 用例](tests/dpi/cases/service-v13.cases)覆盖全部新增主机名、大小写规范化、
+未登记的同级名称、多一级子域和相似名称。目录和包处理状态均无变化。
+
 ### 域名匹配边界
 
 域名匹配不采用宽泛的子串规则，共享 CDN 只允许完整 hostname
@@ -551,7 +565,7 @@ exact
 suffix 必须检查 DNS label 边界。例如 `badgooglevideo.com` 不得命中
 `googlevideo.com`。
 
-表中 642 条精确项排在 529 条后缀项之前，后缀项按长度降序排列。识别库加载时
+表中 667 条精确项排在 529 条后缀项之前，后缀项按长度降序排列。识别库加载时
 校验名称、顺序、重复项和应用引用，要求后缀至少包含两个标签。这样可命中的规则
 与查询主机名必定共享末两个标签，单标签主机名仅参与精确匹配。
 

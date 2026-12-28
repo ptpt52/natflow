@@ -175,6 +175,9 @@ with tempfile.TemporaryDirectory() as directory:
     # Replay an older snapshot against the new catalog. Check that the report
     # keeps the same exact, suffix and shared-host boundaries as the library.
     hosts = {"y.qq.com": "QQ_MUSIC", "other.y.qq.com": "QQ",
+             "smartsms.vivo.com.cn": "VIVO_SERVICES", "newfind.vivo.com": "VIVO_SERVICES",
+             "appstoreort-stsdk.vivo.com.cn": "VIVO_APP_STORE",
+             "other.vivo.com.cn": None, "x.smartsms.vivo.com.cn": None,
              "pan.baidu.com": "BAIDU_NETDISK", "cdn.bilivideo.com": "BILIBILI",
              "copilot-proxy.githubusercontent.com": "GITHUB_COPILOT",
              "avatars.githubusercontent.com": "GITHUB",

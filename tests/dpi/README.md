@@ -204,7 +204,7 @@ segmentation, non-linear skb, and long-duration soak are deferred. Failure
 injection remains separate integration work. Queue pressure, stream, and
 packet-limit modes currently use the IPv4 topology.
 
-The 1,878 cases include 51 for the A-tier DNS, SSH, WireGuard,
+The 1,911 cases include 51 for the A-tier DNS, SSH, WireGuard,
 STUN/TURN, and BitTorrent subsets, 32 positive/negative cases for the 12
 B-tier text, database, IoT, RDP, and SMB native machines, 29 HTTP Host/App
 parser cases for the nine fixed applications, and 13 nDPI-derived DingTalk,
@@ -296,6 +296,19 @@ A rollback to v11 must preserve 337 retained names with 333 active entries.
 For Telegram address hints run [the usage test](../test-dpi-usage.py) and
 [the unknown report test](../test-dpi-unknown.py). Check both sides of each
 prefix and confirm the hints leave the application ID and totals unchanged.
+
+Library version 13 retains all 337 catalog entries and revision 12. Compare
+`/dev/natflow_dpi_catalog` across a v12 → v13 → v12 reload. The
+[33 vivo cases](cases/service-v13.cases) check 24 service endpoints, one
+store endpoint, case folding and seven names that must stay unmatched.
+Replay over IPv4 and IPv6.
+
+For X-WRT, test the sampling threshold with history disabled and DPI enabled.
+With `unknown_available=1`, set `natflow.dpi.unknown_min_bytes=65536`, commit
+and reload `natflow-dpi`. After a qualifying flow ends, reload again and check
+that `unknown_recorded` does not reset. On an isolated device, stop the service
+and verify a zero threshold. Starting it again must restore 65536 with a fresh
+ring. A kernel without the sampling device must still enable recognition.
 
 <a id="quic-cpu"></a>
 

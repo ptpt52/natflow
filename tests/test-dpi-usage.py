@@ -438,11 +438,13 @@ with tempfile.TemporaryDirectory() as tmp:
                      for i, (_, c, label) in zip(names, entries))
     (work / "catalog").write_text(labels)
     control = ctl.replace("catalog_revision=5", "catalog_revision=12") + (
-        "library_generation=1\nlibrary_loaded=1\nlibrary_version=12\n"
+        "library_generation=1\nlibrary_loaded=1\nlibrary_version=13\n"
         "library_abi=1\nstate_version=1\ncatalog_apps=337\ncatalog_entries=337\n")
     data(connections, historical, control)
     raw = run("--raw", mode="catalog")
-    assert raw["meta"]["catalog_revision"] == 12 and raw["meta"]["library_version"] == 12
+    assert raw["meta"]["catalog_revision"] == 12 and raw["meta"]["library_version"] == 13
+    assert run("--app", "0x7049", mode="catalog")["apps"][0]["app_name"] == "VIVO_SERVICES"
+    assert run("--app", "0x704a", mode="catalog")["apps"][0]["app_name"] == "VIVO_APP_STORE"
     assert run("--app", "0x201e", mode="catalog")["apps"][0]["app_name"] == "FOXMAIL"
     assert run("--app", "0x201f", mode="catalog")["apps"][0]["app_name"] == "POP3S"
     assert run("--app", "0x2020", mode="catalog")["apps"][0]["app_name"] == "TENCENT_EXMAIL"
