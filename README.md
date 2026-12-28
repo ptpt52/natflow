@@ -1397,6 +1397,10 @@ grep -E '^(enable|library_|catalog_)' /dev/natflow_dpi_ctl
 
 配套 X-WRT 软件包中，`natflow-auth` 提供 UCI 配置、用户和区域识别及 `/etc/init.d/natflow-dpi`。`natflow-dpi-usage` 独立提供采集命令。安装配套 `luci-app-natflow-users` 后可在 **网络 → 应用识别** 配置和查看数据。保存并应用后按需刷新。每次刷新只取一份[原始数据](#dpi-raw)，切换用户、应用、协议和页码都在浏览器内完成。
 
+从 `luci-app-natflow-users 1.0.2-r14` 起，在“活动用户”或“用户访问”中点击设备的“应用流量与连接”，可直接查看该 MAC 下所有 IPv4 和 IPv6 地址的应用排行、上下行流量和当前连接。选择应用可进一步查看该设备访问此应用的流量和连接。连接明细保留实际用户 IP，可按设备名、MAC、IP 或端口搜索。
+
+页面按当前用户表中的 IP 与 MAC 对应关系汇总。内核历史仍按 IP 记录，IP 换用后可能包含原设备的流量。没有对应 MAC 或同时对应多个 MAC 的 IP 单独列出。无法读取用户表时，页面按 IP 展示。没有用户归属的连接仍可在“未关联用户”下查看。
+
 页面在连接的协议列和详情中标出[用户态提示](#dpi-hint)，如 `TCP · POP3S（推断）`。可以搜索 `pop3s` 或 `telegram`。只有提示的连接仍归入未识别组。识别库已经提交应用 ID 的连接按应用名称参与排行。
 
 首次使用时，确认 LAN/WAN 区域和用户识别正常，并在建立新连接前检查 `net.netfilter.nf_conntrack_acct=1`。DPI 和历史累计默认关闭。也可以通过命令行启用。

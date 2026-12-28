@@ -767,6 +767,7 @@ DPI 默认关闭。旧版动态规则命令返回 `-EINVAL`。`events_clear` 暂
 - [`--raw`](README.md#dpi-raw) 共用采集和重试流程，跳过分组和排序。按扫描顺序每 128 行分配一块，暂存筛选后的二进制记录。内存随输出行数增长。复核通过后一次输出 `meta/history/connections`，重试时释放本轮全部记录。历史沿用已结算的用户应用行，连接保留原始和应答两个方向、计数和上传方向，未纳入汇总的连接仍可查，缺失值用 `null`。未知连接只透传内核提供的诊断字段，兼容无字段、仅 `dpi_end/dpi_miss`、追加 `dpi_reason` 和可选 `dpi_quic` 的格式。其他状态、旧内核格式和汇总输出保持不变。原始输出不支持 `--top` 或 `--apps`。
 - 原始 `connections` 中待结算行带 `expired:true`，`meta.expired_rows` 单列过期数。缺失标记按未过期处理，禁止按剩余秒数推断。CLI 与 JS 汇总将可归属的待结算行按原方向规则计入 `total`，仅有待结算量时输出 `settling` 分项。前端连接索引及在线未知诊断排除过期行，关联日志时仍保留同元组冲突检查。
 - [前端示例](docs/examples/dpi-usage.mjs)每次刷新只解析一份全量响应。按用户建立连接引用索引，用 `BigInt` 计算各用户和全网的应用排行。后续按用户、应用、状态、协议筛选和分页均在本地完成。回归入口为 [test-dpi-usage.py](tests/test-dpi-usage.py)。
+- 配套 X-WRT LuCI 从 `1.0.2-r14` 起，每次刷新并行读取一份 `--raw` 和一次 `luci.natflow.get_mac_users`。以用户表的 `ip[]`、`ip6[]` 建立地址到 MAC 的映射，主机名只用于显示和搜索。按 MAC、应用 ID 和分类状态合并各 IP 的 `total` 字节数，不叠加用户表计数。以 `user_ip` 关联未过期的连接，保留实际用户地址和方向。缺失或冲突的映射回退到独立 IP。历史表没有保存当时的 MAC，IP 复用可能改变页面归属。回归入口在配套软件源的 `luci-app-natflow-users/tests/dpi-users.mjs`。
 
 <a id="sysctl"></a>
 
