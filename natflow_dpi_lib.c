@@ -3,6 +3,11 @@
 #include <linux/crc32.h>
 #include <linux/in.h>
 #include <linux/hash.h>
+#ifdef __has_include
+#if __has_include(<linux/hex.h>)
+#include <linux/hex.h>
+#endif
+#endif
 #include <linux/string.h>
 #include "natflow_dpi.h"
 #include "natflow_dpi_lib.h"
